@@ -17,6 +17,10 @@ path = "src/bin/a_glass.rs"
 name = "b-render"
 path = "src/bin/b_render.rs"
 
+[[bin]]
+name = "c-windows"
+path = "src/bin/c_windows.rs"
+
 # Every spike is a Linux experiment; on other systems the package builds
 # programs that only print "Linux only" (the mirror of spikes/, §7.3).
 [target.'cfg(target_os = "linux")'.dependencies]

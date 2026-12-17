@@ -1038,6 +1038,13 @@ Alternatives: run the KDE-specific spikes (c, f) first and keep (b), (d), (g) li
 Consequences: the first spike PR carries this entry.
 Status: accepted
 
+### D-04 — Rendering: CPU raster, subsurfaces only if Phase 4 needs them (2026-12-17, Linux port)
+Context: spike (b) (§20): design A (tiny-skia + shm) meets the §10.1 frame-time targets but uses 69–70 % of a core while magnifying at 4K/2× and 144 Hz; design B (subsurfaces + `wp_viewporter`) uses about 1 % in the client and 1–3 points more in the compositor.
+Decision: A is the baseline. Phase 4 optimizes the magnification path (exact-size icon cache, integer blits, plate drawn once as slices) and measures again with the (b) benchmark; if A still uses more than about 25 % of a core at 4K/2× and 144 Hz, only the magnification path moves to B.
+Alternatives: B from the start (lowest client CPU, but whole-pixel positioning, more surfaces, compositor GPU time not measured); A with no threshold.
+Consequences: Phases 1–3 draw with tiny-skia into shm. Phase 4 has a measurement gate. Not tested yet: a real Plasma session, NVIDIA, fractional scale, GPU time.
+Status: accepted
+
 ---
 
 ## 20. Phase results
@@ -1081,7 +1088,30 @@ Program: `spikes/linux`, binary `b-render`, run by `spikes/linux/b-render-bench.
 - Both designs looked the same in still screenshots at 1× and 2× (Sway). B moves and sizes subsurfaces in whole logical pixels (2 device pixels at 2×); jitter in motion was not judged.
 - Against §10.1: A meets the frame-time targets (p99 < 4 ms at 1080p/1×; < 6.9 ms at 4K/2× and 144 Hz), but costs up to 70 % of a core while magnifying at 4K/2× and 144 Hz. B's client cost is near zero; the compositor's CPU rises by 1–3 points and its GPU time was not measured. Memory is far below 25 MB in both (no text, SVG or D-Bus yet).
 
-Decision D-04: open for the owner. Recommendation: keep A as the baseline (it meets the frame budgets, positions with subpixel precision and is one surface), optimize the magnification path in Phase 4 (exact-size icon cache, integer blits, plate drawn once as slices) and measure again; if A still uses more than about 25 % of a core at 4K/2× and 144 Hz, move only the magnification path to B. Not tested: a real Plasma session, NVIDIA, fractional scale, GPU time, input-driven (not continuous) magnification.
+Decision D-04: accepted on 2026-12-17 as recommended (§19). Recommendation: keep A as the baseline (it meets the frame budgets, positions with subpixel precision and is one surface), optimize the magnification path in Phase 4 (exact-size icon cache, integer blits, plate drawn once as slices) and measure again; if A still uses more than about 25 % of a core at 4K/2× and 144 Hz, move only the magnification path to B. Not tested: a real Plasma session, NVIDIA, fractional scale, GPU time, input-driven (not continuous) magnification.
+
+#### (c) KDE window list (2026-12-17)
+
+Program: `spikes/linux`, binary `c-windows`, checked by `spikes/linux/c-windows-test.sh`. It binds `org_kde_plasma_window_management` (KWin advertises v20; bound at v16), lists windows through `window_with_uuid` → `get_window_by_uuid`, can activate, minimize (after `set_minimized_geometry` on a surface of its own) and unminimize a window by app id, and prints every window event. Run against KWin 6.6.7 on the virtual backend (1920×1080, 1×) with its own data, cache and config directories and two `foot` windows; no real Plasma session.
+
+- Access: KWin hides the global from a client unless an installed desktop file names the client's executable in `Exec` and lists the interface in `X-KDE-Wayland-Interfaces`:
+
+| Case | Granted |
+|---|---|
+| No desktop file | no |
+| `Exec` = absolute path of the binary, with or without arguments | yes |
+| Started through a symlink, or `Exec` = a symlink to the binary | yes (paths are resolved) |
+| `Exec` = bare name, binary on KWin's `PATH` | no |
+| `Exec` = `env A=1 /absolute/path` | no |
+| AppImage (simulated): `Exec` = the `.AppImage` file, program runs from `/tmp/.mount_*` | no |
+| AppImage (simulated): `Exec` = the program inside the mount | yes |
+
+So only the first word of `Exec`, an absolute path, is compared with the real executable. KDE's own `org.kde.plasmashell.desktop` uses `Exec=/usr/bin/plasmashell` the same way.
+- Cache: a new desktop file took effect after 0.15–0.9 s without running `kbuildsycoca6`. A file rewritten in place kept the old entry for at least 2 s in our runs; a new file renamed over it worked. The grant is decided when the client connects, so the dock must start after its desktop file is in place.
+- `cargo run -p spikes-linux --bin c-windows` was granted with a desktop file pointing at `target/debug/c-windows`: the developer workflow needs a local desktop file with the absolute target path, one per profile.
+- Listing two windows took 0–1 ms after binding. App id, title, pid (the `foot` process), state and geometry arrive before `initial_state`. Activate, minimize and unminimize showed up in `state_changed` within 1–3 ms; a third window's map and unmap arrived live, and activation went back to the previous window. `set_minimized_geometry` was accepted without an error; the minimize animation was not judged (virtual backend).
+
+Proposed for Phase 2 and §13: native packages install the dock's desktop file with an absolute `Exec` that is the installed binary itself, not a wrapper. An AppImage cannot get the window list through the desktop file that AppImage integration writes; it could write its own desktop file pointing at the mount path at each start and wait about a second before connecting (not tested), or run without the window list (pinned launchers only). This weighs against the AppImage as a full KDE build (D-08). A development script installs desktop files for `target/debug` and `target/release`. Not tested: a real Plasma session, Plasma 6.7, a real AppImage (`appimagetool` is not installed), Flatpak, the minimize animation, icons (`get_icon`), virtual desktops and activities.
 
 ---
 
