@@ -1,9 +1,12 @@
 //! Times copying a window-sized rectangle of the screen, the step that delays
 //! the genie's take-off.
 
+#[cfg(windows)]
 use std::time::Instant;
 
+#[cfg(windows)]
 use muelle_shell::screen;
+#[cfg(windows)]
 use windows::Win32::{
     Foundation::RECT,
     Graphics::Gdi::{
@@ -12,6 +15,7 @@ use windows::Win32::{
     },
 };
 
+#[cfg(windows)]
 fn main() {
     let rect = RECT {
         left: 200,
@@ -48,4 +52,10 @@ fn main() {
         }
         std::thread::sleep(std::time::Duration::from_millis(300));
     }
+}
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("spike_capture runs on Windows only.");
+    std::process::exit(1);
 }

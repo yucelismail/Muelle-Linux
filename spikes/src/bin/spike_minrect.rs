@@ -1,8 +1,10 @@
 //! What a window reports about its own rectangle at the moment it starts to
 //! minimize (EVENT_SYSTEM_MINIMIZESTART), when it was maximized.
 
+#[cfg(windows)]
 use std::{thread::sleep, time::Duration};
 
+#[cfg(windows)]
 use windows::{
     Win32::{
         Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
@@ -21,11 +23,13 @@ use windows::{
     core::w,
 };
 
+#[cfg(windows)]
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     // SAFETY: Default handling.
     unsafe { DefWindowProcW(hwnd, msg, w, l) }
 }
 
+#[cfg(windows)]
 unsafe extern "system" fn on_event(
     _hook: HWINEVENTHOOK,
     _event: u32,
@@ -67,6 +71,7 @@ unsafe extern "system" fn on_event(
     }
 }
 
+#[cfg(windows)]
 fn pump(ms: u64) {
     let mut msg = MSG::default();
     for _ in 0..ms / 5 {
@@ -80,6 +85,7 @@ fn pump(ms: u64) {
     }
 }
 
+#[cfg(windows)]
 fn main() {
     // SAFETY: Our own window and hook.
     unsafe {
@@ -133,4 +139,10 @@ fn main() {
         pump(600);
         let _ = DestroyWindow(hwnd);
     }
+}
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("spike_minrect runs on Windows only.");
+    std::process::exit(1);
 }

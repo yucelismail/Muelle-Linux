@@ -2,6 +2,7 @@
 //! (what `autostart::delete_legacy_task` does), with a throwaway task.
 //! Usage: `spike_taskdelete <name>`; prints whether it existed and is gone.
 
+#[cfg(windows)]
 use windows::{
     Win32::System::{
         Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx},
@@ -11,6 +12,7 @@ use windows::{
     core::{BSTR, Result},
 };
 
+#[cfg(windows)]
 fn main() -> Result<()> {
     let name = std::env::args()
         .nth(1)
@@ -27,4 +29,10 @@ fn main() -> Result<()> {
         println!("existed={existed} delete={deleted:?} still_there={still}");
     }
     Ok(())
+}
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("spike_taskdelete runs on Windows only.");
+    std::process::exit(1);
 }

@@ -5,9 +5,12 @@
 //! `probe_ms` and reports how much of the window's rectangle is still magenta
 //! in the top and bottom rows of the screen copy.
 
+#[cfg(windows)]
 use std::{thread::sleep, time::Duration};
 
+#[cfg(windows)]
 use muelle_shell::screen;
+#[cfg(windows)]
 use windows::{
     Win32::{
         Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM},
@@ -22,11 +25,13 @@ use windows::{
     core::w,
 };
 
+#[cfg(windows)]
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     // SAFETY: Default handling of our own window's messages.
     unsafe { DefWindowProcW(hwnd, msg, w, l) }
 }
 
+#[cfg(windows)]
 fn pump(ms: u64) {
     let mut msg = MSG::default();
     for _ in 0..ms / 5 {
@@ -41,6 +46,7 @@ fn pump(ms: u64) {
 }
 
 /// Share of magenta pixels in row `y` of the rectangle.
+#[cfg(windows)]
 fn magenta(rect: RECT, y: i32) -> f32 {
     let row = RECT {
         left: rect.left,
@@ -60,6 +66,7 @@ fn magenta(rect: RECT, y: i32) -> f32 {
 
 /// Opens and closes `cycles` extra windows of this app, so the dock adds and
 /// removes them, to look for leaks.
+#[cfg(windows)]
 fn churn(first: HWND, cycles: u32) {
     pump(2500);
     for _ in 0..cycles {
@@ -96,6 +103,7 @@ fn churn(first: HWND, cycles: u32) {
     }
 }
 
+#[cfg(windows)]
 fn main() {
     let mut args = std::env::args().skip(1);
     let cycles: u32 = args
@@ -174,4 +182,10 @@ fn main() {
         }
         pump(1500);
     }
+}
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("spike_genie runs on Windows only.");
+    std::process::exit(1);
 }

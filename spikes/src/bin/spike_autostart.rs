@@ -2,6 +2,7 @@
 //! `autostart::set` now does) for the given muelle.exe, and reports.
 //! `spike_autostart <path to muelle.exe>` or `spike_autostart off`.
 
+#[cfg(windows)]
 fn main() -> anyhow::Result<()> {
     let arg = std::env::args()
         .nth(1)
@@ -12,4 +13,10 @@ fn main() -> anyhow::Result<()> {
         Err(error) => return Err(error.into()),
     }
     Ok(())
+}
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("spike_autostart runs on Windows only.");
+    std::process::exit(1);
 }

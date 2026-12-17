@@ -1,8 +1,10 @@
 //! Lists the shell context menu verbs of the items pinned to the taskbar,
 //! without invoking any: is "taskbarunpin" there for `pins::unpin_from_taskbar`?
 
+#[cfg(windows)]
 use std::{env, fs, path::PathBuf};
 
+#[cfg(windows)]
 use windows::{
     Win32::{
         System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx},
@@ -17,6 +19,7 @@ use windows::{
     core::{HSTRING, PSTR},
 };
 
+#[cfg(windows)]
 fn verbs(path: &str) -> Vec<String> {
     let mut out = Vec::new();
     unsafe {
@@ -62,6 +65,7 @@ fn verbs(path: &str) -> Vec<String> {
     out
 }
 
+#[cfg(windows)]
 fn main() {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
@@ -82,4 +86,10 @@ fn main() {
     {
         println!("{id} -> {:?}", verbs(id));
     }
+}
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("spike_verbs runs on Windows only.");
+    std::process::exit(1);
 }

@@ -2,9 +2,12 @@
 //! Usage: spike_launch <exe path> <window title fragment>
 //! Waits until the user has been idle for 30 s, because it moves the focus.
 
+#[cfg(windows)]
 use std::{env, thread, time::Duration};
 
+#[cfg(windows)]
 use muelle_shell::launcher;
+#[cfg(windows)]
 use windows::Win32::{
     Foundation::HWND,
     System::SystemInformation::GetTickCount,
@@ -15,8 +18,10 @@ use windows::Win32::{
         },
     },
 };
+#[cfg(windows)]
 use windows::core::BOOL;
 
+#[cfg(windows)]
 fn idle_ms() -> u32 {
     let mut info = LASTINPUTINFO {
         cbSize: size_of::<LASTINPUTINFO>() as u32,
@@ -29,6 +34,7 @@ fn idle_ms() -> u32 {
     }
 }
 
+#[cfg(windows)]
 fn find(fragment: &str) -> Option<HWND> {
     unsafe extern "system" fn collect(
         hwnd: HWND,
@@ -57,12 +63,14 @@ fn find(fragment: &str) -> Option<HWND> {
     })
 }
 
+#[cfg(windows)]
 fn report(step: &str, hwnd: HWND) {
     // SAFETY: Read-only queries.
     let (front, iconic) = unsafe { (GetForegroundWindow() == hwnd, IsIconic(hwnd).as_bool()) };
     println!("{step}: foreground={front} minimized={iconic}");
 }
 
+#[cfg(windows)]
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     let [exe, fragment] = args.as_slice() else {
@@ -107,4 +115,10 @@ fn main() {
     launcher::activate(&[raw]);
     thread::sleep(Duration::from_millis(800));
     report("after second activate", hwnd);
+}
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("spike_launch runs on Windows only.");
+    std::process::exit(1);
 }

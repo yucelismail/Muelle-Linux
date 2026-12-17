@@ -5,6 +5,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[cfg(windows)]
 use std::{
     fs,
     path::Path,
@@ -12,7 +13,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(windows)]
 use muelle_shell::{launcher, pins};
+#[cfg(windows)]
 use windows::{
     Win32::{
         System::Com::{
@@ -24,6 +27,7 @@ use windows::{
     core::{HSTRING, Interface},
 };
 
+#[cfg(windows)]
 fn make_link(path: &Path, target: &str, arguments: &str) {
     unsafe {
         let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
@@ -36,6 +40,7 @@ fn make_link(path: &Path, target: &str, arguments: &str) {
     }
 }
 
+#[cfg(windows)]
 fn main() {
     let dir = std::path::PathBuf::from(std::env::args().nth(1).expect("dir"));
     fs::create_dir_all(&dir).unwrap();
@@ -95,4 +100,10 @@ fn main() {
     pins::forget_shortcut(&pinned);
     let left = fs::read_dir(&kept_dir).map(|d| d.count()).unwrap_or(0);
     println!("unpinned        -> kept copies left: {left}");
+}
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("spike_shortcut runs on Windows only.");
+    std::process::exit(1);
 }

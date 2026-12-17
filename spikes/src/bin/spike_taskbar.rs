@@ -9,8 +9,10 @@
 //! - `watch`: hides the taskbar and hides it again if Explorer restarts. Ctrl+C
 //!   does not restore it; use `restore` for that.
 
+#[cfg(windows)]
 use std::{env, mem::size_of, thread::sleep, time::Duration};
 
+#[cfg(windows)]
 use windows::{
     Win32::{
         Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM},
@@ -29,9 +31,12 @@ use windows::{
     core::{PCWSTR, Result, w},
 };
 
+#[cfg(windows)]
 const PRIMARY: PCWSTR = w!("Shell_TrayWnd");
+#[cfg(windows)]
 const SECONDARY: PCWSTR = w!("Shell_SecondaryTrayWnd");
 
+#[cfg(windows)]
 fn taskbars() -> Vec<HWND> {
     let mut found = Vec::new();
     // SAFETY: Read-only calls with valid static strings.
@@ -48,6 +53,7 @@ fn taskbars() -> Vec<HWND> {
     found
 }
 
+#[cfg(windows)]
 fn appbar_data() -> APPBARDATA {
     APPBARDATA {
         cbSize: size_of::<APPBARDATA>() as u32,
@@ -56,6 +62,7 @@ fn appbar_data() -> APPBARDATA {
     }
 }
 
+#[cfg(windows)]
 fn autohide_enabled() -> bool {
     let mut data = appbar_data();
     // SAFETY: `data` is a valid APPBARDATA with `cbSize` initialized.
@@ -63,6 +70,7 @@ fn autohide_enabled() -> bool {
     state as u32 & ABS_AUTOHIDE != 0
 }
 
+#[cfg(windows)]
 fn set_autohide(enabled: bool) {
     let mut data = appbar_data();
     data.lParam = LPARAM(if enabled { ABS_AUTOHIDE as isize } else { 0 });
@@ -70,8 +78,10 @@ fn set_autohide(enabled: bool) {
     unsafe { SHAppBarMessage(ABM_SETSTATE, &mut data) };
 }
 
+#[cfg(windows)]
 const GHOST_STYLES: isize = (WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0) as isize;
 
+#[cfg(windows)]
 fn set_ghost(hwnd: HWND, ghost: bool) {
     // SAFETY: `hwnd` comes from FindWindow; calls have no effect if it no longer exists.
     unsafe {
@@ -86,6 +96,7 @@ fn set_ghost(hwnd: HWND, ghost: bool) {
     }
 }
 
+#[cfg(windows)]
 fn hide() {
     // Auto-hide frees the work area; ghost mode prevents the taskbar from
     // appearing or receiving clicks when the cursor reaches the screen edge.
@@ -95,6 +106,7 @@ fn hide() {
     }
 }
 
+#[cfg(windows)]
 fn restore(autohide: bool) {
     for hwnd in taskbars() {
         set_ghost(hwnd, false);
@@ -102,6 +114,7 @@ fn restore(autohide: bool) {
     set_autohide(autohide);
 }
 
+#[cfg(windows)]
 fn report(step: &str) {
     let mut work = RECT::default();
     // SAFETY: `work` is a valid RECT for SPI_GETWORKAREA to write to.
@@ -135,6 +148,7 @@ fn report(step: &str) {
     );
 }
 
+#[cfg(windows)]
 fn watch() -> Result<()> {
     static TASKBAR_CREATED: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
 
@@ -189,6 +203,7 @@ fn watch() -> Result<()> {
     Ok(())
 }
 
+#[cfg(windows)]
 fn main() -> Result<()> {
     match env::args().nth(1).as_deref() {
         Some("test") => {
@@ -215,4 +230,10 @@ fn main() -> Result<()> {
         _ => eprintln!("uso: spike_taskbar test | hide | restore | watch"),
     }
     Ok(())
+}
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("spike_taskbar runs on Windows only.");
+    std::process::exit(1);
 }

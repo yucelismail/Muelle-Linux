@@ -2,13 +2,16 @@
 //! whether each one still exists, the input language indicator and which
 //! privacy indicators (microphone, camera, location) are on.
 
+#[cfg(windows)]
 use muelle_shell::{
     pins::{app_exists, taskbar_pins},
     status::privacy,
     system::input_language,
 };
+#[cfg(windows)]
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 
+#[cfg(windows)]
 fn main() {
     // SAFETY: COM for this thread, needed to read shortcuts and shell items.
     let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
@@ -23,4 +26,10 @@ fn main() {
     }
     println!("input language: {:?}", input_language());
     println!("privacy: {:?}", privacy());
+}
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("spike_pins runs on Windows only.");
+    std::process::exit(1);
 }

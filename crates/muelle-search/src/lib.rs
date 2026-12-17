@@ -4,6 +4,8 @@
 //! The dock runs it as a worker process of its own, so that neither can take
 //! the other down, and it exits when the dock does.
 
+// Windows only: on other systems the crate builds empty (plan-linux.md §7.3).
+#![cfg(windows)]
 // A test that cannot set itself up should stop there.
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 

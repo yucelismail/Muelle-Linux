@@ -5,28 +5,37 @@
 
 #![allow(dead_code)]
 
+#[cfg(windows)]
 #[path = "../../../apps/dock/src/appearance.rs"]
 mod appearance;
+#[cfg(windows)]
 #[path = "../../../apps/dock/src/gfx.rs"]
 mod gfx;
 // The shared graphics diagnostics include the production mascot art.
 // This dependency is test-only; the menu diagnostic executable stays unchanged.
+#[cfg(windows)]
 #[cfg(test)]
 #[path = "../../../apps/dock/src/mascot.rs"]
 mod mascot;
+#[cfg(windows)]
 #[cfg(test)]
 mod app {
     // Like spike_mascot, this probe has no live Dock/interactive companion.
     pub(crate) fn companion_poke(_: crate::mascot::companion::Poke) {}
 }
+#[cfg(windows)]
 #[path = "../../../apps/dock/src/menu.rs"]
 mod menu;
+#[cfg(windows)]
 #[path = "../../../apps/dock/src/scene.rs"]
 mod scene;
 
+#[cfg(windows)]
 use std::{io::Write, time::Duration};
 
+#[cfg(windows)]
 use muelle_shell::screen;
+#[cfg(windows)]
 use windows::{
     Win32::{
         Foundation::{HWND, LPARAM, POINT, RECT, WPARAM},
@@ -45,6 +54,7 @@ use windows::{
     core::w,
 };
 
+#[cfg(windows)]
 unsafe extern "system" fn proc(
     hwnd: HWND,
     msg: u32,
@@ -54,6 +64,7 @@ unsafe extern "system" fn proc(
     unsafe { DefWindowProcW(hwnd, msg, w, l) }
 }
 
+#[cfg(windows)]
 fn main() -> anyhow::Result<()> {
     let mut args = std::env::args().skip(1);
     let dark = args.next().as_deref() != Some("light");
@@ -193,4 +204,10 @@ fn main() -> anyhow::Result<()> {
         println!("chosen: {chosen:?}");
     }
     Ok(())
+}
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("spike_menu runs on Windows only.");
+    std::process::exit(1);
 }

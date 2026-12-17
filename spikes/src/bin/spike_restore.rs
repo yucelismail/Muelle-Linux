@@ -2,11 +2,13 @@
 //! long it takes to be restored, in the foreground and on top of the other
 //! app windows. Usage: `spike_restore <exe name> <method A..F> [calm]`.
 
+#[cfg(windows)]
 use std::{
     thread::sleep,
     time::{Duration, Instant},
 };
 
+#[cfg(windows)]
 use windows::{
     Win32::{
         Foundation::{CloseHandle, HWND, LPARAM, RECT, WPARAM},
@@ -23,6 +25,7 @@ use windows::{
     core::{BOOL, PWSTR},
 };
 
+#[cfg(windows)]
 fn exe(hwnd: HWND) -> String {
     unsafe {
         let mut pid = 0;
@@ -51,10 +54,12 @@ fn exe(hwnd: HWND) -> String {
     }
 }
 
+#[cfg(windows)]
 struct Find {
     name: String,
     found: HWND,
 }
+#[cfg(windows)]
 unsafe extern "system" fn find(hwnd: HWND, l: LPARAM) -> BOOL {
     unsafe {
         let f = &mut *(l.0 as *mut Find);
@@ -73,6 +78,7 @@ unsafe extern "system" fn find(hwnd: HWND, l: LPARAM) -> BOOL {
     }
 }
 
+#[cfg(windows)]
 fn on_top(target: HWND) -> bool {
     unsafe {
         let mut frame = RECT::default();
@@ -106,6 +112,7 @@ fn on_top(target: HWND) -> bool {
     }
 }
 
+#[cfg(windows)]
 fn main() {
     let name = std::env::args().nth(1).unwrap_or_default().to_lowercase();
     let method = std::env::args().nth(2).unwrap_or_else(|| "A".into());
@@ -198,4 +205,10 @@ fn main() {
             4,
         );
     }
+}
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("spike_restore runs on Windows only.");
+    std::process::exit(1);
 }

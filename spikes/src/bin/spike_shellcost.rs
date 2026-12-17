@@ -1,9 +1,12 @@
 //! Measures the memory, handle, and time cost of each shell call the dock makes
 //! at startup. Usage: `cargo run --release -p spikes --bin spike_shellcost`
 
+#[cfg(windows)]
 use std::{mem::size_of, time::Instant};
 
+#[cfg(windows)]
 use muelle_shell::{recycle_bin, system};
+#[cfg(windows)]
 use windows::Win32::{
     System::{
         ProcessStatus::{
@@ -17,8 +20,10 @@ use windows::Win32::{
     },
     UI::WindowsAndMessaging::{CreateWindowExW, HWND_MESSAGE, WINDOW_EX_STYLE, WINDOW_STYLE},
 };
+#[cfg(windows)]
 use windows::core::w;
 
+#[cfg(windows)]
 fn report(stage: &str, started: Instant) {
     let mut counters = PROCESS_MEMORY_COUNTERS_EX {
         cb: size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
@@ -41,6 +46,7 @@ fn report(stage: &str, started: Instant) {
     );
 }
 
+#[cfg(windows)]
 fn main() -> windows::core::Result<()> {
     let _queue = unsafe {
         CreateDispatcherQueueController(DispatcherQueueOptions {
@@ -77,4 +83,10 @@ fn main() -> windows::core::Result<()> {
     report("BinWatch::register", t);
     drop(watch);
     Ok(())
+}
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("spike_shellcost runs on Windows only.");
+    std::process::exit(1);
 }

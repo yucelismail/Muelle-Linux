@@ -3,9 +3,12 @@
 //! monitor and compares a row of pixels with what GDI sees there.
 //! Usage: `spike_wgc [y]` (default: row 10, inside the menu bar).
 
+#[cfg(windows)]
 use std::time::{Duration, Instant};
 
+#[cfg(windows)]
 use muelle_shell::screen;
+#[cfg(windows)]
 use windows::{
     Foundation::TypedEventHandler,
     Graphics::{
@@ -35,6 +38,7 @@ use windows::{
     core::{Interface, Result, factory},
 };
 
+#[cfg(windows)]
 fn main() -> Result<()> {
     let y: i32 = std::env::args()
         .nth(1)
@@ -154,4 +158,10 @@ fn main() -> Result<()> {
         );
     }
     Ok(())
+}
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("spike_wgc runs on Windows only.");
+    std::process::exit(1);
 }

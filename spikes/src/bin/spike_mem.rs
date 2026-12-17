@@ -3,8 +3,10 @@
 //!
 //! Usage: `cargo run --release -p spikes --bin spike_mem`
 
+#[cfg(windows)]
 use std::mem::size_of;
 
+#[cfg(windows)]
 use windows::{
     UI::Composition::Compositor,
     Win32::{
@@ -34,6 +36,7 @@ use windows::{
     core::{Interface, Result},
 };
 
+#[cfg(windows)]
 fn report(stage: &str) {
     let mut counters = PROCESS_MEMORY_COUNTERS_EX {
         cb: size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
@@ -56,6 +59,7 @@ fn report(stage: &str) {
     );
 }
 
+#[cfg(windows)]
 fn device(kind: D3D_DRIVER_TYPE, single_thread: bool) -> Result<IDXGIDevice> {
     let mut flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
     if single_thread {
@@ -79,6 +83,7 @@ fn device(kind: D3D_DRIVER_TYPE, single_thread: bool) -> Result<IDXGIDevice> {
     d3d.ok_or_else(windows::core::Error::empty)?.cast()
 }
 
+#[cfg(windows)]
 fn main() -> Result<()> {
     let warp = std::env::args().any(|a| a == "--warp");
     let single = std::env::args().any(|a| a == "--single");
@@ -121,4 +126,10 @@ fn main() -> Result<()> {
     }
     report("5. tras recortar el working set");
     Ok(())
+}
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("spike_mem runs on Windows only.");
+    std::process::exit(1);
 }

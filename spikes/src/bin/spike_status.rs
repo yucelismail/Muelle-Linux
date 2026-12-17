@@ -1,12 +1,15 @@
 //! Counts how often the menu bar's status watches fire while nothing changes.
 //! Usage: spike_status [seconds]
 
+#[cfg(windows)]
 use std::{
     env,
     time::{Duration, Instant},
 };
 
+#[cfg(windows)]
 use muelle_shell::status::{self, AudioWatch, NetworkWatch};
+#[cfg(windows)]
 use windows::{
     Win32::{
         Foundation::HWND,
@@ -19,6 +22,7 @@ use windows::{
     core::w,
 };
 
+#[cfg(windows)]
 fn main() {
     let seconds: u64 = env::args()
         .nth(1)
@@ -66,4 +70,10 @@ fn main() {
         std::thread::sleep(Duration::from_millis(50));
     }
     println!("status events in {seconds} s: {events}");
+}
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("spike_status runs on Windows only.");
+    std::process::exit(1);
 }

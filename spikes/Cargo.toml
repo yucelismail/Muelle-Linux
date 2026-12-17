@@ -8,7 +8,9 @@ publish = false
 [lints]
 workspace = true
 
-[dependencies]
+# Every spike is a Windows experiment; on other systems the package builds
+# empty programs (plan-linux.md §7.3).
+[target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = [
     "Devices_Enumeration",
     "Foundation",
@@ -65,6 +67,6 @@ windows-collections = "0.3"
 serde.workspace = true
 serde_json = "1"
 
-[dev-dependencies]
+[target.'cfg(windows)'.dev-dependencies]
 # The shared mascot diagnostic exports PNG contact sheets in tests only.
 png = "0.18"

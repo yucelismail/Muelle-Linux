@@ -2,11 +2,13 @@
 //! some Store apps) for a while, to check what listening to them costs.
 //! Usage: `spike_cloak [seconds]`.
 
+#[cfg(windows)]
 use std::{
     sync::atomic::{AtomicU32, Ordering},
     time::{Duration, Instant},
 };
 
+#[cfg(windows)]
 use windows::Win32::{
     Foundation::HWND,
     UI::{
@@ -18,8 +20,10 @@ use windows::Win32::{
     },
 };
 
+#[cfg(windows)]
 static EVENTS: AtomicU32 = AtomicU32::new(0);
 
+#[cfg(windows)]
 unsafe extern "system" fn on_event(
     _hook: HWINEVENTHOOK,
     _event: u32,
@@ -34,6 +38,7 @@ unsafe extern "system" fn on_event(
     }
 }
 
+#[cfg(windows)]
 fn main() {
     let seconds: u64 = std::env::args()
         .nth(1)
@@ -70,4 +75,10 @@ fn main() {
         "cloak/uncloak events in {seconds} s: {}",
         EVENTS.load(Ordering::Relaxed)
     );
+}
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("spike_cloak runs on Windows only.");
+    std::process::exit(1);
 }

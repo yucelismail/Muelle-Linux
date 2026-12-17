@@ -1,3 +1,6 @@
+// Windows only: on other systems the crate builds empty (plan-linux.md §7.3).
+#![cfg(windows)]
+
 pub mod accessories;
 pub mod app_badges;
 pub mod appbar;

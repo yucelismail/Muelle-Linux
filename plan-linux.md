@@ -1024,6 +1024,13 @@ Initial entries (all **proposed**; Ismail confirms or replaces them):
 | D-10 | App ID `io.github.crafter_station.Muelle` (or a project domain) | 13.3 |
 | D-11 | Panel takeover is opt-in; non-persistent mechanism preferred | 14.1 |
 
+### D-12 — Phase 0 cfg gating: how §7.3 was applied (2026-12-17, Linux port)
+Context: `cargo check --workspace` stopped on Linux in `windows-future` (16 errors). The `windows` crate itself pulls it in, so `--keep-going` could not reach any Windows-only package until the `windows*` dependencies were gated.
+Decision: gating only, no logic changed. (1) Every `windows`, `windows-core`, `windows-numerics`, `windows-collections` and `windows-future` dependency, dev-dependencies included, moved under `[target.'cfg(windows)'.…]` in `muelle-shell`, `muelle-search`, `apps/dock` and `apps/settings/src-tauri`. (2) `#![cfg(windows)]` at the top of `muelle-shell` and `muelle-search` `lib.rs`. (3) Deviations from §7.3: `spikes` has no `lib.rs` but 22 programs, so its whole `[dependencies]`/`[dev-dependencies]` tables became `cfg(windows)` tables and every top-level item of each `src/bin/*.rs` got `#[cfg(windows)]`, plus a `#[cfg(not(windows))] fn main()` that prints "<spike> runs on Windows only." and exits 1. `apps/dock/src/main.rs` and `apps/settings/src-tauri/src/main.rs` got the same treatment (every top-level `mod`, `use` and item, not only the `mod` lines, because they also import `windows`). Settings is gated as a whole for now; splitting it into `src/platform/linux.rs` (§7.3, D-07) waits for the phase that ports it.
+Alternatives: `#![cfg_attr(not(windows), no_main)]` on the spikes (passes `check` but fails to link with `cargo build`/`test`); moving each spike's body into a module (large diff, breaks `crate::` paths of the `#[path]`-shared dock files).
+Consequences: on Windows the dependency set and code are identical (every added cfg is true there); this needs the Windows CI to confirm, as it cannot be built here. On Linux `cargo check --workspace --all-targets` passes; `muelle-core`, `muelle-config`, `muelle-weather` tests pass (195 passed, 1 ignored). Cargo reports "unused dependency" manifest warnings on Linux only (`anyhow`, `muelle-*`, `png`, `sha2`, Tauri plugins), harmless. Building Settings on Linux makes tauri-build write an untracked `gen/schemas/linux-schema.json`, not committed. Linux dock and Settings programs print "Windows only" and exit 1.
+Status: proposed
+
 ---
 
 ## 20. Phase results

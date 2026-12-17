@@ -10,6 +10,8 @@ workspace = true
 [dependencies]
 muelle-config.workspace = true
 muelle-shell.workspace = true
+
+[target.'cfg(windows)'.dependencies]
 windows-numerics.workspace = true
 windows = { workspace = true, features = [
     "ApplicationModel",

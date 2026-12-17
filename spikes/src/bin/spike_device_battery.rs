@@ -2,15 +2,20 @@
 //! Usage: spike_device_battery [--seconds 1..30] [--cycles 1..5]
 //!        spike_device_battery --verify-timeout
 
+#[cfg(windows)]
 #[path = "../device_battery/metrics.rs"]
 mod metrics;
+#[cfg(windows)]
 #[path = "../device_battery/model.rs"]
 mod model;
+#[cfg(windows)]
 #[path = "../device_battery/native.rs"]
 mod native;
+#[cfg(windows)]
 #[path = "../device_battery/watcher.rs"]
 mod watcher;
 
+#[cfg(windows)]
 use std::{
     env,
     io::Read,
@@ -20,8 +25,11 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(windows)]
 use anyhow::{Context, Result, bail, ensure};
+#[cfg(windows)]
 use serde::Serialize;
+#[cfg(windows)]
 use windows::Win32::{
     Foundation::{HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT},
     System::{
@@ -30,15 +38,20 @@ use windows::Win32::{
     },
 };
 
+#[cfg(windows)]
 const OUTPUT_LIMIT: u64 = 64 * 1024;
 
+#[cfg(windows)]
 struct Worker(Child);
+#[cfg(windows)]
 impl Drop for Worker {
     fn drop(&mut self) {
         let _ = self.0.kill();
     }
 }
+#[cfg(windows)]
 struct Apartment;
+#[cfg(windows)]
 impl Drop for Apartment {
     fn drop(&mut self) {
         // SAFETY: Balanced successful initialization on this thread.
@@ -50,6 +63,7 @@ impl Drop for Apartment {
 
 /// One isolated worker, bounded output, no per-device threads. The supervisor
 /// uses a kernel wait instead of periodically polling the child or its CPU.
+#[cfg(windows)]
 fn supervise(args: &[String], timeout: Duration) -> Result<Option<Vec<u8>>> {
     let mut worker = Worker(
         Command::new(env::current_exe()?)
@@ -106,6 +120,7 @@ fn supervise(args: &[String], timeout: Duration) -> Result<Option<Vec<u8>>> {
     Ok(Some(bytes))
 }
 
+#[cfg(windows)]
 #[derive(Serialize)]
 struct Cycle {
     cached_query_ms: u128,
@@ -114,6 +129,7 @@ struct Cycle {
     after_cleanup: metrics::Metrics,
 }
 
+#[cfg(windows)]
 fn probe(seconds: u64, cycles: u64) -> Result<()> {
     // SAFETY: This short-lived worker has no UI and initializes its own MTA.
     unsafe { RoInitialize(RO_INIT_MULTITHREADED) }?;
@@ -156,6 +172,7 @@ fn probe(seconds: u64, cycles: u64) -> Result<()> {
     Ok(())
 }
 
+#[cfg(windows)]
 fn main() -> Result<()> {
     let args: Vec<String> = env::args().skip(1).collect();
     let child = args.first().is_some_and(|arg| arg == "--worker");
@@ -210,4 +227,10 @@ fn main() -> Result<()> {
         .context("device probe timed out; worker terminated; dock unaffected")?;
     println!("{}", String::from_utf8(bytes)?);
     Ok(())
+}
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("spike_device_battery runs on Windows only.");
+    std::process::exit(1);
 }

@@ -4,23 +4,29 @@
 
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used)]
 
+#[cfg(windows)]
 #[path = "../../../apps/dock/src/gfx.rs"]
 mod gfx;
+#[cfg(windows)]
 #[path = "../../../apps/dock/src/mascot.rs"]
 mod mascot;
 
+#[cfg(windows)]
 mod app {
     // This capture probe plays finite acts, not the interactive companion.
     // Keep its shared module's event boundary without starting the Dock runtime.
     pub(crate) fn companion_poke(_: crate::mascot::companion::Poke) {}
 }
 
+#[cfg(windows)]
 use std::{
     io::Write,
     time::{Duration, Instant},
 };
 
+#[cfg(windows)]
 use muelle_shell::screen;
+#[cfg(windows)]
 use windows::Win32::{
     Foundation::RECT,
     System::WinRT::{
@@ -33,6 +39,7 @@ use windows::Win32::{
     },
 };
 
+#[cfg(windows)]
 fn main() {
     let act = match std::env::args().nth(1).as_deref() {
         Some("nervous") => mascot::Act::Nervous,
@@ -142,4 +149,10 @@ fn main() {
         }
         println!("act over after {:.2} s", start.elapsed().as_secs_f32());
     }
+}
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("spike_mascot runs on Windows only.");
+    std::process::exit(1);
 }

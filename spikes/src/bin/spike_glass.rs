@@ -4,10 +4,13 @@
 //! Usage: `spike_glass [seconds]` (15 by default). Prints click-test results
 //! and exits automatically.
 
+#[cfg(windows)]
 use std::env;
 
+#[cfg(windows)]
 use windows_numerics::{Vector2, Vector3};
 
+#[cfg(windows)]
 use windows::{
     System::DispatcherQueueController,
     UI::{
@@ -42,11 +45,17 @@ use windows::{
 };
 
 // The window is taller than the dock to leave room for magnification above it.
+#[cfg(windows)]
 const WIN_W: i32 = 760;
+#[cfg(windows)]
 const WIN_H: i32 = 220;
+#[cfg(windows)]
 const PILL_W: i32 = 640;
+#[cfg(windows)]
 const PILL_H: i32 = 72;
+#[cfg(windows)]
 const PILL_RADIUS: f32 = 26.0;
+#[cfg(windows)]
 fn margin_bottom() -> i32 {
     env::args()
         .nth(2)
@@ -54,13 +63,17 @@ fn margin_bottom() -> i32 {
         .unwrap_or(60)
 }
 
+#[cfg(windows)]
 const TIMER_HIT_TEST: usize = 1;
+#[cfg(windows)]
 const TIMER_QUIT: usize = 2;
 
+#[cfg(windows)]
 fn pill_origin() -> (i32, i32) {
     ((WIN_W - PILL_W) / 2, WIN_H - PILL_H - 8)
 }
 
+#[cfg(windows)]
 fn rgba(a: u8, r: u8, g: u8, b: u8) -> Color {
     Color {
         A: a,
@@ -72,6 +85,7 @@ fn rgba(a: u8, r: u8, g: u8, b: u8) -> Color {
 
 /// Visual tree: clipped glass backdrop, tint, bright border, and a control
 /// square outside the outline to check whether the input region clips it.
+#[cfg(windows)]
 fn build_visuals(compositor: &Compositor) -> Result<ContainerVisual> {
     let (px, py) = pill_origin();
     let size = Vector2 {
@@ -159,6 +173,7 @@ fn build_visuals(compositor: &Compositor) -> Result<ContainerVisual> {
     Ok(root)
 }
 
+#[cfg(windows)]
 fn hit_test(hwnd: HWND, origin: POINT) {
     let (px, py) = pill_origin();
     let cases = [
@@ -195,6 +210,7 @@ fn hit_test(hwnd: HWND, origin: POINT) {
     }
 }
 
+#[cfg(windows)]
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match msg {
         WM_TIMER if w.0 == TIMER_HIT_TEST => {
@@ -220,6 +236,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
     }
 }
 
+#[cfg(windows)]
 fn window_origin() -> POINT {
     // SAFETY: Read-only metric queries.
     let (sw, sh) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
@@ -229,6 +246,7 @@ fn window_origin() -> POINT {
     }
 }
 
+#[cfg(windows)]
 fn main() -> Result<()> {
     let seconds: u32 = env::args()
         .nth(1)
@@ -304,4 +322,10 @@ fn main() -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("spike_glass runs on Windows only.");
+    std::process::exit(1);
 }

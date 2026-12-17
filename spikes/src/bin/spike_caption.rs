@@ -2,8 +2,10 @@
 //! apart: DWM's caption button bounds and the window's own WM_NCHITTEST.
 //! Only queries; nothing is clicked.
 
+#[cfg(windows)]
 use std::{thread::sleep, time::Duration};
 
+#[cfg(windows)]
 use windows::{
     Win32::{
         Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
@@ -22,10 +24,12 @@ use windows::{
     core::{BOOL, w},
 };
 
+#[cfg(windows)]
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe { DefWindowProcW(hwnd, msg, w, l) }
 }
 
+#[cfg(windows)]
 fn report(name: &str, window: HWND, point: POINT) {
     unsafe {
         use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor, WindowFromPoint};
@@ -78,6 +82,7 @@ fn report(name: &str, window: HWND, point: POINT) {
     }
 }
 
+#[cfg(windows)]
 unsafe extern "system" fn find_brave(hwnd: HWND, out: LPARAM) -> BOOL {
     unsafe {
         let mut class = [0u16; 64];
@@ -95,6 +100,7 @@ unsafe extern "system" fn find_brave(hwnd: HWND, out: LPARAM) -> BOOL {
     }
 }
 
+#[cfg(windows)]
 fn main() {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -180,4 +186,10 @@ fn main() {
             );
         }
     }
+}
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("spike_caption runs on Windows only.");
+    std::process::exit(1);
 }

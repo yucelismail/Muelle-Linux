@@ -26,11 +26,13 @@ png = "0.18"
 # Reuse the Dock's HTTP/TLS stack; instantiated only for an uncached choice.
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls", "system-proxy"] }
 sha2 = "0.10"
+
+[target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = ["Devices_Geolocation", "Foundation", "Win32_System_Com", "Win32_UI_Shell"] }
 windows-core.workspace = true
 windows-future = "0.3"
 
-[dev-dependencies]
+[target.'cfg(windows)'.dev-dependencies]
 # Test fixtures expand GitHub's RUNNER~1 temp alias (wallpapers/tests.rs).
 windows = { workspace = true, features = ["Win32_Storage_FileSystem"] }
 
