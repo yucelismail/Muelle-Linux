@@ -1059,6 +1059,30 @@ Program: `spikes/linux`, binary `a-glass`: a 560×76 layer-shell bar with radius
 
 Decisions: keep the §5.2 order `ext-background-effect-v1` → `org_kde_kwin_blur` → flat; KWin before 6.7 blurs through the old protocol. Always send a rounded region built from rows and rebuild it on resize and scale changes. On Hyprland the dock cannot request blur: document the layer rule (namespace to be fixed in Phase 2) and default to flat unless the user turns glass on (open question for Phase 2). Not tested: a real Plasma session, Plasma 6.7, SwayFX, NVIDIA, 2× and fractional scale (fractional scale belongs to spike (b)).
 
+#### (b) Render benchmark (2026-12-17)
+
+Program: `spikes/linux`, binary `b-render`, run by `spikes/linux/b-render-bench.sh`. A 12-icon layer-shell dock magnifies continuously under a synthetic cursor that sweeps across it every 1.5 s, using `muelle_core::magnify` with the Windows defaults (48 → 77 px, range 144). Design A: tiny-skia into two `wl_shm` buffers, only the dock's columns cleared, redrawn and damaged, icons from a three-level pre-scaled cache with a bilinear blit, drawn straight into `ABGR8888` when offered. Design B: 12 icon subsurfaces with buffers rendered once at 77 px, the plate as three subsurfaces (caps and a one-pixel column stretched by `wp_viewporter`), each frame only positions and viewport destinations, applied by one parent commit. Measured on an i5-11300H laptop on battery (`powersave` governor), Intel Iris Xe, release build, headless Sway 1.11 (GLES2) at each mode, 10 s after 2 s warm-up, two runs each (ranges below). "Work" is client time from the frame callback to the flushed commit; CPU is per cent of one core; PSS is the whole spike process.
+
+| Mode | Design | Work p50 / p99 (ms) | Client CPU | Sway CPU | PSS |
+|---|---|---|---|---|---|
+| 1080p/1×, 60 Hz | A | 1.72 / 2.06–2.32 | 11 % | 2.9 % | 2.2 MB |
+| | B | 0.03 / 0.05 | 0.65 % | 3.9–4.1 % | 1.3 MB |
+| 1080p/1×, 144 Hz | A | 1.53 / 1.95–2.48 | 26–27 % | 5.9–6.1 % | 2.2 MB |
+| | B | 0.02 / 0.05–0.06 | 1.4–1.5 % | 7.8–8.9 % | 1.3 MB |
+| 4K/2×, 60 Hz | A | 5.9 / 8.2–8.9 | 36–37 % | 3.5–3.6 % | 5.3 MB |
+| | B | 0.03 / 0.06–0.07 | 0.7 % | 3.9–4.1 % | 1.4 MB |
+| 4K/2×, 144 Hz | A | 4.05 / 5.3–5.6 | 69–70 % | 5.7 % | 5.3 MB |
+| | B | 0.02 / 0.05 | 1.4–1.5 % | 8.3–8.4 % | 1.4 MB |
+
+- No missed frames in A; B missed 0–2 per run. Both use one thread and 9 fds. Forcing `ARGB8888` (swizzle from a scratch pixmap) adds about 0.1–0.5 ms and 1.2 MB at 4K/2×.
+- The headless backend paces whole milliseconds: "60 Hz" ran at 62 Hz and "144 Hz" at 165 Hz (6.0 ms), stricter than the target. B's callbacks came about 0.3 ms later per frame (157 Hz); not investigated.
+- A's 4K/2× work is higher at 60 Hz than at 144 Hz because the CPU clocks down between frames on battery; at 60 Hz the frame still has 16.7 ms.
+- KWin 6.6.7 (virtual backend, 1080p/1×, 60 Hz, `--scale 2` refused to start): A 1.85 / 2.8 ms, 12 % CPU; B 0.03 / 0.06–0.19 ms, 0.7 % CPU; KWin itself 7–8 % with both. KWin offers no `ABGR8888`, so A swizzles there. B was not checked visually on KWin.
+- Both designs looked the same in still screenshots at 1× and 2× (Sway). B moves and sizes subsurfaces in whole logical pixels (2 device pixels at 2×); jitter in motion was not judged.
+- Against §10.1: A meets the frame-time targets (p99 < 4 ms at 1080p/1×; < 6.9 ms at 4K/2× and 144 Hz), but costs up to 70 % of a core while magnifying at 4K/2× and 144 Hz. B's client cost is near zero; the compositor's CPU rises by 1–3 points and its GPU time was not measured. Memory is far below 25 MB in both (no text, SVG or D-Bus yet).
+
+Decision D-04: open for the owner. Recommendation: keep A as the baseline (it meets the frame budgets, positions with subpixel precision and is one surface), optimize the magnification path in Phase 4 (exact-size icon cache, integer blits, plate drawn once as slices) and measure again; if A still uses more than about 25 % of a core at 4K/2× and 144 Hz, move only the magnification path to B. Not tested: a real Plasma session, NVIDIA, fractional scale, GPU time, input-driven (not continuous) magnification.
+
 ---
 
 ## 21. Glossary

@@ -3968,6 +3968,7 @@ dependencies = [
  "anyhow",
  "calloop",
  "calloop-wayland-source",
+ "muelle-core",
  "smithay-client-toolkit",
  "tiny-skia",
  "wayland-client",

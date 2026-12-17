@@ -13,12 +13,17 @@ workspace = true
 name = "a-glass"
 path = "src/bin/a_glass.rs"
 
+[[bin]]
+name = "b-render"
+path = "src/bin/b_render.rs"
+
 # Every spike is a Linux experiment; on other systems the package builds
 # programs that only print "Linux only" (the mirror of spikes/, §7.3).
 [target.'cfg(target_os = "linux")'.dependencies]
 anyhow.workspace = true
 calloop = "0.14"
 calloop-wayland-source = "0.4"
+muelle-core.workspace = true
 # No xkbcommon: the spikes take no keyboard input, and leaving it out keeps
 # libxkbcommon off the build.
 smithay-client-toolkit = { version = "0.21", default-features = false, features = ["calloop"] }
