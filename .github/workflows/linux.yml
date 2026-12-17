@@ -1,0 +1,32 @@
+name: Linux CI
+
+# Separate from ci.yml on purpose: release.yml calls ci.yml, so a Linux
+# failure here never blocks a Windows release.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  # Linux port, phase 0: only the portable crates run fmt, clippy and tests;
+  # the rest of the workspace must still type-check on Linux.
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+
+      # The settings app (Tauri) is compiled on Linux, so its GTK and
+      # WebKitGTK system libraries must be present for the -sys crates.
+      - name: Install Linux system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev \
+            libjavascriptcoregtk-4.1-dev libayatana-appindicator3-dev \
+            librsvg2-dev libxdo-dev libssl-dev libdbus-1-dev
+
+      - run: cargo fmt -p muelle-core -p muelle-config -p muelle-weather --check
+      - run: cargo clippy -p muelle-core -p muelle-config -p muelle-weather --all-targets -- -D warnings
+      - run: cargo test -p muelle-core -p muelle-config -p muelle-weather
+      - run: cargo check --workspace --all-targets
