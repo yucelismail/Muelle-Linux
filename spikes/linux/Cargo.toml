@@ -1,0 +1,28 @@
+[package]
+name = "spikes-linux"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Phase 0 Linux risk spikes (plan-linux.md §11); results in §20."
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "a-glass"
+path = "src/bin/a_glass.rs"
+
+# Every spike is a Linux experiment; on other systems the package builds
+# programs that only print "Linux only" (the mirror of spikes/, §7.3).
+[target.'cfg(target_os = "linux")'.dependencies]
+anyhow.workspace = true
+calloop = "0.14"
+calloop-wayland-source = "0.4"
+# No xkbcommon: the spikes take no keyboard input, and leaving it out keeps
+# libxkbcommon off the build.
+smithay-client-toolkit = { version = "0.21", default-features = false, features = ["calloop"] }
+tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+wayland-protocols-plasma = { version = "0.3", features = ["client"] }

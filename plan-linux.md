@@ -1031,11 +1031,33 @@ Alternatives: `#![cfg_attr(not(windows), no_main)]` on the spikes (passes `check
 Consequences: on Windows the dependency set and code are identical (every added cfg is true there); this needs the Windows CI to confirm, as it cannot be built here. On Linux `cargo check --workspace --all-targets` passes; `muelle-core`, `muelle-config`, `muelle-weather` tests pass (195 passed, 1 ignored). Cargo reports "unused dependency" manifest warnings on Linux only (`anyhow`, `muelle-*`, `png`, `sha2`, Tauri plugins), harmless. Building Settings on Linux makes tauri-build write an untracked `gen/schemas/linux-schema.json`, not committed. Linux dock and Settings programs print "Windows only" and exit 1.
 Status: proposed
 
+### D-02 — KDE Plasma first (2026-12-17, Linux port)
+Context: Phase 0 needs an order for the spikes and a first target.
+Decision: accepted as proposed. Tier 1 is KDE Plasma; tier 2 the wlroots family and COSMIC; tier 3 GNOME through an extension in Phase 10. The spikes run in plan order, (a) to (g), under `spikes/linux/`, each with a paragraph in §20.
+Alternatives: run the KDE-specific spikes (c, f) first and keep (b), (d), (g) light.
+Consequences: the first spike PR carries this entry.
+Status: accepted
+
 ---
 
 ## 20. Phase results
 
-*(Empty. Add an entry at the end of each phase: date, what was done, measurements against 10.1, deviations from this plan and the decisions taken.)*
+*(Add an entry at the end of each phase: date, what was done, measurements against 10.1, deviations from this plan and the decisions taken.)*
+
+### Phase 0 (in progress)
+
+Workspace and CI part done on 2026-12-17: the workspace checks on Linux (D-12), `linux.yml` is green, Windows CI approved the gating. Spikes follow, one paragraph each.
+
+#### (a) Glass (2026-12-17)
+
+Program: `spikes/linux`, binary `a-glass`: a 560×76 layer-shell bar with radius-20 corners drawn by tiny-skia into `wl_shm` (SCTK 0.21, `calloop`). Flags: `--blur auto|ext|kde|config|off`, `--region rounded|rect|none`. Run on Ubuntu 26.04 nested inside a GNOME Wayland session over a high-contrast stripe backdrop: KWin 6.6.7 (nested in a nested Sway so `grim` can capture it; KWin's screenshot D-Bus API refused the caller), Sway 1.11 and Hyprland 0.53.3. Scale 1× only.
+
+- **KWin 6.6.7** offers `org_kde_kwin_blur` but not `ext_background_effect_manager_v1` (expected with Plasma 6.7; not tested). Blur behind a layer surface works. A `rounded` region (41 rectangles: one 1-px row per corner row plus the middle) follows the outline and the steps are invisible at 1×. A bounding-box or null region blurs the square corners outside the glass, a visible halo. So the dock must send the rounded region.
+- **Hyprland 0.53** has no blur protocol. Layer surfaces blur from a config rule: `layerrule { match:namespace = …; blur = on; ignore_alpha = 0.1 }`. `ignore_alpha` makes the blur follow the drawn alpha, so the corners are clean without any region; without it the corners leak as on KWin. Without the rule there is no blur and the translucent tint over sharp content reads badly. A runtime `hyprctl keyword layerrule '…'` answered `ok` but had no visible effect (not investigated).
+- **Sway 1.11** has no blur. The flat fallback (tint at 245/255 alpha, corners from alpha) looks right.
+- The `ext-background-effect-v1` path (capabilities event, `set_blur_region`) is written but untested: no compositor here offers it.
+
+Decisions: keep the §5.2 order `ext-background-effect-v1` → `org_kde_kwin_blur` → flat; KWin before 6.7 blurs through the old protocol. Always send a rounded region built from rows and rebuild it on resize and scale changes. On Hyprland the dock cannot request blur: document the layer rule (namespace to be fixed in Phase 2) and default to flat unless the user turns glass on (open question for Phase 2). Not tested: a real Plasma session, Plasma 6.7, SwayFX, NVIDIA, 2× and fractional scale (fractional scale belongs to spike (b)).
 
 ---
 
