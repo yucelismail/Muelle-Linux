@@ -1135,6 +1135,32 @@ Proposed for Phase 3: one `wlr` backend for both compositors. Minimize is a capa
 
 The isolation script gained a last step: a Hyprland that aborted at start left a forked child that belonged to init and blocked TERM, so `isolate.sh` now also kills whatever still runs in its private runtime directory.
 
+#### (e) Edge trigger (2026-12-18)
+
+Program: `spikes/linux`, binary `e-edge`, checked by `spikes/linux/e-edge-test.sh`. One transparent 1 px layer surface per output sits on the bottom edge, as wide as the dock; `wl_pointer.enter` on it creates the dock surface (560×88, down to the edge), and 300 ms after the pointer has left both, a one-shot timer destroys it. The same binary moves a virtual pointer (`zwlr_virtual_pointer_v1`; on KWin `org_kde_kwin_fake_input`, granted to a separate copy through a desktop file, so the dock itself stays unprivileged). Run isolated against KWin 6.6.7 (virtual backend), Sway 1.11 (headless) and Hyprland 0.53.3 (nested in a virtual KWin), 1600×900 at 60 Hz; two complete runs gave the same answers.
+
+| | KWin 6.6.7 | Sway 1.11 | Hyprland 0.53.3 |
+|---|---|---|---|
+| Push to the edge → enter, median / max of 20 | 0.4 / 1.1 ms | 0.3 / 0.5 ms | 0.3 / 8.0 ms |
+| Enter → first frame callback of the dock, median / max | 9 / 27 ms | 16 / 19 ms | 0.8 / 3.3 ms |
+| Times the process ran in 10 s, hidden, pointer still | 1 (see below) | 0 | 0 |
+| The same, pointer moving elsewhere at 50 Hz | 0 | 0 | 0 |
+| Layer `top`, under a fullscreen window | does not wake | does not wake | does not wake, unless the surface mapped after the window went fullscreen |
+| Layer `overlay`, over a fullscreen window | wakes | wakes | wakes |
+| Another 30 px panel on the edge, zone 0 | does not wake (the trigger is moved above the panel) | the same | the same |
+| The same, zone −1, layer `top` | wakes only if the trigger mapped after the panel | the same | the same |
+| The same, zone −1, layer `overlay` | wakes | wakes | wakes |
+| Button held since a window (a drag) | no enter until the release | no enter until the release | no enter until the first motion after the release |
+| Dock maps under a still pointer | enter moves to the dock | stays on the trigger until the pointer moves | stays on the trigger until the pointer moves |
+
+- No polling: the process sleeps in `poll` without a timeout, and motion anywhere else on the screen does not wake it (Windows samples every 16–80 ms). The single run on KWin was also 1 in a 3 s and a 5 s window, so it is a leftover of the hide before it, not a rate. The process uses 4.2 MB RSS, 0.3 MB of it anonymous.
+- Size: 1 px is enough. The compositors stop the pointer on the last row, also at scale 1.25, 1.5, 1.75 and 2 on Sway and Hyprland (not tested on KWin). The trigger takes the clicks on its row, so it should be only as long as the dock, as on Windows; the edge beside it did not wake the dock.
+- Dwell: a one-shot timer started on enter and cancelled on leave. With 180 ms, a 60 ms touch did not show the dock and a 400 ms rest did.
+- Two outputs one above the other (Sway, Hyprland): an output added at run time got its trigger. The shared edge does not stop the pointer, so a moving pointer can jump the 1 px row: steps of 1 px woke the dock 10 times out of 10, 5 px 2 of 10, 20 px never. The bottom edge of the lower output works normally.
+- KWin's own way, `kde_screen_edge_manager_v1` (what it offers for auto-hide panels), works for an unprivileged client: KWin hides and shows the dock surface itself and no trigger is needed. It wants the pointer to keep pushing (5 of 5 visits with continued motion, about 95 ms after the first touch; 0 of 5 with a single push) and does nothing over a fullscreen window. The protocol file says regular clients must not use it and that it may change incompatibly.
+
+Proposed for Phase 4: the trigger surface as tested, for all three compositors, with exclusive zone −1, 1 px thick and as long as the dock. Layer `top`: it keeps the dock hidden over fullscreen windows without knowing about them, as on Windows, except on Hyprland, where a trigger created while a window is fullscreen still wakes the dock. With another panel on the same edge, `top` depends on which one mapped last; either `overlay` plus the fullscreen state from the window list (spikes c and d), or the panel takeover (f), solves that. The dock must take the pointer's place from the trigger when it appears (no motion, no enter on Sway and Hyprland). KWin's protocol stays an option, not the base. A shared edge between outputs needs a thicker trigger or stays unsupported. Not tested: a real Plasma session and a real mouse, touch, dragging a file onto the hidden dock (drag and drop has its own enter event), left and right edges, outputs side by side, scaling and several outputs on KWin, whether the dock is visible in the composited picture (only the frame callback was measured), the slide-in animation.
+
 ---
 
 ## 21. Glossary
