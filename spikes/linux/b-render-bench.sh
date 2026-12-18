@@ -12,7 +12,15 @@
 #
 # Environment: BIN, RUN_SECONDS, MODES ("WxH:scale ..."), RATES, DESIGNS,
 # RENDER_NODE (default /dev/dri/renderD128), EXTRA (more b-render flags).
+#
+# Sway and the client run isolated (see isolate.sh): a private runtime
+# directory and no session bus, so Sway cannot change the user's systemd or
+# D-Bus environment. Sway is stopped on every exit path (error, Ctrl+C,
+# timeout).
 set -euo pipefail
+
+# shellcheck source=spikes/linux/isolate.sh
+source "$(dirname "${BASH_SOURCE[0]}")/isolate.sh"
 
 BIN=${BIN:-target/release/b-render}
 RUN_SECONDS=${RUN_SECONDS:-10}
@@ -21,9 +29,11 @@ RATES=${RATES:-"60 144"}
 DESIGNS=${DESIGNS:-"a b"}
 RENDER_NODE=${RENDER_NODE:-/dev/dri/renderD128}
 EXTRA=${EXTRA:-}
-RUNTIME=${XDG_RUNTIME_DIR:?XDG_RUNTIME_DIR is not set}
 WORK=$(mktemp -d)
-trap 'rm -rf "$WORK"' EXIT
+cleanup_work() { rm -rf "$WORK"; }
+ISO_CLEANUP=cleanup_work
+isolate_init "$WORK/rt"
+RUNTIME=$ISO_RUNTIME
 
 # Wayland sockets in the runtime directory, one name per line.
 sockets() {
@@ -41,11 +51,10 @@ for mode in $MODES; do
       printf 'output HEADLESS-1 mode --custom %s@%sHz scale %s\nxwayland disable\n' \
         "$res" "$hz" "$scale" >"$WORK/config"
       before=$(sockets)
-      env -u WAYLAND_DISPLAY -u DISPLAY -u SWAYSOCK \
-        WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=gles2 \
+      isolated_bg env WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=gles2 \
         WLR_RENDER_DRM_DEVICE="$RENDER_NODE" \
-        sway -c "$WORK/config" >"$WORK/sway.log" 2>&1 &
-      sway_pid=$!
+        sway -c "$WORK/config" >"$WORK/sway.log" 2>&1
+      sway_pid=$ISO_LAST
       socket=""
       for _ in $(seq 50); do
         sleep 0.1
@@ -55,15 +64,16 @@ for mode in $MODES; do
       if [ -z "$socket" ]; then
         echo "sway did not start; log:" >&2
         tail -20 "$WORK/sway.log" >&2
-        kill "$sway_pid" 2>/dev/null || true
         exit 1
       fi
       sleep 0.5
+      # The client runs in the background so a signal reaches the traps at once.
       # shellcheck disable=SC2086
-      WAYLAND_DISPLAY=$socket "$BIN" --design "$design" --seconds "$RUN_SECONDS" \
-        --peer-pid "$sway_pid" $EXTRA | grep '^{' || echo "{\"design\":\"$design\",\"error\":true}"
-      kill "$sway_pid" 2>/dev/null || true
-      wait "$sway_pid" 2>/dev/null || true
+      isolated_bg env WAYLAND_DISPLAY="$socket" "$BIN" --design "$design" \
+        --seconds "$RUN_SECONDS" --peer-pid "$sway_pid" $EXTRA >"$WORK/run.out" 2>&1
+      wait "$ISO_LAST" || true
+      grep '^{' "$WORK/run.out" || echo "{\"design\":\"$design\",\"error\":true}"
+      isolate_stop
     done
   done
 done

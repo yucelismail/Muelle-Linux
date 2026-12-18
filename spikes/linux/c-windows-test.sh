@@ -2,8 +2,9 @@
 # Phase 0 spike (c): checks when KWin grants `org_kde_plasma_window_management`
 # to `c-windows`, then lists, activates and minimizes two `foot` windows.
 # KWin runs on its virtual backend with its own data, cache and config
-# directories, so no desktop file is installed for the user and the real
-# session is not touched.
+# directories, so no desktop file is installed for the user, and isolated
+# (isolate.sh: private runtime directory, no session bus) so it cannot change
+# the user's systemd or D-Bus environment. Everything is stopped on exit.
 #
 # Usage (from the repository root, after
 # `cargo build -p spikes-linux --bin c-windows`):
@@ -13,17 +14,17 @@
 # TERMINAL (foot). Each case prints its name and the program's grant line.
 set -euo pipefail
 
+# shellcheck source=spikes/linux/isolate.sh
+source "$(dirname "${BASH_SOURCE[0]}")/isolate.sh"
+
 BIN=$(realpath "${BIN:-target/debug/c-windows}")
 KWIN=${KWIN:-kwin_wayland}
 TERMINAL=${TERMINAL:-foot}
 WORK=$(mktemp -d)
-SOCKET=muelle-spike-c-$$
-PIDS=()
-cleanup() {
-  for pid in "${PIDS[@]}"; do kill "$pid" 2>/dev/null || true; done
-  rm -rf "$WORK"
-}
-trap cleanup EXIT
+SOCKET=muelle-spike-c
+cleanup_work() { rm -rf "$WORK"; }
+ISO_CLEANUP=cleanup_work
+isolate_init "$WORK/rt"
 
 APPS=$WORK/data/applications
 DESKTOP=$APPS/muelle-c-windows.desktop
@@ -32,21 +33,17 @@ cp "$BIN" "$WORK/bin/c-windows"
 
 # KWin's data directory is $WORK/data, and $WORK/bin is on its PATH so the
 # bare-name case can find the program.
-env -u KWIN_WAYLAND_NO_PERMISSION_CHECKS PATH="$WORK/bin:$PATH" \
+isolated_bg env -u KWIN_WAYLAND_NO_PERMISSION_CHECKS PATH="$WORK/bin:$PATH" \
   XDG_DATA_HOME="$WORK/data" XDG_CACHE_HOME="$WORK/cache" XDG_CONFIG_HOME="$WORK/config" \
-  "$KWIN" --virtual --socket "$SOCKET" --width 1920 --height 1080 >"$WORK/kwin.log" 2>&1 &
-PIDS+=($!)
-for _ in $(seq 50); do [[ -S $XDG_RUNTIME_DIR/$SOCKET ]] && break; sleep 0.1; done
-if [[ ! -S $XDG_RUNTIME_DIR/$SOCKET ]]; then
+  "$KWIN" --virtual --socket "$SOCKET" --width 1920 --height 1080 >"$WORK/kwin.log" 2>&1
+for _ in $(seq 50); do [[ -S $ISO_RUNTIME/$SOCKET ]] && break; sleep 0.1; done
+if [[ ! -S $ISO_RUNTIME/$SOCKET ]]; then
   echo "KWin did not start:" >&2
   cat "$WORK/kwin.log" >&2
   exit 1
 fi
-export WAYLAND_DISPLAY=$SOCKET
-
 for id in one two; do
-  "$TERMINAL" --app-id "spike-$id" -T "$id" >/dev/null 2>&1 &
-  PIDS+=($!)
+  isolated_bg env WAYLAND_DISPLAY="$SOCKET" "$TERMINAL" --app-id "spike-$id" -T "$id" >/dev/null 2>&1
 done
 sleep 2
 
@@ -62,7 +59,7 @@ write_desktop() {
 check() { # name, program, args...
   local name=$1 program=$2
   shift 2
-  "$program" "$@" >"$WORK/out" || true
+  isolated env WAYLAND_DISPLAY="$SOCKET" "$program" "$@" >"$WORK/out" || true
   printf '%-44s %s\n' "$name" "$(grep granted= "$WORK/out")"
 }
 
@@ -91,4 +88,4 @@ check "AppImage: Exec = .AppImage file" "$WORK/Muelle.AppImage"
 
 echo "-- actions (Exec = absolute path)"
 write_desktop "$WORK/bin/c-windows"
-"$WORK/bin/c-windows" --activate spike-one --minimize spike-two --unminimize spike-two --seconds 1
+isolated env WAYLAND_DISPLAY="$SOCKET" "$WORK/bin/c-windows" --activate spike-one --minimize spike-two --unminimize spike-two --seconds 1
