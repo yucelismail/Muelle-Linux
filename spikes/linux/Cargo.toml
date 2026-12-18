@@ -21,6 +21,10 @@ path = "src/bin/b_render.rs"
 name = "c-windows"
 path = "src/bin/c_windows.rs"
 
+[[bin]]
+name = "d-windows"
+path = "src/bin/d_windows.rs"
+
 # Every spike is a Linux experiment; on other systems the package builds
 # programs that only print "Linux only" (the mirror of spikes/, §7.3).
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -35,3 +39,4 @@ tiny-skia = { version = "0.12", default-features = false, features = ["std", "si
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 wayland-protocols-plasma = { version = "0.3", features = ["client"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }

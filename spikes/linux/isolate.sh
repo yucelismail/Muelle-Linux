@@ -57,7 +57,20 @@ isolated_bg() {
   ISO_PIDS+=("$ISO_LAST")
 }
 
-# Stop every tracked process: TERM, up to 2 s, then KILL.
+# Prints the processes, tracked or not, that run in the private runtime
+# directory. The path is unique to this run, so nothing of the user matches.
+isolated_pids() {
+  local dir
+  for dir in /proc/[0-9]*; do
+    if grep -qzxF "XDG_RUNTIME_DIR=$ISO_RUNTIME" "$dir/environ" 2>/dev/null; then
+      echo "${dir#/proc/}"
+    fi
+  done
+}
+
+# Stop every tracked process: TERM, up to 2 s, then KILL. Then KILL what they
+# left behind: a Hyprland that aborts at start leaves a forked child that
+# belongs to init and blocks TERM.
 isolate_stop() {
   local pid
   for pid in "${ISO_PIDS[@]}"; do kill "$pid" 2>/dev/null || true; done
@@ -69,6 +82,7 @@ isolate_stop() {
   done
   for pid in "${ISO_PIDS[@]}"; do kill -9 "$pid" 2>/dev/null || true; done
   ISO_PIDS=()
+  for pid in $(isolated_pids); do kill -9 "$pid" 2>/dev/null || true; done
 }
 
 # $1: the private runtime directory, created with mode 0700 (its parent must

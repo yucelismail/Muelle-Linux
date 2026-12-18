@@ -1113,6 +1113,28 @@ So only the first word of `Exec`, an absolute path, is compared with the real ex
 
 Proposed for Phase 2 and §13: native packages install the dock's desktop file with an absolute `Exec` that is the installed binary itself, not a wrapper. An AppImage cannot get the window list through the desktop file that AppImage integration writes; it could write its own desktop file pointing at the mount path at each start and wait about a second before connecting (not tested), or run without the window list (pinned launchers only). This weighs against the AppImage as a full KDE build (D-08). A development script installs desktop files for `target/debug` and `target/release`. Not tested: a real Plasma session, Plasma 6.7, a real AppImage (`appimagetool` is not installed), Flatpak, the minimize animation, icons (`get_icon`), virtual desktops and activities.
 
+#### (d) wlr window list (2026-12-18)
+
+Program: `spikes/linux`, binary `d-windows`, checked by `spikes/linux/d-windows-test.sh`. It binds `zwlr_foreign_toplevel_manager_v1` (v3 on both), lists windows, runs activate, minimize (after `set_rectangle` on a surface of its own), unminimize and close by app id, and waits up to 500 ms for each requested state to come back. Run against Sway 1.11 (headless backend) and Hyprland 0.53.3 (nested in KWin's virtual backend: it needs `xdg_wm_base` v6, Sway 1.11 offers v5), isolated, with two `foot` windows. 10 runs on Sway, 50 on Hyprland, the same results in all of them.
+
+| | Sway 1.11 | Hyprland 0.53.3 | KWin 6.6.7 (spike c) |
+|---|---|---|---|
+| Access for a normal client | yes, no desktop file or setup | yes, the same | only with a matching desktop file |
+| Access for a sandboxed client (`wp_security_context_v1`, as Flatpak connects) | no, the global is hidden | no, the same | not tested |
+| List, median | 0.1 ms | 0.15 ms | 0–1 ms |
+| Activate, median | 0.7 ms | 0.3 ms | 1–3 ms |
+| Minimize / unminimize | **no effect** | **no effect**; the request only appears on Hyprland's event socket (`minimized>>ADDRESS,1`) | works |
+| Close, median | 1.2 ms | 2.2 ms | not tested |
+| pid, geometry | not in the protocol | not in the protocol | yes |
+
+- Access: nothing to install, so `cargo run`, native packages and an AppImage all get the list (an AppImage is not a security-context client; not run as a real one). A Flatpak gets neither the list nor, on both compositors, `wlr-layer-shell`: no dock at all. KWin offers neither `wlr-foreign-toplevel-management` nor `ext-foreign-toplevel-list`, as expected.
+- Minimize: the protocol has the request, but both compositors leave the window where it is and send no state change or error. A window hidden the compositor's own way (Sway scratchpad, Hyprland special workspace, through `swaymsg` and `hyprctl`) stays in the list with the same state and output as any inactive window, so the list does not tell that it is hidden; `activate` reported it active in under 2 ms. Whether it was drawn on screen was not checked.
+- Identity: the protocol has no pid. Both compositors also offer `ext-foreign-toplevel-list-v1`, whose identifier leads to the pid through their IPC: in Sway it equals `foreign_toplevel_identifier` in `get_tree`; in Hyprland its second half is the window address in `hyprctl clients` (observed, not a documented format; Hyprland also offers `hyprland_toplevel_mapping_manager_v1` for this, not tested). The wlr and ext handles of one window share no key except app id and title.
+
+Proposed for Phase 3: one `wlr` backend for both compositors. Minimize is a capability that is off on Sway and Hyprland: no "minimize" in menus, a click on the active app's icon does not try it, and no Genie there. Hiding through the compositor's IPC would be an optional extra per compositor, later. App matching relies on the app id; pid only through IPC. Flatpak is not a target for tier 2 (D-08). Not tested: X11 windows through Xwayland, several outputs, other compositors (labwc, niri, Wayfire), a real session, a real Flatpak or AppImage, the attention state (not in the protocol).
+
+The isolation script gained a last step: a Hyprland that aborted at start left a forked child that belonged to init and blocked TERM, so `isolate.sh` now also kills whatever still runs in its private runtime directory.
+
 ---
 
 ## 21. Glossary
