@@ -261,7 +261,6 @@ impl App {
         if workspaces_changed {
             self.sync()?;
         }
-        self.sync_thumbnails();
         self.apply_menu_bar_setting();
         self.watch_win_key();
         self.update_menu_bar_app()?;
@@ -271,6 +270,7 @@ impl App {
         } else {
             self.refresh()?;
         }
+        self.sync_thumbnails();
         if follow_changed || self.config.menu_bar_dim_inactive {
             // Turned on: dims the other displays' bars at once. Turned off:
             // brightens them.

@@ -25,7 +25,7 @@
   "iconTintAuto": "Windows accent",
   "iconTintCustom": "Other colour",
   "iconTileScale": "Tile size",
-  "iconTileScaleHint": "Scales enclosed Dock icons in Normal and Spacious spacing.",
+  "iconTileScaleHint": "Adjusts the rounded tile margin and inner icon size without changing the Dock height.",
   "iconTileScaleReset": "Reset",
   "iconTileColors": "Tile colors",
   "iconTileColorsHint": "Each tile takes its app's color. To pick another, or none, right-click the icon in the Dock and choose Icon color.",

@@ -22,7 +22,7 @@ for (const file of readdirSync(source).filter((name) => /\.tsx?$/.test(name))) {
   });
   compiled.set(filename, runInThisContext(`(function(require,module,exports){${code}\n})`, { filename }));
 }
-const texts = Object.fromEntries(["en", "es", "fr", "zh", "hi", "ar", "bn", "pt", "ru", "ko"].map((language) => [
+const texts = Object.fromEntries(["en", "es", "fr", "zh", "hi", "ar", "bn", "pt", "ru", "ko", "fa"].map((language) => [
   language, JSON.parse(readFileSync(path.join(source, "i18n", `${language}.json`), "utf8")),
 ]));
 const base = {
@@ -33,7 +33,7 @@ const base = {
   showTrash: true, pinExplorer: true,
   showDownloads: true,
   showOtherWorkspaces: false,
-  menuBarIslandStyle: "notch", checkUpdates: false, appearance: "auto",
+  menuBarIslandStyle: "notch", menuBarIslandDarkPopups: true, checkUpdates: false, appearance: "auto",
   pinned: [], recent: [], shortcutsFolder: null,
   search: {
     enabled: true, hotkey: "Win+S", monitor: "mouse", keepQuery: true, closeOnBlur: true,
@@ -723,12 +723,12 @@ test("the player design and the merged island show only where they apply, and ea
     assert.equal(control(t.menuBarPlayerStyle).props.value, "classic");
     assert.deepEqual(control(t.menuBarPlayerStyle).props.options.map((option) => option.value), ["classic", "card"]);
     assert.equal(control(t.menuBarIslandMerged).props.checked, false);
-    assert.equal(control(t.menuBarIslandDarkPopups).props.checked, false);
+    assert.equal(control(t.menuBarIslandDarkPopups).props.checked, true);
     assert.equal(control(t.menuBarIslandAiNotices).props.checked, false);
     for (const [label, value, patch] of [
       [t.menuBarPlayerStyle, "card", { menuBarPlayerStyle: "card" }],
       [t.menuBarIslandMerged, true, { menuBarIslandMerged: true }],
-      [t.menuBarIslandDarkPopups, true, { menuBarIslandDarkPopups: true }],
+      [t.menuBarIslandDarkPopups, false, { menuBarIslandDarkPopups: false }],
       [t.menuBarIslandAiNotices, true, { menuBarIslandAiNotices: true }],
     ]) {
       view.change(label, value);
@@ -1333,7 +1333,10 @@ test("language uses one dropdown and changing it preserves other preferences", a
       assert.deepEqual(view.calls.at(-1), { language: other });
       const root = view.render();
       assert.equal(root.props.lang, other);
-      assert.equal(root.props.dir, other === "ar" ? "rtl" : "ltr");
+      assert.equal(root.props.dir, other === "ar" || other === "fa" ? "rtl" : "ltr");
+      const traffic = root.props.children.find((child) => child?.props?.className === "traffic");
+      assert.ok(traffic, "window controls stay outside the RTL sidebar");
+      assert.ok(traffic.props.children.length === 3, "close, minimize and zoom remain available");
       // Return through the current locale's control, not a stale label.
       view.change(texts[other].language, language);
       view.fire(32); await settle();
@@ -1826,13 +1829,14 @@ test("sliders render the tactile pill track, ticks, vertical handle, and safe ed
   } finally { cleanupSearch(); }
 });
 
-test("enclosed tile icon scale shows only for squircle styles outside compact spacing and resets cleanly", async () => {
+test("enclosed tile icon scale shows for all squircle styles across every density and resets cleanly", async () => {
   for (const [iconTiles, iconTileStyle, dockDensity, expectedOpen] of [
+    [false, "light", "compact", false],
     [false, "light", "normal", false],
     [false, "light", "spacious", false],
-    [true, "light", "compact", false],
-    [true, "dark", "compact", false],
-    [true, "tinted", "compact", false],
+    [true, "light", "compact", true],
+    [true, "dark", "compact", true],
+    [true, "tinted", "compact", true],
     [true, "light", "normal", true],
     [true, "dark", "normal", true],
     [true, "tinted", "spacious", true],
@@ -1845,7 +1849,7 @@ test("enclosed tile icon scale shows only for squircle styles outside compact sp
     } finally { cleanup(); }
   }
 
-  const view = fixture("dock", { iconTiles: true, iconTileStyle: "light", dockDensity: "normal", iconTileScale: 100 });
+  const view = fixture("dock", { iconTiles: true, iconTileStyle: "light", dockDensity: "compact", iconTileScale: 100 });
   const cleanup = await view.mount();
   const scaleRow = () => [...elements(view.body())].find((node) => node.props.label === texts.en.iconTileScale && "open" in node.props);
   const resetButton = () => [...elements(view.body())].find((node) => node.type === "button" && node.props.children === texts.en.iconTileScaleReset);
@@ -1856,14 +1860,14 @@ test("enclosed tile icon scale shows only for squircle styles outside compact sp
     assert.deepEqual(view.calls, [{ iconTileScale: 115 }]);
     assert.equal(resetButton().props.disabled, false);
 
-    // Switching to Compact hides the control without clearing the saved scale.
-    view.change(texts.en.dockDensity, "compact");
+    // Switching to Original hides the control without clearing the saved scale.
+    view.change(texts.en.iconStyle, "original");
     view.fire(32); await settle();
     assert.equal(scaleRow().props.open, false);
-    assert.deepEqual(view.calls.at(-1), { dockDensity: "compact" });
+    assert.deepEqual(view.calls.at(-1), { iconTiles: false });
 
-    // Returning to Spacious shows the saved 115% and lets Reset restore 100%.
-    view.change(texts.en.dockDensity, "spacious");
+    // Returning to a squircle style shows the saved 115% and lets Reset restore 100%.
+    view.change(texts.en.iconStyle, "dark");
     view.fire(32); await settle();
     assert.equal(scaleRow().props.open, true);
     assert.equal(resetButton().props.disabled, false);

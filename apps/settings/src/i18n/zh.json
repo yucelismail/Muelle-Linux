@@ -25,7 +25,7 @@
   "iconTintAuto": "Windows 主题色",
   "iconTintCustom": "其他颜色",
   "iconTileScale": "背景大小",
-  "iconTileScaleHint": "在标准和宽松间距下缩放程序坞中的圆角背景图标。",
+  "iconTileScaleHint": "在不改变程序坞高度的情况下，调整圆角背景的边距与内部图标大小。",
   "iconTileScaleReset": "重置",
   "iconTileColors": "背景颜色",
   "iconTileColorsHint": "每个背景取自其应用的颜色。要选择其他颜色或不用背景，请在程序坞中右键单击图标并选择“图标颜色”。",
