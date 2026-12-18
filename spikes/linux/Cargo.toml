@@ -29,12 +29,19 @@ path = "src/bin/d_windows.rs"
 name = "e-edge"
 path = "src/bin/e_edge.rs"
 
+[[bin]]
+name = "g-text"
+path = "src/bin/g_text.rs"
+
 # Every spike is a Linux experiment; on other systems the package builds
 # programs that only print "Linux only" (the mirror of spikes/, §7.3).
 [target.'cfg(target_os = "linux")'.dependencies]
 anyhow.workspace = true
 calloop = "0.14"
 calloop-wayland-source = "0.4"
+# Without its "fontconfig" feature, which parses fonts.conf only to load every
+# installed font; spike (g) asks the system's libfontconfig for single files.
+cosmic-text = { version = "0.19", default-features = false, features = ["std", "swash"] }
 muelle-core.workspace = true
 # No xkbcommon: the spikes take no keyboard input, and leaving it out keeps
 # libxkbcommon off the build.

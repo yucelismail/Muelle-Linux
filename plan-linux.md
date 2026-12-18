@@ -1200,6 +1200,42 @@ Parts: `spikes/linux/f-panel/` (`take.js` and `give.js` run in plasmashell throu
 
 Proposed for Phase 4: D-11 (since accepted as on by default, §19), with these two halves; capability `panel_takeover` = both D-Bus services answer and the script loads; take only panels on the dock's edge; run `give.js` at every dock start that does not take the panel and in `ExecStopPost`, as a second way back. If Plasma ever closes the configuration trick, the persistent design of §14.1 is the fallback, with the value read from the configuration and not from `hiding`. Not tested: a real Plasma login, logout and KWin restart (the script dies with KWin, the dock loses its socket; `ExecStopPost` must cover it), several outputs, side panels, locked-down systems where Plasma refuses scripts, other Plasma versions, a user choosing auto-hide itself while taken (Plasma sees no change and does not save it), a hung dock (its surfaces stay, so nothing is given back).
 
+#### (g) Text (2026-12-18)
+
+Program: `spikes/linux`, binary `g-text`, checked by `spikes/linux/g-text-test.sh` and `spikes/linux/g-text/hb-check.py`. cosmic-text 0.19 (`std` and `swash` only) shapes labels and draws them into bitmaps in memory; no compositor is involved. The fonts come from libfontconfig: one file for the UI family at the start, then one more each time a label has characters without a glyph.
+
+**Shaping is right in every language of the dock.** All strings of the 11 translation files, at weights 400, 500 and 600 and with two UI fonts (Noto Sans, and the variable Ubuntu Sans), gave the same glyphs, order, widths and offsets as the system's HarfBuzz with the same font files: 66 runs, 6,822 labels, 14,016 pieces, 0 different, 0 missing glyphs. Arabic joining and lam-alef, Hindi conjuncts and reordered vowel signs, `Claude Code (العربية)`, color emoji and an ellipsis on a right-to-left label were also checked by eye.
+
+Memory and time (medians of 7 runs, release build, i5-11300H, warm page cache, 391 font faces installed, 13 px at 1×; kB):
+
+| | PSS | of it font files | Private_Dirty | Ready after | One label, warm |
+|---|---|---|---|---|---|
+| Program start, no text yet | 1,300 | 0 | 360 | — | — |
+| One English label, matched fonts | 3,450 | 40 | 960 | 7 ms | 12 µs |
+| 8 labels in English, Arabic and Hindi, **matched** (3 files) | 4,040 | 510 | 1,080 | 11 ms | 32 µs |
+| The same, through the `fc-match` program | 3,350 | 500 | 620 | 27 ms | 31 µs |
+| The same, **every system font** (cosmic-text's default) | 9,890 | 5,360 | 2,070 | 26 ms | 364 µs |
+| All strings of 11 languages, matched (5 files) | 26,880 | 9,490 | 14,960 | 73 ms | 18 µs |
+| The same, every system font | 42,500 | 22,330 | 17,720 | 855 ms | 662 µs |
+| Whole Arabic / Hindi catalog, matched | 4,970 / 4,760 | 430 / 260 | 2,080 / 2,060 | 19 ms | 15 / 21 µs |
+| Whole Chinese catalog, matched | 11,860 | 7,420 | 2,000 | 13 ms | 8 µs |
+
+- Text costs about 2.7 MB of PSS for English, Arabic and Hindi together, about 0.7 MB of it dirty, against the 25 MB target. The catalog rows also hold about 1 MB of finished bitmaps (RGBA, 4 bytes per pixel) per language; alpha-only bitmaps would need a quarter. Chinese is the heavy one: 7.4 MB of its font file, clean pages that the kernel can drop.
+- libfontconfig keeps about 0.2–0.4 MB while it is open. `FcInit` counts its calls: after three, one `FcFini` frees nothing. With one `FcInit`, `FcFini` unmaps the caches. The first question takes about 6 ms, each later one 0.5 ms.
+- Freeing the fonts and keeping only the bitmaps saves 0.5–0.9 MB, or about 8 MB in Chinese. It is worth it only there.
+- The binary is 2.4 MB, an empty program with the same profile 0.3 MB: about 2.1 MB of the 8 MB budget.
+
+Traps found, all handled in the spike:
+
+- **Language before script.** fontconfig ranks the language above the font family. Asking for Arabic letters with `lang=en` gave DejaVu Sans, with `lang=ar` Noto Sans Arabic. Ask with the language of the missing letters, and keep the session's language if it uses that script (Persian stays `fa`).
+- **`zh` is not enough.** `lang=zh` matches all faces of Noto Sans CJK and gives the Japanese one; `zh-cn` gives the Simplified Chinese one.
+- **Use the face number.** A `.ttc` file has several faces. cosmic-text would take the first (Japanese), so the others are removed after loading. fontconfig puts the named instance of a variable font in the upper 16 bits of that number.
+- **One label, several fonts.** An emoji and Chinese in one window title need two searches; stop only when a search brings no new font. A character that no font has must be remembered, or each label searches again.
+- **Right-to-left with a width.** cosmic-text places such a line at the right end of the width, so a bitmap as wide as the text must subtract the leftmost glyph.
+- **Measuring.** A freshly built binary looks 2 MB heavier in `Private_Dirty` until its pages reach the disk. Run `sync` first.
+
+Proposed for Phase 2: cosmic-text as planned (§5.4), without its `fontconfig` feature, which only lists directories and loads everything; libfontconfig called directly for single faces, on demand, closed after each burst of lookups; label bitmaps cached as alpha. Arabic and Hindi need no bundled font where the distribution has one. cosmic-text sets no language on its shaping buffer, so forms that a font keeps for one language are not used (seen with HarfBuzz: a Turkish `i` in Ubuntu Sans, a wider Korean space); none of the 11 languages showed a wrong letter because of it, but Han text follows the chosen face only. Its glyph and font caches have no limit (read in its source, not measured), so the dock must bound or drop them. Not tested: a system without fonts for a script, other distributions' fonts, a cold disk cache, musl, a long run with changing window titles, the user's font setting in KDE and GNOME, sharpness next to the toolkits' own text (hinting, subpixel), and drawing into the dock's surface.
+
 ---
 
 ## 21. Glossary
