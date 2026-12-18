@@ -6,8 +6,10 @@
 
 #![allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
 
+#[cfg(windows)]
 use std::{thread::sleep, time::Duration};
 
+#[cfg(windows)]
 use windows::{
     Win32::{
         Foundation::{COLORREF, FILETIME, HWND, POINT},
@@ -35,8 +37,10 @@ use windows::{
     core::w,
 };
 
+#[cfg(windows)]
 const WINDOW: Duration = Duration::from_secs(3);
 
+#[cfg(windows)]
 fn frames() -> u64 {
     let mut timing = DWM_TIMING_INFO {
         cbSize: size_of::<DWM_TIMING_INFO>() as u32,
@@ -47,6 +51,7 @@ fn frames() -> u64 {
     timing.cFrame
 }
 
+#[cfg(windows)]
 fn cpu_ms() -> f64 {
     let (mut a, mut b, mut kernel, mut user) = (
         FILETIME::default(),
@@ -60,6 +65,7 @@ fn cpu_ms() -> f64 {
     (ticks(kernel) + ticks(user)) as f64 / 10_000.0
 }
 
+#[cfg(windows)]
 fn measure(label: &str) {
     let (f0, c0) = (frames(), cpu_ms());
     sleep(WINDOW);
@@ -73,6 +79,7 @@ fn measure(label: &str) {
     );
 }
 
+#[cfg(windows)]
 unsafe extern "system" fn proc(
     hwnd: HWND,
     msg: u32,
@@ -83,6 +90,7 @@ unsafe extern "system" fn proc(
     unsafe { DefWindowProcW(hwnd, msg, w, l) }
 }
 
+#[cfg(windows)]
 fn main() {
     // SAFETY: Our own windows and thumbnail, all released below.
     unsafe {
@@ -185,4 +193,10 @@ fn main() {
         let _ = DestroyWindow(source);
         let _ = DestroyWindow(host);
     }
+}
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("spike_standin_cost runs on Windows only.");
+    std::process::exit(1);
 }

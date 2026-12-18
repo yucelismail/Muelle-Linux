@@ -5,12 +5,14 @@
 
 #![allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
 
+#[cfg(windows)]
 use std::{
     sync::atomic::{AtomicBool, AtomicI64, AtomicIsize, AtomicU32, Ordering},
     thread::{self, sleep},
     time::Duration,
 };
 
+#[cfg(windows)]
 use windows::{
     Win32::{
         Foundation::{HWND, LPARAM, LRESULT, WPARAM},
@@ -31,6 +33,7 @@ use windows::{
     core::{BOOL, w},
 };
 
+#[cfg(windows)]
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn QueryPerformanceCounter(value: *mut i64) -> i32;
@@ -38,19 +41,29 @@ unsafe extern "system" {
     fn GetCurrentThreadId() -> u32;
 }
 
+#[cfg(windows)]
 const HSHELL_GETMINRECT: usize = 5;
 /// How long the shell hook holds the message: if `ShowWindow` takes at least
 /// this long, the minimizing thread waited for the shell's answer.
+#[cfg(windows)]
 const HOLD: Duration = Duration::from_millis(30);
 
+#[cfg(windows)]
 static TARGET: AtomicIsize = AtomicIsize::new(0);
+#[cfg(windows)]
 static SHELLHOOK: AtomicU32 = AtomicU32::new(0);
+#[cfg(windows)]
 static LISTENER: AtomicU32 = AtomicU32::new(0);
+#[cfg(windows)]
 static MINRECT_AT: AtomicI64 = AtomicI64::new(0);
+#[cfg(windows)]
 static MINRECT_VISIBLE: AtomicBool = AtomicBool::new(false);
+#[cfg(windows)]
 static MINRECT_ICONIC: AtomicBool = AtomicBool::new(false);
+#[cfg(windows)]
 static EVENT_AT: AtomicI64 = AtomicI64::new(0);
 
+#[cfg(windows)]
 fn now() -> i64 {
     let mut value = 0;
     // SAFETY: Writes one integer.
@@ -58,6 +71,7 @@ fn now() -> i64 {
     value
 }
 
+#[cfg(windows)]
 fn ms(ticks: i64) -> f64 {
     let mut frequency = 0;
     // SAFETY: Writes one integer.
@@ -65,6 +79,7 @@ fn ms(ticks: i64) -> f64 {
     ticks as f64 * 1000.0 / frequency as f64
 }
 
+#[cfg(windows)]
 unsafe extern "system" fn shell_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     if msg == SHELLHOOK.load(Ordering::Relaxed) && w.0 == HSHELL_GETMINRECT {
         MINRECT_AT.store(now(), Ordering::Relaxed);
@@ -81,11 +96,13 @@ unsafe extern "system" fn shell_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM)
     unsafe { DefWindowProcW(hwnd, msg, w, l) }
 }
 
+#[cfg(windows)]
 unsafe extern "system" fn plain_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     // SAFETY: Default handling.
     unsafe { DefWindowProcW(hwnd, msg, w, l) }
 }
 
+#[cfg(windows)]
 unsafe extern "system" fn on_minimize(
     _hook: HWINEVENTHOOK,
     _event: u32,
@@ -101,6 +118,7 @@ unsafe extern "system" fn on_minimize(
 }
 
 /// The dock's side: a shell hook window and the minimize event, on their own thread.
+#[cfg(windows)]
 fn listener() {
     // SAFETY: Window, hook and registration owned by this thread.
     unsafe {
@@ -144,6 +162,7 @@ fn listener() {
     }
 }
 
+#[cfg(windows)]
 fn pump(duration: Duration) {
     let end = std::time::Instant::now() + duration;
     let mut msg = MSG::default();
@@ -158,6 +177,7 @@ fn pump(duration: Duration) {
     }
 }
 
+#[cfg(windows)]
 fn main() {
     // SAFETY: Our own classes, windows and thread.
     unsafe {
@@ -246,4 +266,10 @@ fn main() {
         let _ = listener.join();
         let _ = DestroyWindow(target);
     }
+}
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("spike_getminrect runs on Windows only.");
+    std::process::exit(1);
 }

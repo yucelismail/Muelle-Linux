@@ -7,6 +7,7 @@
 
 #![allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
 
+#[cfg(windows)]
 use std::{
     ffi::c_void,
     sync::atomic::{AtomicBool, AtomicI64, AtomicIsize, Ordering},
@@ -14,6 +15,7 @@ use std::{
     time::Duration,
 };
 
+#[cfg(windows)]
 use windows::{
     Win32::{
         Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM},
@@ -51,38 +53,55 @@ use windows::{
     core::{BOOL, w},
 };
 
+#[cfg(windows)]
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn QueryPerformanceCounter(value: *mut i64) -> i32;
     fn QueryPerformanceFrequency(value: *mut i64) -> i32;
 }
 
+#[cfg(windows)]
 const RUNS: usize = 20;
+#[cfg(windows)]
 const TARGET: RECT = RECT {
     left: 400,
     top: 250,
     right: 1100,
     bottom: 700,
 };
+#[cfg(windows)]
 const HIDE_STAND_IN: u32 = WM_APP + 1;
+#[cfg(windows)]
 const WINDOW_COLOUR: u32 = 0x0030_A0E0;
 
+#[cfg(windows)]
 static TARGET_HWND: AtomicIsize = AtomicIsize::new(0);
+#[cfg(windows)]
 static READY_STAND_IN: AtomicIsize = AtomicIsize::new(0);
+#[cfg(windows)]
 static SHOWN_STAND_IN: AtomicIsize = AtomicIsize::new(0);
+#[cfg(windows)]
 static THUMB: AtomicIsize = AtomicIsize::new(0);
+#[cfg(windows)]
 static EVENT_AT: AtomicI64 = AtomicI64::new(0);
+#[cfg(windows)]
 static SHOWN_AT: AtomicI64 = AtomicI64::new(0);
+#[cfg(windows)]
 static KEEP_READY: AtomicBool = AtomicBool::new(false);
 /// 0: SetWindowPos(show), 1: ShowWindow(SW_SHOWNA), 2: SetWindowPos(move+size+show).
+#[cfg(windows)]
 static SHOW_MODE: AtomicIsize = AtomicIsize::new(0);
 /// Mode 5: a thumbnail of the window registered before the minimize, hidden
 /// in the already shown stand-in window until the event makes it visible.
+#[cfg(windows)]
 static PRE_THUMB: AtomicIsize = AtomicIsize::new(0);
+#[cfg(windows)]
 const PRE_REGISTERED: isize = 5;
 /// Mode 5 with the thumbnail's size read before the minimize.
+#[cfg(windows)]
 static SKIP_QUERY: AtomicBool = AtomicBool::new(false);
 
+#[cfg(windows)]
 fn show_pre_registered(visible: bool) {
     let thumbnail = PRE_THUMB.load(Ordering::Relaxed);
     if thumbnail == 0 {
@@ -105,9 +124,12 @@ fn show_pre_registered(visible: bool) {
     }
 }
 /// After creating, registering, updating and showing, in order.
+#[cfg(windows)]
 static STEPS: [AtomicI64; 4] = [const { AtomicI64::new(0) }; 4];
+#[cfg(windows)]
 static STEP_SUMS: [AtomicI64; 4] = [const { AtomicI64::new(0) }; 4];
 
+#[cfg(windows)]
 fn now() -> i64 {
     let mut value = 0;
     // SAFETY: Writes one integer.
@@ -117,6 +139,7 @@ fn now() -> i64 {
     value
 }
 
+#[cfg(windows)]
 fn ms(ticks: i64) -> f64 {
     let mut frequency = 0;
     // SAFETY: Writes one integer.
@@ -126,6 +149,7 @@ fn ms(ticks: i64) -> f64 {
     ticks as f64 * 1000.0 / frequency as f64
 }
 
+#[cfg(windows)]
 fn timing() -> DWM_TIMING_INFO {
     let mut info = DWM_TIMING_INFO {
         cbSize: size_of::<DWM_TIMING_INFO>() as u32,
@@ -138,6 +162,7 @@ fn timing() -> DWM_TIMING_INFO {
     info
 }
 
+#[cfg(windows)]
 fn eco(enabled: bool) {
     let state = THREAD_POWER_THROTTLING_STATE {
         Version: THREAD_POWER_THROTTLING_CURRENT_VERSION,
@@ -159,11 +184,13 @@ fn eco(enabled: bool) {
     }
 }
 
+#[cfg(windows)]
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     // SAFETY: Default handling.
     unsafe { DefWindowProcW(hwnd, msg, w, l) }
 }
 
+#[cfg(windows)]
 fn no_transitions(hwnd: HWND) {
     let disabled = BOOL::from(true);
     // SAFETY: Live window, value outlives the call.
@@ -178,6 +205,7 @@ fn no_transitions(hwnd: HWND) {
 }
 
 /// The dock's `create_window`, on the listening thread.
+#[cfg(windows)]
 fn stand_in_window() -> HWND {
     // SAFETY: Window creation on this thread.
     unsafe {
@@ -208,6 +236,7 @@ fn stand_in_window() -> HWND {
     }
 }
 
+#[cfg(windows)]
 unsafe extern "system" fn on_minimize(
     _hook: HWINEVENTHOOK,
     _event: u32,
@@ -299,6 +328,7 @@ unsafe extern "system" fn on_minimize(
 }
 
 /// Between minimizes: hidden, or (modes 3, 4) already shown.
+#[cfg(windows)]
 fn park(stand: HWND) {
     // SAFETY: Our own window.
     unsafe {
@@ -333,6 +363,7 @@ fn park(stand: HWND) {
 }
 
 /// The dock's UI thread: waits in `GetMessage`, as the idle dock does.
+#[cfg(windows)]
 fn listener(eco_qos: bool) {
     eco(eco_qos);
     // SAFETY: Hook and windows owned by this thread.
@@ -397,6 +428,7 @@ fn listener(eco_qos: bool) {
     }
 }
 
+#[cfg(windows)]
 fn pump(duration: Duration) {
     let end = std::time::Instant::now() + duration;
     let mut msg = MSG::default();
@@ -411,6 +443,7 @@ fn pump(duration: Duration) {
     }
 }
 
+#[cfg(windows)]
 fn run(name: &str, eco_qos: bool, trim: bool, keep_ready: bool, target: HWND) {
     KEEP_READY.store(keep_ready, Ordering::Relaxed);
     let listener_handle = thread::spawn(move || listener(eco_qos));
@@ -525,13 +558,16 @@ fn run(name: &str, eco_qos: bool, trim: bool, keep_ready: bool, target: HWND) {
     );
 }
 
+#[cfg(windows)]
 static LISTENER_ID: AtomicIsize = AtomicIsize::new(0);
 
+#[cfg(windows)]
 fn listener_thread_id() -> Option<u32> {
     let id = LISTENER_ID.load(Ordering::Relaxed);
     (id != 0).then_some(id as u32)
 }
 
+#[cfg(windows)]
 fn main() {
     // SAFETY: Our own classes and window.
     unsafe {
@@ -609,4 +645,10 @@ fn main() {
         }
         let _ = DestroyWindow(target);
     }
+}
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("spike_minflash runs on Windows only.");
+    std::process::exit(1);
 }
