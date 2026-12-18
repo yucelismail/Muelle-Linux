@@ -250,7 +250,7 @@ Memory rule: load fonts through fontconfig matching for the UI family and the fa
 |---|---|---|
 | `org.freedesktop.portal.Settings` | Color scheme (light or dark), accent color, contrast | 2 |
 | Own name `<app-id>` on the session bus | Single instance, `--quit` / `--restore`, "config changed" from Settings, capability query | 4 |
-| `org.kde.PlasmaShell` (scripting) | Plasma panel takeover and restore (opt-in) | 4 |
+| `org.kde.PlasmaShell` (scripting) | Plasma panel takeover and give-back (on by default, D-11) | 4 |
 | `org.freedesktop.login1` | Sleep and resume (`PrepareForSleep`), lock, power off, reboot, suspend | 4 / 6 |
 | `org.freedesktop.systemd1` (user) | Launching apps in their own scope (`StartTransientUnit`) | 3 |
 | `org.freedesktop.UPower` | Battery; also the battery of many wireless mice, keyboards and headsets | 6 / 9 |
@@ -547,7 +547,7 @@ Tier column: **K** = KDE, **W** = wlroots family, **C** = COSMIC, **G** = GNOME 
 | Activate, click-front-app-to-minimize, close | Toplevel requests | 3 | ✓ | ✓ | ✓ | 10 |
 | Attention bounce | KDE `demands_attention` state. **Verify** the wlr equivalent (urgency is often absent). | 3 | ✓ | ~ | ~ | 10 |
 | Pins, reorder, groups, folders | `muelle-config` + `muelle-core` roster (shared) | 3 / 5 | ✓ | ✓ | ✓ | 10 |
-| Hide the system taskbar | Plasma panel: opt-in takeover with backup and restore (section 14.1). wlroots: the user's bar (Waybar…) is left alone. GNOME: the extension hides Dash/Ubuntu Dock. | 4 | ✓ | — | ? | 10 |
+| Hide the system taskbar | Plasma panel: taken by default while Muelle runs, without a persistent change (D-11, section 14.1). wlroots: the user's bar (Waybar…) is left alone. GNOME: the extension hides Dash/Ubuntu Dock. | 4 | ✓ | — | ? | 10 |
 | Auto-hide | `exclusive_zone = 0` plus a 1–2 px **edge-trigger layer surface** with an input region. Pointer-enter wakes the dock, with **no polling** (the Windows version samples the cursor every 80 ms). | 4 | ✓ | ✓ | ✓ | 10 |
 | Intelligent hide (a window reaches under the dock) | KDE window geometry. wlr: degrade to "hide while a window is maximized or fullscreen on this output" (states only); Hyprland: optional geometry from its IPC socket. | 4 | ✓ | ~ | ~ | 10 |
 | Fullscreen apps hide the dock | Usually free: the compositor stacks fullscreen windows above the `top` layer. Verify per compositor. | 4 | ✓ | ✓ | ✓ | 10 |
@@ -722,7 +722,7 @@ Spikes in `spikes/linux/`, each a small binary with a short written result:
   - SIGTERM handling;
   - sleep and resume;
   - **compositor restart** (socket lost → exit cleanly, so systemd restarts the dock);
-  - the KDE panel takeover (opt-in) with backup and restore (section 14.1).
+  - the KDE panel takeover, on by default and without a persistent change (D-11, section 14.1).
 - `scripts/linux/restore-desktop.sh` as the lifeline.
 
 **Exit criteria:**
@@ -1022,7 +1022,7 @@ Initial entries (all **proposed**; Ismail confirms or replaces them):
 | D-08 | Native packages + AUR first, AppImage portable, no Flatpak for the dock | 13 |
 | D-09 | systemd user service replaces the resident watchdog where available | 7.4 |
 | D-10 | App ID `io.github.crafter_station.Muelle` (or a project domain) | 13.3 |
-| D-11 | Panel takeover is opt-in; non-persistent mechanism preferred | 14.1 |
+| D-11 | Panel takeover is opt-in; non-persistent mechanism preferred (**accepted with a change, see below**) | 14.1 |
 
 ### D-12 — Phase 0 cfg gating: how §7.3 was applied (2026-12-17, Linux port)
 Context: `cargo check --workspace` stopped on Linux in `windows-future` (16 errors). The `windows` crate itself pulls it in, so `--keep-going` could not reach any Windows-only package until the `windows*` dependencies were gated.
@@ -1043,6 +1043,13 @@ Context: spike (b) (§20): design A (tiny-skia + shm) meets the §10.1 frame-tim
 Decision: A is the baseline. Phase 4 optimizes the magnification path (exact-size icon cache, integer blits, plate drawn once as slices) and measures again with the (b) benchmark; if A still uses more than about 25 % of a core at 4K/2× and 144 Hz, only the magnification path moves to B.
 Alternatives: B from the start (lowest client CPU, but whole-pixel positioning, more surfaces, compositor GPU time not measured); A with no threshold.
 Consequences: Phases 1–3 draw with tiny-skia into shm. Phase 4 has a measurement gate. Not tested yet: a real Plasma session, NVIDIA, fractional scale, GPU time.
+Status: accepted
+
+### D-11 — Plasma panel: taken by default, never persistently (2026-12-18, Linux port)
+Context: the dock and the Plasma panel share the bottom edge. The proposal made the takeover opt-in, so by default both would sit there and collide, which defeats the purpose of the dock. Spike (f) (§20) found a way that never changes the user's settings file and gives the panel back about 0.3 s after the dock dies.
+Decision: while Muelle runs on Plasma it takes the panels on the dock's edge by default, without the user having to turn it on. The change must leave no persistent trace: the user's panel settings are never changed, and the panel returns when the dock quits, crashes or is uninstalled. This replaces "opt-in" wherever this plan says it about the panel, and rules out the persistent takeover of §14.1 (2) for the panel.
+Alternatives: opt-in (the two collide until the user finds the option); a persistent change with backup (can strand the user, as on Windows).
+Consequences: Phase 4 builds on `take.js`, `guard.js` and `give.js`. While the panel is away its clock and tray are too, until Muelle's own menu bar (Phase 6). Open for Phase 4: what the dock does where Plasma or KWin refuses the scripts, and whether Settings offers a way to keep the panel. To verify first: a real Plasma session, logout, KWin restart, several outputs.
 Status: accepted
 
 ---
@@ -1191,7 +1198,7 @@ Parts: `spikes/linux/f-panel/` (`take.js` and `give.js` run in plasmashell throu
 - While KWin rearranges, the panel is at the edge for less than 1 ms before the guard moves it out, in the same event; no frame was caught showing it, but frames were not recorded.
 - `loadScript` leaves nothing in KWin's settings. If KWin refuses the script, the dock should not take the panel at all. If the script is unloaded by someone else, the panel stays off screen until KWin next rearranges or the mode changes.
 
-Proposed for Phase 4: D-11 as written (opt-in, non-persistent), with these two halves; capability `panel_takeover` = both D-Bus services answer and the script loads; take only panels on the dock's edge; run `give.js` at every dock start that does not take the panel and in `ExecStopPost`, as a second way back. If Plasma ever closes the configuration trick, the persistent design of §14.1 is the fallback, with the value read from the configuration and not from `hiding`. Not tested: a real Plasma login, logout and KWin restart (the script dies with KWin, the dock loses its socket; `ExecStopPost` must cover it), several outputs, side panels, locked-down systems where Plasma refuses scripts, other Plasma versions, a user choosing auto-hide itself while taken (Plasma sees no change and does not save it), a hung dock (its surfaces stay, so nothing is given back).
+Proposed for Phase 4: D-11 (since accepted as on by default, §19), with these two halves; capability `panel_takeover` = both D-Bus services answer and the script loads; take only panels on the dock's edge; run `give.js` at every dock start that does not take the panel and in `ExecStopPost`, as a second way back. If Plasma ever closes the configuration trick, the persistent design of §14.1 is the fallback, with the value read from the configuration and not from `hiding`. Not tested: a real Plasma login, logout and KWin restart (the script dies with KWin, the dock loses its socket; `ExecStopPost` must cover it), several outputs, side panels, locked-down systems where Plasma refuses scripts, other Plasma versions, a user choosing auto-hide itself while taken (Plasma sees no change and does not save it), a hung dock (its surfaces stay, so nothing is given back).
 
 ---
 
