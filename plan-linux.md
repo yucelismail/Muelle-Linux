@@ -1161,6 +1161,38 @@ Program: `spikes/linux`, binary `e-edge`, checked by `spikes/linux/e-edge-test.s
 
 Proposed for Phase 4: the trigger surface as tested, for all three compositors, with exclusive zone −1, 1 px thick and as long as the dock. Layer `top`: it keeps the dock hidden over fullscreen windows without knowing about them, as on Windows, except on Hyprland, where a trigger created while a window is fullscreen still wakes the dock. With another panel on the same edge, `top` depends on which one mapped last; either `overlay` plus the fullscreen state from the window list (spikes c and d), or the panel takeover (f), solves that. The dock must take the pointer's place from the trigger when it appears (no motion, no enter on Sway and Hyprland). KWin's protocol stays an option, not the base. A shared edge between outputs needs a thicker trigger or stays unsupported. Not tested: a real Plasma session and a real mouse, touch, dragging a file onto the hidden dock (drag and drop has its own enter event), left and right edges, outputs side by side, scaling and several outputs on KWin, whether the dock is visible in the composited picture (only the frame callback was measured), the slide-in animation.
 
+#### (f) Panel takeover (2026-12-18)
+
+Parts: `spikes/linux/f-panel/` (`take.js` and `give.js` run in plasmashell through `org.kde.PlasmaShell.evaluateScript`; `guard.js` is a KWin script loaded at run time through `org.kde.kwin.Scripting`), checked by `spikes/linux/f-panel-test.sh` with `e-edge` as the dock. No Rust program: the result is these scripts and two D-Bus calls. A real plasmashell 6.6.7 and KWin 6.6.7 ran nested in a headless Sway (1280×800, one output, default Plasma layout), with a private home, runtime directory and session bus and no system bus.
+
+**There is a non-persistent way**, made of two halves; neither is enough alone.
+
+1. *Mode, in plasmashell.* `panel.hiding = "autohide"` hides the panel and frees its reserved strip, but it also writes `panelVisibility` to the settings, which reach the disk about 10 s later. The shell's scripts see the same shared configuration object, so `take.js` puts the user's value (or its absence) back in the same call. The running panel is hidden; the file never holds our value.
+2. *Guard, in KWin.* An auto-hide panel still opens when the pointer pushes the edge, which is where the dock lives; with the dock in front of it, it then stayed open. `guard.js` holds the panel below all outputs, takes it again when Plasma places it anew, and when the dock's last surface disappears it gives the panel back and unloads itself. KWin does this, so it needs nothing from the dock.
+
+| Case | Result |
+|---|---|
+| User's mode: not set, always visible, auto-hide, dodge windows, windows go below | hidden, strip freed, and the same mode back after `kill -9`; `plasmashellrc` byte for byte the same 12 s into the takeover and 12 s after it |
+| `kill -9` → panel shown at its place for good, 20 kills | median 292 ms, max 323 ms (300 ms of it is the guard's own wait; the target is 2 s) |
+| SIGTERM, SIGINT, SIGHUP | given back |
+| plasmashell killed and restarted while the dock runs | comes up in the user's mode, taken again by the guard |
+| plasmashell killed, then the dock, then a new shell | the panel is normal, with no restore step |
+| Dock killed and restarted at once | stays taken; given back after the last kill |
+| Resolution changed | Plasma rereads the user's mode, the guard takes the panel again |
+| Dock reserving 88 px | sits on the edge (with the KWin half alone it floats 46 px above it, because the panel's strip stays reserved; seen outside the script) |
+| User picks another mode while taken | it is saved, and it is what they get back |
+| Second panel at the top | untouched |
+| Pointer pushes the edge | the panel stays out |
+| Start menu (`activateLauncherMenu`) and a notification while taken | open at their usual places on screen (seen in screenshots, outside the script) |
+| Without the guard: dock killed | the panel stays on auto-hide until `give.js` runs or the shell restarts |
+
+- No backup file is needed: the user's setting never leaves its place, and `give.js` reads it from there. It is safe to run at any time, so `--restore`, `ExecStopPost` and `restore-desktop.sh` can all be the same call. Uninstalling while the dock is dead leaves nothing behind, and no `muelle-restore.desktop` is needed (§14.1, 2).
+- Trap: reading `panel.hiding` answers `none` for "windows go below" (Plasma 6.6.7), so a backup made through it would change the user's setting. Read `panelVisibility` from the configuration.
+- While KWin rearranges, the panel is at the edge for less than 1 ms before the guard moves it out, in the same event; no frame was caught showing it, but frames were not recorded.
+- `loadScript` leaves nothing in KWin's settings. If KWin refuses the script, the dock should not take the panel at all. If the script is unloaded by someone else, the panel stays off screen until KWin next rearranges or the mode changes.
+
+Proposed for Phase 4: D-11 as written (opt-in, non-persistent), with these two halves; capability `panel_takeover` = both D-Bus services answer and the script loads; take only panels on the dock's edge; run `give.js` at every dock start that does not take the panel and in `ExecStopPost`, as a second way back. If Plasma ever closes the configuration trick, the persistent design of §14.1 is the fallback, with the value read from the configuration and not from `hiding`. Not tested: a real Plasma login, logout and KWin restart (the script dies with KWin, the dock loses its socket; `ExecStopPost` must cover it), several outputs, side panels, locked-down systems where Plasma refuses scripts, other Plasma versions, a user choosing auto-hide itself while taken (Plasma sees no change and does not save it), a hung dock (its surfaces stay, so nothing is given back).
+
 ---
 
 ## 21. Glossary
