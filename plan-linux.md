@@ -590,11 +590,11 @@ Tier column: **K** = KDE, **W** = wlroots family, **C** = COSMIC, **G** = GNOME 
 
 ## 10. Performance and resource budget
 
-### 10.1 Targets (initial; confirm or adjust after Phase 0)
+### 10.1 Targets (memory adjusted after Phase 0, D-13)
 
 | Resource | Target (dock, release build) | Note |
 |---|---|---|
-| Memory: PSS / Private_Dirty at rest | **< 25 MB PSS** | Measure from `/proc/<pid>/smaps_rollup`. RSS is misleading because it counts shared libraries. Windows: 16–17 MB private. |
+| Memory at rest: private / PSS | **≤ 16 MB private** (`Private_Dirty` + `Private_Clean`), **< 25 MB PSS** | Measure from `/proc/<pid>/smaps_rollup`. RSS is misleading because it counts shared libraries. Windows: 16–17 MB private. |
 | CPU at rest | **0 ms over 30 s** | `pidstat -u`, `/proc/<pid>/stat` |
 | Wake-ups at rest | **0 per second** (menu bar clock: 1 per minute) | `perf trace -s`, `powertop`, `strace -c -f` |
 | Frame time while magnifying | **p99 < 4 ms** at 1080p/1×; **< 6.9 ms** (144 Hz) at 4K/2× | Instrumented spans + `perf record` |
@@ -1008,7 +1008,7 @@ Format: one entry per decision.
 Context: …   Decision: …   Alternatives: …   Consequences: …   Status: proposed | accepted | replaced by D-MM
 ```
 
-Initial entries (all **proposed**; Ismail confirms or replaces them):
+Initial entries. D-01 to D-06 and D-11 are decided, see the entries below; the others are **proposed** until Ismail confirms or replaces them:
 
 | ID | Decision | Section |
 |---|---|---|
@@ -1052,15 +1052,66 @@ Alternatives: opt-in (the two collide until the user finds the option); a persis
 Consequences: Phase 4 builds on `take.js`, `guard.js` and `give.js`. While the panel is away its clock and tray are too, until Muelle's own menu bar (Phase 6). Open for Phase 4: what the dock does where Plasma or KWin refuses the scripts, and whether Settings offers a way to keep the panel. To verify first: a real Plasma session, logout, KWin restart, several outputs.
 Status: accepted
 
+### D-01 — Wayland only for the beta (2026-12-18, Linux port)
+Context: GNOME 50 and Plasma 6.8 have no X11 session (§3.1). Spikes (a) and (c) to (f) found a Wayland way for the glass, the window lists, the edge trigger and the panel takeover.
+Decision: accepted as proposed. The beta runs on Wayland sessions only; an X11 backend stays an optional Phase 10 item, only with demonstrated demand.
+Alternatives: an X11 backend from the start (a second window, input and drawing path for a shrinking audience).
+Consequences: no support for the X11 sessions of Xfce, Cinnamon and MATE in the beta. X11 apps still appear through XWayland; how the window lists report them is not tested yet.
+Status: accepted
+
+### D-03 — No GUI toolkit in the dock (2026-12-18, Linux port)
+Context: the spikes drew and shaped text without a toolkit. Drawing alone used 1.3–5.3 MB (b), text in three scripts 4.0 MB PSS (g); each is a separate small program, so the numbers do not add up to a dock. §5.2 estimates 30–60 MB per process for GTK4 (not measured here).
+Decision: accepted as proposed: a native Wayland client with SCTK, tiny-skia and cosmic-text.
+Alternatives: GTK4, Qt/QML, iced or libcosmic (§5.2).
+Consequences: menus, tooltips, keyboard navigation and accessibility are our own work. Settings stays a separate Tauri program (D-07).
+Status: accepted
+
+### D-05 — calloop for the UI, zbus on one background thread (2026-12-18, Linux port)
+Context: spikes (a), (b) and (e) ran on `calloop`; (b) used one thread, and (e) slept without polling while idle. No spike used `zbus`.
+Decision: accepted, with a condition on `zbus`. Its first use (Phase 2, the portal theme) is measured with and without it: PSS, Private_Dirty, threads and wake-ups at rest. If the dock then misses a target of §10.1 because of it, this decision is reopened before more D-Bus services are added.
+Alternatives: `zbus` inside the UI loop; libdbus or sd-bus bindings (a C library, less code of our own in the process).
+Consequences: one measurement gate in Phase 2.
+Status: accepted
+
+### D-06 — One workspace, binary `muelle-linux` (2026-12-18, Linux port)
+Context: the Linux work so far, with the spikes in the same workspace, kept the Windows CI green (929 tests passed, the same before and after spike (g)).
+Decision: accepted as proposed: the same workspace with cfg gating (D-12); the Cargo binary is `muelle-linux`, installed as `/usr/bin/muelle`.
+Alternatives: a separate Linux workspace under `linux/` (§5.1).
+Consequences: Linux dependencies enter the shared `Cargo.lock`, so every such change runs the Windows CI and is checked to leave the Windows package set unchanged.
+Status: accepted
+
+### D-13 — Memory target: 16 MB private (2026-12-18, Linux port)
+Context: §10.1 asked for less than 25 MB PSS and said to confirm or adjust it after Phase 0. The Windows dock is listed there with 16–17 MB private.
+Decision: the Linux dock uses at most 16 MB private memory (`Private_Dirty` + `Private_Clean`) at rest. 25 MB PSS stays as the upper limit that also counts its share of common libraries.
+Alternatives: keep only 25 MB PSS (allows a dock heavier than on Windows).
+Consequences: checked with the first running dock in Phase 2 and at the end of each phase; a miss is explained before work goes on. Windows and Linux count private memory differently, so this is a target, not an exact comparison. Languages with large fonts (Chinese, spike (g): 7.4 MB of clean font pages) are reported on their own row.
+Status: accepted
+
 ---
 
 ## 20. Phase results
 
 *(Add an entry at the end of each phase: date, what was done, measurements against 10.1, deviations from this plan and the decisions taken.)*
 
-### Phase 0 (in progress)
+### Phase 0 (done, 2026-12-18)
 
-Workspace and CI part done on 2026-12-17: the workspace checks on Linux (D-12), `linux.yml` is green, Windows CI approved the gating. Spikes follow, one paragraph each.
+The workspace checks on Linux (D-12), `linux.yml` is green, Windows CI approved the gating. All seven spikes have a result below, and D-01 to D-06 are decided (§19), so the exit criteria are met.
+
+| Spike | Result | Carries into |
+|---|---|---|
+| (a) Glass | Blur works on KWin with a rounded region; on Hyprland the user needs a layer rule; otherwise flat | Phase 2 |
+| (b) Render | tiny-skia + shm meets the frame-time targets, but uses 69–70 % of a core at 4K/2× and 144 Hz | Phase 2, gate in Phase 4 (D-04) |
+| (c) KDE window list | Granted to an installed program with its desktop file; an AppImage does not get it that way | Phase 3, D-08 |
+| (d) wlr window list | One backend for Sway and Hyprland, without minimize | Phase 3 |
+| (e) Edge trigger | A 1 px surface wakes the dock on all three compositors, no polling | Phase 4 |
+| (f) Panel takeover | Non-persistent; the panel returns when the dock dies (D-11) | Phase 4 |
+| (g) Text | Same glyphs as HarfBuzz in all 11 languages, about 2.7 MB for three scripts | Phase 2 |
+
+Against §10.1: frame time was measured with real drawing (b), idle wake-ups in (e). Total memory, startup, threads and binary size need a dock that has everything in it, so they are first checked in Phase 2. The memory target is now 16 MB private (D-13).
+
+Deviations: D-12 (how the gating was applied) and D-11 (takeover by default).
+
+Still open, because every spike ran isolated: a real Plasma session, Plasma 6.7 and later, NVIDIA, several outputs, a real AppImage, `zbus` (D-05).
 
 #### (a) Glass (2026-12-17)
 
