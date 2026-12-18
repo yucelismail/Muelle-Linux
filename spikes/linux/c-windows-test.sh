@@ -37,6 +37,11 @@ env -u KWIN_WAYLAND_NO_PERMISSION_CHECKS PATH="$WORK/bin:$PATH" \
   "$KWIN" --virtual --socket "$SOCKET" --width 1920 --height 1080 >"$WORK/kwin.log" 2>&1 &
 PIDS+=($!)
 for _ in $(seq 50); do [[ -S $XDG_RUNTIME_DIR/$SOCKET ]] && break; sleep 0.1; done
+if [[ ! -S $XDG_RUNTIME_DIR/$SOCKET ]]; then
+  echo "KWin did not start:" >&2
+  cat "$WORK/kwin.log" >&2
+  exit 1
+fi
 export WAYLAND_DISPLAY=$SOCKET
 
 for id in one two; do
