@@ -33,6 +33,7 @@ pub enum ConfigError {
 }
 
 /// Moves the settings folder from before the app was renamed to Muelle.
+#[cfg(windows)]
 pub fn migrate_legacy_folder() {
     let roaming = PathBuf::from(env::var_os("APPDATA").unwrap_or_default());
     let (old, new) = (roaming.join("WinDock"), roaming.join("Muelle"));
@@ -41,10 +42,42 @@ pub fn migrate_legacy_folder() {
     }
 }
 
+/// Does nothing: only Windows had releases under the old name.
+#[cfg(not(windows))]
+pub fn migrate_legacy_folder() {}
+
+#[cfg(windows)]
 #[must_use]
 pub fn default_path() -> PathBuf {
     PathBuf::from(env::var_os("APPDATA").unwrap_or_default())
         .join("Muelle")
+        .join("config.json")
+}
+
+/// `$XDG_CONFIG_HOME/muelle/config.json`, or `~/.config/muelle/config.json`.
+#[cfg(not(windows))]
+#[must_use]
+pub fn default_path() -> PathBuf {
+    xdg_config_path(
+        env::var_os("XDG_CONFIG_HOME").map(PathBuf::from),
+        env::home_dir(),
+    )
+}
+
+/// The XDG Base Directory specification says to ignore relative values. Without
+/// a usable home the path starts at `/`, so saving reports an error instead of
+/// leaving a file in whatever folder the program was started from.
+#[cfg(not(windows))]
+fn xdg_config_path(config_home: Option<PathBuf>, home: Option<PathBuf>) -> PathBuf {
+    let absolute = |path: &PathBuf| path.is_absolute();
+    config_home
+        .filter(absolute)
+        .unwrap_or_else(|| {
+            home.filter(absolute)
+                .unwrap_or_else(|| PathBuf::from("/"))
+                .join(".config")
+        })
+        .join("muelle")
         .join("config.json")
 }
 

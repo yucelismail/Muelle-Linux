@@ -371,7 +371,7 @@ windock/                               # repository root (product name: Muelle)
 | Part | Lines | Portable today? | Plan |
 |---|---|---|---|
 | `muelle-core` | 2.3k | **Yes** (no OS calls) | Reuse as is. Extend with logic extracted from `apps/dock` when Linux needs it. |
-| `muelle-config` | 3.2k | **Almost** | Paths use `%APPDATA%`. Some store tests depend on Windows sharing violations. The search hotkey is stored as Windows virtual-key codes. Fix all three in Phase 1. |
+| `muelle-config` | 3.2k | **Almost** | Paths use `%APPDATA%`. Some store tests depend on Windows sharing violations. The search hotkey is stored as Windows virtual-key codes (wrong, it is text: D-14). Fix the first two in Phase 1. |
 | `muelle-weather` | 2.2k | **Yes** (reqwest + rustls) | Reuse. |
 | `muelle-search` pure modules (`search.rs`, `calc.rs`, `history.rs`, `launchpad.rs`, `state.rs`, `textfield.rs`, `strings/`) | ≈3k | **Yes**, but they live in a Windows crate | Move them to a `muelle-search-core` crate when Phase 8 starts. |
 | `muelle-shell` | 22.8k | **No** | Windows only. Its *role* is mirrored by the new Linux crates (section 7). |
@@ -451,7 +451,7 @@ Rules:
 The configuration **schema stays shared**:
 - Windows-only keys are kept and ignored on Linux.
 - Linux-only keys are added with `#[serde(default)]`, so a config copied between systems stays valid.
-- The search hotkey gets a platform-neutral representation (modifiers + key name), with a migration from Windows virtual-key codes.
+- The search hotkey gets a platform-neutral representation (modifiers + key name), with a migration from Windows virtual-key codes. (**Not needed**, see D-14.)
 
 ### 7.6 Capabilities
 
@@ -673,7 +673,7 @@ Spikes in `spikes/linux/`, each a small binary with a short written result:
 #### Phase 1 — Shared foundations (S–M)
 
 **Goal:** the shared crates work and are tested on Linux, with no behavior change on Windows.
-- `muelle-config`: per-OS default paths (XDG) and a platform-neutral search hotkey with migration. Gate the Windows-only store tests with `#[cfg(windows)]`, and add Linux tests for atomic replace and locking.
+- `muelle-config`: per-OS default paths (XDG) and a platform-neutral search hotkey with migration (the hotkey part is dropped, D-14). Gate the Windows-only store tests with `#[cfg(windows)]`, and add Linux tests for atomic replace and locking.
 - Create `muelle-xdg`: desktop entries, `Exec` field codes, base dirs, icon theme lookup and the app-id matcher, with fixtures (Steam, PWA, Flatpak, Snap, Wine, Electron).
 - Create the empty skeletons of `muelle-wayland`, `muelle-desktop` and `apps/dock-linux`, plus `scripts/linux/dev.sh`.
 - Logging: `$XDG_STATE_HOME/muelle/muelle.log`, the same format as Windows, and stderr when run under journald.
@@ -1085,6 +1085,13 @@ Context: §10.1 asked for less than 25 MB PSS and said to confirm or adjust it a
 Decision: the Linux dock uses at most 16 MB private memory (`Private_Dirty` + `Private_Clean`) at rest. 25 MB PSS stays as the upper limit that also counts its share of common libraries.
 Alternatives: keep only 25 MB PSS (allows a dock heavier than on Windows).
 Consequences: checked with the first running dock in Phase 2 and at the end of each phase; a miss is explained before work goes on. Windows and Linux count private memory differently, so this is a target, not an exact comparison. Languages with large fonts (Chinese, spike (g): 7.4 MB of clean font pages) are reported on their own row.
+Status: accepted
+
+### D-14 — The search hotkey stays as it is (2026-12-19, Linux port)
+Context: §7.5 and Phase 1 asked for a platform-neutral hotkey and a migration from Windows virtual-key codes. The file never held such codes: `config.json` stores text such as `Win+S`. The codes exist only in memory, in `Hotkey`, after the text is parsed.
+Decision: deviation from §7.5. `Hotkey` and the file format do not change and there is no migration. On Linux `Win` means the Super key. Tests in `muelle-config` (`store/tests/linux.rs`) fix this: the text is read as the `MOD_WIN` modifier and saved unchanged.
+Alternatives: a new type with modifiers and key names, plus a migration (changes shared Windows code and gains nothing in the file); writing `Super+S` on Linux (a file copied to Windows would lose its shortcut, because the parser only knows `Win`).
+Consequences: one config file works on both systems. Phase 8 translates `Hotkey` to what the portal or `kglobalaccel` expects, and Settings may show `Win` as "Super" on Linux.
 Status: accepted
 
 ---

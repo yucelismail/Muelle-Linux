@@ -1,6 +1,9 @@
 use super::*;
 use crate::{DockGroup, DockPosition, FolderSort, FolderView, Language, PinnedFolder};
 
+#[cfg(target_os = "linux")]
+mod linux;
+
 fn scratch(name: &str) -> PathBuf {
     let folder = env::temp_dir().join(format!("muelle-test-{}-{name}", std::process::id()));
     let _ = fs::remove_dir_all(&folder);

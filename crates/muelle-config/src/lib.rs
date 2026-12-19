@@ -1,4 +1,5 @@
-//! Persistent Muelle configuration stored in `%APPDATA%\Muelle\config.json`.
+//! Persistent Muelle configuration stored in `%APPDATA%\Muelle\config.json`,
+//! or in `$XDG_CONFIG_HOME/muelle/config.json` on Linux.
 
 mod config;
 mod dock;

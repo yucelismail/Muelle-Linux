@@ -1,0 +1,206 @@
+//! Linux paths, file replacement and locking. Every file is in a scratch
+//! folder; the real `~/.config` is never read or written.
+
+use std::{
+    collections::BTreeSet,
+    error::Error,
+    io::Read,
+    os::unix::fs::MetadataExt,
+    process::{Child, Command, Stdio},
+    sync::atomic::{AtomicBool, Ordering},
+};
+
+use super::*;
+use crate::{Hotkey, MOD_WIN};
+
+/// Names the scratch folder for a test that runs itself again as a child.
+const CHILD_FOLDER: &str = "MUELLE_TEST_CHILD_FOLDER";
+const WRITES: usize = 20;
+
+/// Runs one test of this program again, in its own process and environment.
+fn child(test: &str, folder: &Path) -> Command {
+    let mut command = Command::new(env::current_exe().unwrap_or_default());
+    command
+        .args(["--exact", &format!("store::tests::linux::{test}")])
+        .env(CHILD_FOLDER, folder)
+        .stdout(Stdio::piped());
+    command
+}
+
+/// A wrong test name would run nothing and still exit with 0.
+fn passed(child: Child) -> io::Result<bool> {
+    let output = child.wait_with_output()?;
+    Ok(output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"))
+}
+
+#[test]
+fn the_path_follows_xdg_and_ignores_relative_values() {
+    let path = |config: Option<&str>, home: Option<&str>| {
+        xdg_config_path(config.map(PathBuf::from), home.map(PathBuf::from))
+    };
+    let home = Some("/home/demo");
+    assert_eq!(
+        path(Some("/data/config"), home),
+        Path::new("/data/config/muelle/config.json")
+    );
+    for ignored in [None, Some(""), Some("config"), Some("./config"), Some("~")] {
+        assert_eq!(
+            path(ignored, home),
+            Path::new("/home/demo/.config/muelle/config.json"),
+            "{ignored:?}"
+        );
+    }
+    for no_home in [None, Some(""), Some("demo")] {
+        assert_eq!(
+            path(None, no_home),
+            Path::new("/.config/muelle/config.json"),
+            "{no_home:?}"
+        );
+    }
+}
+
+#[test]
+fn the_environment_picks_the_path_and_no_folder_is_migrated() -> Result<(), Box<dyn Error>> {
+    const NAME: &str = "the_environment_picks_the_path_and_no_folder_is_migrated";
+    if let Some(folder) = env::var_os(CHILD_FOLDER).map(PathBuf::from) {
+        let base = if env::var_os("XDG_CONFIG_HOME").is_some_and(|value| value != "relative") {
+            folder.join("xdg")
+        } else {
+            folder.join("home/.config")
+        };
+        assert_eq!(default_path(), base.join("muelle/config.json"));
+        migrate_legacy_folder();
+        return Ok(());
+    }
+    let path = scratch("linux-environment");
+    let folder = path.parent().ok_or("parent")?;
+    let old_folders = ["", "xdg", "home/.config"].map(|base| folder.join(base).join("WinDock"));
+    for old in &old_folders {
+        fs::create_dir_all(old)?;
+    }
+    for value in [None, Some("relative".into()), Some(folder.join("xdg"))] {
+        let mut command = child(NAME, folder);
+        command
+            .current_dir(folder)
+            .env("HOME", folder.join("home"))
+            .env("APPDATA", folder)
+            .env_remove("XDG_CONFIG_HOME");
+        if let Some(value) = &value {
+            command.env("XDG_CONFIG_HOME", value);
+        }
+        assert!(passed(command.spawn()?)?, "{value:?}");
+    }
+    for old in &old_folders {
+        assert!(old.is_dir());
+        assert!(!old.with_file_name("Muelle").exists());
+        assert!(!old.with_file_name("muelle").exists());
+    }
+    Ok(())
+}
+
+#[test]
+fn saving_replaces_the_file_and_never_shows_a_partial_one() -> Result<(), Box<dyn Error>> {
+    let path = scratch("linux-replace");
+    let first = Config::default();
+    save(&path, &first)?;
+    let mut old = File::open(&path)?;
+    let old_inode = old.metadata()?.ino();
+
+    let done = AtomicBool::new(false);
+    thread::scope(|scope| -> Result<(), Box<dyn Error>> {
+        let reader = scope.spawn(|| {
+            let mut complete = true;
+            while !done.load(Ordering::Relaxed) {
+                complete &= matches!(load(&path), Ok(Some(_)));
+            }
+            complete
+        });
+        let written = (0..WRITES).try_for_each(|count| {
+            // Files of very different lengths make a partial read visible.
+            let pinned = (0..count % 2 * 2000).map(|app| format!("app-{app}"));
+            save(
+                &path,
+                &Config {
+                    pinned: pinned.collect(),
+                    ..Config::default()
+                },
+            )
+        });
+        done.store(true, Ordering::Relaxed);
+        assert!(reader.join().is_ok_and(|complete| complete));
+        Ok(written?)
+    })?;
+
+    // A reader that opened the file earlier still has the whole old version.
+    let mut text = String::new();
+    old.read_to_string(&mut text)?;
+    assert_eq!(serde_json::from_str::<Config>(&text)?, first);
+    assert_ne!(fs::metadata(&path)?.ino(), old_inode);
+    assert!(!path.with_extension("json.tmp").exists());
+    Ok(())
+}
+
+/// Adds its own pins one by one, waiting when the other writer has the lock.
+fn add_pins(path: &Path, writer: &str) -> Result<(), ConfigError> {
+    for count in 0..WRITES {
+        loop {
+            let result = update(path, |saved| {
+                let mut config = saved.unwrap_or_default();
+                config.pinned.push(format!("{writer}-{count}"));
+                Ok(config)
+            });
+            match result {
+                Ok(_) => break,
+                Err(ConfigError::Io { source, .. })
+                    if source.kind() == io::ErrorKind::WouldBlock => {}
+                Err(error) => return Err(error),
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn two_processes_saving_together_lose_no_edit() -> Result<(), Box<dyn Error>> {
+    const NAME: &str = "two_processes_saving_together_lose_no_edit";
+    if let Some(folder) = env::var_os(CHILD_FOLDER).map(PathBuf::from) {
+        return Ok(add_pins(&folder.join("config.json"), "settings")?);
+    }
+    let path = scratch("linux-two-writers");
+    let folder = path.parent().ok_or("parent")?;
+    fs::create_dir_all(folder)?;
+    let settings = child(NAME, folder).spawn()?;
+    let dock = add_pins(&path, "dock");
+    assert!(passed(settings)?);
+    dock?;
+    let pinned = load(&path)?.unwrap_or_default().pinned;
+    let expected: BTreeSet<String> = ["dock", "settings"]
+        .iter()
+        .flat_map(|writer| (0..WRITES).map(move |count| format!("{writer}-{count}")))
+        .collect();
+    assert_eq!(pinned.len(), expected.len());
+    assert_eq!(BTreeSet::from_iter(pinned), expected);
+    Ok(())
+}
+
+/// The file holds text, not key codes, so a file from Windows needs no
+/// migration: `Win` is the Super key here, and saving keeps the same text.
+#[test]
+fn a_windows_shortcut_is_read_as_super_and_saved_unchanged() -> Result<(), Box<dyn Error>> {
+    let path = scratch("linux-shortcut");
+    fs::create_dir_all(path.parent().ok_or("parent")?)?;
+    for (text, key) in [("Win+S", 'S'), ("Win+Space", ' ')] {
+        fs::write(&path, format!(r#"{{"search":{{"hotkey":"{text}"}}}}"#))?;
+        let config = load(&path)?.unwrap_or_default();
+        let expected = Hotkey {
+            modifiers: MOD_WIN,
+            key: key.into(),
+        };
+        assert_eq!(config.search.shortcut(), expected);
+        save(&path, &config)?;
+        let saved: serde_json::Value = serde_json::from_str(&fs::read_to_string(&path)?)?;
+        assert_eq!(saved["search"]["hotkey"], text);
+    }
+    assert_eq!(Config::default().search.hotkey, "Win+S");
+    Ok(())
+}
