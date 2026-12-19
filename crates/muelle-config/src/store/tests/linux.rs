@@ -16,6 +16,7 @@ use crate::{Hotkey, MOD_WIN};
 /// Names the scratch folder for a test that runs itself again as a child.
 const CHILD_FOLDER: &str = "MUELLE_TEST_CHILD_FOLDER";
 const WRITES: usize = 20;
+const REPLACEMENTS: usize = 200;
 
 /// Runs one test of this program again, in its own process and environment.
 fn child(test: &str, folder: &Path) -> Command {
@@ -115,7 +116,15 @@ fn saving_replaces_the_file_and_never_shows_a_partial_one() -> Result<(), Box<dy
             }
             complete
         });
-        let written = (0..WRITES).try_for_each(|count| {
+        // Loading is too slow to notice a file that is gone for a moment.
+        let watcher = scope.spawn(|| {
+            let mut present = true;
+            while !done.load(Ordering::Relaxed) {
+                present &= path.exists();
+            }
+            present
+        });
+        let written = (0..REPLACEMENTS).try_for_each(|count| {
             // Files of very different lengths make a partial read visible.
             let pinned = (0..count % 2 * 2000).map(|app| format!("app-{app}"));
             save(
@@ -128,6 +137,7 @@ fn saving_replaces_the_file_and_never_shows_a_partial_one() -> Result<(), Box<dy
         });
         done.store(true, Ordering::Relaxed);
         assert!(reader.join().is_ok_and(|complete| complete));
+        assert!(watcher.join().is_ok_and(|present| present));
         Ok(written?)
     })?;
 
@@ -137,6 +147,53 @@ fn saving_replaces_the_file_and_never_shows_a_partial_one() -> Result<(), Box<dy
     assert_eq!(serde_json::from_str::<Config>(&text)?, first);
     assert_ne!(fs::metadata(&path)?.ino(), old_inode);
     assert!(!path.with_extension("json.tmp").exists());
+    Ok(())
+}
+
+#[test]
+fn a_file_that_cannot_be_read_or_replaced_is_an_error() -> Result<(), Box<dyn Error>> {
+    // A folder in its place fails for every user, root included.
+    let path = scratch("linux-blocked");
+    fs::create_dir_all(&path)?;
+    assert!(matches!(load(&path), Err(ConfigError::Io { .. })));
+    let saved = save(&path, &Config::default());
+    assert!(matches!(saved, Err(ConfigError::Io { .. })));
+    assert!(path.is_dir());
+    Ok(())
+}
+
+#[test]
+fn saving_waits_for_a_short_lock_and_gives_up_on_a_long_one() -> Result<(), Box<dyn Error>> {
+    let path = scratch("linux-waiting");
+    let first = Config::default();
+    save(&path, &first)?;
+    let second = Config {
+        icon_size: 64,
+        ..Config::default()
+    };
+
+    let writer = lock_for_write(&path)?;
+    let blocked = save(&path, &second);
+    assert!(
+        matches!(blocked, Err(ConfigError::Io { source, .. }) if source.kind() == io::ErrorKind::WouldBlock)
+    );
+    assert_eq!(load(&path)?, Some(first));
+    drop(writer);
+
+    // A busy machine may release the lock too late, so one success is enough.
+    let waited = (0..10).any(|_| {
+        let Ok(writer) = lock_for_write(&path) else {
+            return false;
+        };
+        let release = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(20));
+            drop(writer);
+        });
+        let saved = save(&path, &second);
+        release.join().is_ok() && saved.is_ok()
+    });
+    assert!(waited);
+    assert_eq!(load(&path)?, Some(second));
     Ok(())
 }
 
