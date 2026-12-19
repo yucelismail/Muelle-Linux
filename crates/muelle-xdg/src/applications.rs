@@ -47,7 +47,10 @@ fn desktop_files(root: &Path) -> Vec<(String, PathBuf)> {
         let Some(items) = is_new.then(|| fs::read_dir(&folder).ok()).flatten() else {
             continue;
         };
-        for path in items.flatten().map(|item| item.path()) {
+        // A folder linked twice is read once; sorting fixes which name it gets.
+        let mut paths: Vec<_> = items.flatten().map(|item| item.path()).collect();
+        paths.sort_by(|a, b| b.cmp(a));
+        for path in paths {
             let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
                 continue;
             };

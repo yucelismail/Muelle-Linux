@@ -5,7 +5,7 @@
 //! the first one.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ffi::OsString,
     fs::File,
     io::{self, Read},
@@ -169,8 +169,12 @@ fn actions(
     dbus_activatable: bool,
     locale: &Locale,
 ) -> Vec<DesktopAction> {
-    let mut actions: Vec<DesktopAction> = Vec::new();
+    let mut actions = Vec::new();
+    let mut seen = HashSet::new();
     for id in main.list("Actions").unwrap_or_default() {
+        if !seen.insert(id.clone()) {
+            continue;
+        }
         let Some(group) = groups.get(format!("{ACTION_PREFIX}{id}").as_str()) else {
             continue;
         };
@@ -178,7 +182,7 @@ fn actions(
         let Some(name) = group.localized("Name", locale) else {
             continue;
         };
-        if (exec.is_none() && !dbus_activatable) || actions.iter().any(|known| known.id == id) {
+        if exec.is_none() && !dbus_activatable {
             continue;
         }
         actions.push(DesktopAction {
@@ -256,9 +260,10 @@ fn groups(bytes: &[u8]) -> HashMap<&str, Group<'_>> {
         };
         let key = key.trim_end();
         let (key, tag) = match key.split_once('[') {
-            Some((key, tag)) => match tag.strip_suffix(']') {
-                Some(tag) => (key, without_encoding(tag)),
-                None => continue,
+            // A tag without a language must not replace the untranslated value.
+            Some((key, tag)) => match tag.strip_suffix(']').map(without_encoding) {
+                Some(tag) if !tag.is_empty() => (key, tag),
+                _ => continue,
             },
             None => (key, String::new()),
         };

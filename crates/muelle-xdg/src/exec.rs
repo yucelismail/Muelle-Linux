@@ -17,7 +17,7 @@ pub enum ExecError {
     UnclosedQuote,
     #[error("`%{0}` is not a known field code")]
     UnknownFieldCode(char),
-    #[error("the program name contains `=`")]
+    #[error("the program name contains `=` or a field code")]
     InvalidProgram,
     #[error("the application does not open files")]
     TakesNoFiles,
@@ -25,7 +25,8 @@ pub enum ExecError {
     OnlyLocalFiles,
 }
 
-/// Something to open with an application.
+/// Something to open with an application. File paths should be absolute: a
+/// relative one that starts with `-` would be read as an option.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
     File(PathBuf),
@@ -45,6 +46,12 @@ pub(crate) struct Fields<'a> {
     pub icon: Option<&'a str>,
     pub path: OsString,
 }
+
+/// The characters the specification wants quoted.
+const RESERVED: &[char] = &[
+    ' ', '\t', '\n', '"', '\'', '\\', '>', '<', '~', '|', '&', ';', '$', '*', '?', '#', '(', ')',
+    '`',
+];
 
 #[derive(Debug, PartialEq, Eq)]
 enum Part {
@@ -75,10 +82,12 @@ impl Argument {
         }
     }
 
-    /// Where a file may be put. Not into the middle of quoted text: that is
-    /// usually a script for `sh -c`, and a file name would become part of it.
+    /// Where a file may be put. Not into the middle of quoted text or next to
+    /// characters a shell would act on: that is usually a script for `sh -c`,
+    /// and a file name would become part of it.
     fn file_code(&self) -> Option<char> {
-        if self.quoted && self.only_code().is_none() {
+        let is_script = |part: &Part| matches!(part, Part::Text(text) if text.contains(RESERVED));
+        if self.only_code().is_none() && (self.quoted || self.parts.iter().any(is_script)) {
             return None;
         }
         self.parts.iter().find_map(|part| match part {
@@ -94,6 +103,15 @@ pub(crate) fn command_lines(
     targets: &[Target],
 ) -> Result<Vec<CommandLine>, ExecError> {
     let arguments = split(exec)?;
+    // Otherwise an opened file, or the next argument, would be the program.
+    if let Some(program) = arguments.first()
+        && program
+            .parts
+            .iter()
+            .any(|part| matches!(part, Part::Code(_)))
+    {
+        return Err(ExecError::InvalidProgram);
+    }
     // Only one file code is allowed; any further one is left empty.
     let file_code = arguments
         .iter()

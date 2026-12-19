@@ -36,9 +36,9 @@ fn the_most_specific_variable_wins_and_empty_ones_do_not_count() {
 }
 
 #[test]
-fn the_language_list_goes_first_without_repeating_tags() {
-    let vars = [("LANGUAGE", "de_AT::tr"), ("LANG", "tr_TR.UTF-8")];
-    assert_eq!(tags(&vars), ["de_AT", "de", "tr", "tr_TR"]);
+fn the_language_list_replaces_the_locale_without_repeating_tags() {
+    let vars = [("LANGUAGE", "de_AT::de:_US:fr"), ("LANG", "tr_TR.UTF-8")];
+    assert_eq!(tags(&vars), ["de_AT", "de", "fr"]);
 }
 
 #[test]
@@ -49,7 +49,7 @@ fn the_c_locale_means_no_translation() {
         assert!(tags(&vars).is_empty(), "{value}");
     }
     let listed = [("LANGUAGE", "C:de"), ("LANG", "tr")];
-    assert_eq!(tags(&listed), ["de", "tr"]);
+    assert_eq!(tags(&listed), ["de"]);
 }
 
 #[test]

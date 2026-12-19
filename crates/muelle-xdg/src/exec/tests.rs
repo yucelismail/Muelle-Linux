@@ -182,7 +182,15 @@ fn urls_need_a_url_code() -> Result<(), ExecError> {
 
 #[test]
 fn file_names_never_become_part_of_a_script() -> Result<(), ExecError> {
-    for exec in [r#"sh -c "view %f""#, "sh -c 'view %U'", "a", "a %c"] {
+    for exec in [
+        r#"sh -c "view %f""#,
+        "sh -c 'view %U'",
+        r#"sh -c "view%f""#,
+        r"sh -c view\ %f",
+        "sh -c view;%f",
+        "a",
+        "a %c",
+    ] {
         assert_eq!(run(exec, &files()), Err(ExecError::TakesNoFiles), "{exec}");
     }
     assert_eq!(one(r#"sh -c "view %f""#)?, ["sh", "-c", "view "]);
@@ -195,10 +203,13 @@ fn file_names_never_become_part_of_a_script() -> Result<(), ExecError> {
 
 #[test]
 fn invalid_command_lines_are_refused() {
+    assert_eq!(run("%f", &files()), Err(ExecError::InvalidProgram));
     for (exec, error) in [
         ("", ExecError::Empty),
         ("  ", ExecError::Empty),
-        ("%f", ExecError::Empty),
+        ("%f", ExecError::InvalidProgram),
+        ("%i a", ExecError::InvalidProgram),
+        ("a%c b", ExecError::InvalidProgram),
         ("\"\" a", ExecError::Empty),
         ("a \"b", ExecError::UnclosedQuote),
         ("a 'b\"", ExecError::UnclosedQuote),

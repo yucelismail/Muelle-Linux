@@ -156,3 +156,17 @@ fn one_bad_item_does_not_stop_the_search() -> io::Result<()> {
     assert_eq!(scratch.installed().len(), 16);
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn a_folder_linked_twice_keeps_its_first_name() -> io::Result<()> {
+    let scratch = Scratch::new("linked-twice");
+    scratch.app("store/a.desktop", "A", "")?;
+    let applications = scratch.0.join("first/applications");
+    fs::create_dir_all(&applications)?;
+    for name in ["m", "b", "z", "c"] {
+        std::os::unix::fs::symlink(scratch.0.join("store"), applications.join(name))?;
+    }
+    assert_eq!(scratch.installed(), pairs(&[("b-a.desktop", "A")]));
+    Ok(())
+}

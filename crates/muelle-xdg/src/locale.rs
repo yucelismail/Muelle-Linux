@@ -10,9 +10,9 @@ pub struct Locale {
 }
 
 impl Locale {
-    /// Follows the same order as gettext and GLib, so names match the rest of
-    /// the desktop: `LC_ALL`, `LC_MESSAGES` or `LANG` picks the language, and
-    /// the list in `LANGUAGE` goes before it.
+    /// Follows GLib, so names match the rest of the desktop: `LC_ALL`,
+    /// `LC_MESSAGES` or `LANG` picks the language, and the list in `LANGUAGE`
+    /// replaces it.
     #[must_use]
     pub fn from_env() -> Self {
         Self::new(|name| env::var(name).ok())
@@ -28,8 +28,8 @@ impl Locale {
         let mut tags = Vec::new();
         // The C locale asks for untranslated text; LANGUAGE does not change it.
         if !is_untranslated(&messages) {
-            let languages = set("LANGUAGE").unwrap_or_default();
-            for name in languages.split(':').chain([messages.as_str()]) {
+            let languages = set("LANGUAGE").unwrap_or(messages);
+            for name in languages.split(':') {
                 if is_untranslated(name) {
                     continue;
                 }
@@ -50,7 +50,8 @@ impl Locale {
 }
 
 fn is_untranslated(name: &str) -> bool {
-    matches!(split(name).0, "" | "C" | "POSIX")
+    let base = split(name).0;
+    matches!(base, "" | "C" | "POSIX") || base.starts_with('_')
 }
 
 /// `lang_COUNTRY.ENCODING@MODIFIER` as `lang_COUNTRY` and `MODIFIER`.
