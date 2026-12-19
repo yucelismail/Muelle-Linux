@@ -1,5 +1,10 @@
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    // Windows resources: other targets have nothing to embed, and a `windres`
+    // on the PATH would hand their linker a Windows object.
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return;
+    }
     let mut resources = winresource::WindowsResource::new();
     // The DLL is loaded into other programs: complete publisher details, as
     // on muelle.exe, are what antivirus heuristics expect (issue #82), and

@@ -44,6 +44,11 @@ const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?
 fn main() {
     println!("cargo:rerun-if-changed=../../assets/brand/muelle.ico");
     println!("cargo:rerun-if-changed=build.rs");
+    // Windows resources: other targets have nothing to embed, and a `windres`
+    // on the PATH would hand their linker a Windows object.
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return;
+    }
     let mut resources = winresource::WindowsResource::new();
     resources.set_icon("../../assets/brand/muelle.ico");
     // Code signing checks that every signed file names the same product.
