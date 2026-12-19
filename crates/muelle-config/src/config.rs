@@ -260,6 +260,8 @@ pub struct Config {
     pub separate_pinned: bool,
     /// Icons bounce while the app they open is starting.
     pub bounce_on_open: bool,
+    /// The soft highlight that sweeps across the Dock's glass. On by default.
+    pub dock_shimmer: bool,
     /// The mascot comes out for moments worth it (an AI plan resetting or
     /// running out, the charger, energy saver).
     pub mascot: bool,
@@ -602,6 +604,7 @@ impl Default for Config {
             show_recents: true,
             separate_pinned: true,
             bounce_on_open: true,
+            dock_shimmer: true,
             mascot: true,
             mascot_character: MascotCharacter::Santa,
             mascot_always_visible: true,

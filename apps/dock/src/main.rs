@@ -53,6 +53,8 @@ mod menu;
 #[cfg(windows)]
 mod menubar;
 #[cfg(windows)]
+mod minimize_hook;
+#[cfg(windows)]
 mod moments;
 #[cfg(windows)]
 mod multi_window_view;

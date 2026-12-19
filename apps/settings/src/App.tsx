@@ -800,6 +800,13 @@ export function App() {
                     onChange={(bounceOnOpen) => update({ bounceOnOpen })}
                   />
                 </Row>
+                <Row icon={<SettingIcon name="shimmer" />} label={t.dockShimmer} hint={t.dockShimmerHint}>
+                  <Toggle
+                    label={t.dockShimmer}
+                    checked={config.dockShimmer ?? true}
+                    onChange={(dockShimmer) => update({ dockShimmer })}
+                  />
+                </Row>
                 <Row icon={<SettingIcon name="mascot" />} label={t.mascot} hint={t.mascotHint}>
                   <Toggle
                     label={t.mascot}

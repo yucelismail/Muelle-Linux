@@ -383,6 +383,8 @@ struct Shimmer {
     start: Vector2KeyFrameAnimation,
     end: Vector2KeyFrameAnimation,
     running: Cell<bool>,
+    /// The Dock Shimmer Effect setting; a disabled sweep never runs.
+    enabled: Cell<bool>,
 }
 
 impl Shimmer {
@@ -418,7 +420,7 @@ fn apply_shimmer(glass: Option<&Shimmer>, visible: bool) -> Result<()> {
     let Some(glass) = glass else {
         return Ok(());
     };
-    glass.set_running(shimmer::runs(animations_enabled(), visible))?;
+    glass.set_running(glass.enabled.get() && shimmer::runs(animations_enabled(), visible))?;
     Ok(())
 }
 
@@ -544,6 +546,7 @@ impl GlassSurface {
                 start,
                 end,
                 running: Cell::new(false),
+                enabled: Cell::new(true),
             })
         } else {
             None
@@ -1474,6 +1477,14 @@ pub struct Scene {
 }
 
 impl Scene {
+    /// Turns the dock shimmer on or off (the Dock Shimmer Effect setting). It takes effect on
+    /// the next `apply` or `set_shimmer_visible`.
+    pub fn set_shimmer_enabled(&self, enabled: bool) {
+        if let Some(glass) = &self.shimmer {
+            glass.enabled.set(enabled);
+        }
+    }
+
     /// Starts or stops the dock shimmer right away, for transitions that only move windows
     /// (fullscreen hide and reveal) and may not draw another frame on an idle dock.
     pub fn set_shimmer_visible(&self, visible: bool) -> Result<()> {
