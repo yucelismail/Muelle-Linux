@@ -35,32 +35,6 @@ fn passed(child: Child) -> io::Result<bool> {
 }
 
 #[test]
-fn the_path_follows_xdg_and_ignores_relative_values() {
-    let path = |config: Option<&str>, home: Option<&str>| {
-        xdg_config_path(config.map(PathBuf::from), home.map(PathBuf::from))
-    };
-    let home = Some("/home/demo");
-    assert_eq!(
-        path(Some("/data/config"), home),
-        Path::new("/data/config/muelle/config.json")
-    );
-    for ignored in [None, Some(""), Some("config"), Some("./config"), Some("~")] {
-        assert_eq!(
-            path(ignored, home),
-            Path::new("/home/demo/.config/muelle/config.json"),
-            "{ignored:?}"
-        );
-    }
-    for no_home in [None, Some(""), Some("demo")] {
-        assert_eq!(
-            path(None, no_home),
-            Path::new("/.config/muelle/config.json"),
-            "{no_home:?}"
-        );
-    }
-}
-
-#[test]
 fn the_environment_picks_the_path_and_no_folder_is_migrated() -> Result<(), Box<dyn Error>> {
     const NAME: &str = "the_environment_picks_the_path_and_no_folder_is_migrated";
     if let Some(folder) = env::var_os(CHILD_FOLDER).map(PathBuf::from) {

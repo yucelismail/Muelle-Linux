@@ -1,0 +1,158 @@
+use std::{env, io};
+
+use super::*;
+
+/// A scratch folder with a user (`home`) and two system data folders.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(name: &str) -> Self {
+        let folder = env::temp_dir().join(format!("muelle-xdg-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        Self(folder)
+    }
+
+    fn write(&self, file: &str, text: &str) -> io::Result<()> {
+        let path = self.0.join(file);
+        if let Some(folder) = path.parent() {
+            fs::create_dir_all(folder)?;
+        }
+        fs::write(path, text)
+    }
+
+    fn app(&self, file: &str, name: &str, extra: &str) -> io::Result<()> {
+        let text = format!("[Desktop Entry]\nType=Application\nName={name}\nExec=a\n{extra}\n");
+        self.write(file, &text)
+    }
+
+    /// The ID and name of everything installed.
+    fn installed(&self) -> Vec<(String, String)> {
+        let dirs = BaseDirs {
+            data_home: self.0.join("home"),
+            data_dirs: vec![self.0.join("first"), self.0.join("second")],
+            ..BaseDirs::new(|_| None, None)
+        };
+        installed(&dirs, &Locale::default())
+            .into_iter()
+            .map(|(id, entry)| (id, entry.name))
+            .collect()
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn pairs(expected: &[(&str, &str)]) -> Vec<(String, String)> {
+    expected
+        .iter()
+        .map(|(id, name)| ((*id).to_owned(), (*name).to_owned()))
+        .collect()
+}
+
+#[test]
+fn the_most_important_folder_wins() -> io::Result<()> {
+    let scratch = Scratch::new("order");
+    scratch.app("home/applications/a.desktop", "Home", "")?;
+    scratch.app("first/applications/a.desktop", "First", "")?;
+    scratch.app("first/applications/b.desktop", "First", "")?;
+    scratch.app("second/applications/b.desktop", "Second", "")?;
+    scratch.app("second/applications/c.desktop", "Second", "")?;
+    let expected = [
+        ("a.desktop", "Home"),
+        ("b.desktop", "First"),
+        ("c.desktop", "Second"),
+    ];
+    assert_eq!(scratch.installed(), pairs(&expected));
+    Ok(())
+}
+
+#[test]
+fn subfolders_are_part_of_the_id() -> io::Result<()> {
+    let scratch = Scratch::new("id");
+    scratch.app("first/applications/kde/sub/a.desktop", "Deep", "")?;
+    scratch.app("home/applications/kde-sub-a.desktop", "Home", "")?;
+    scratch.app("first/applications/wine/b.desktop", "Wine", "")?;
+    let expected = [("kde-sub-a.desktop", "Home"), ("wine-b.desktop", "Wine")];
+    assert_eq!(scratch.installed(), pairs(&expected));
+    Ok(())
+}
+
+/// The specification leaves this open; it must not depend on the disk's order.
+#[test]
+fn a_subfolder_wins_over_the_same_id_next_to_it() -> io::Result<()> {
+    let scratch = Scratch::new("same-id");
+    scratch.app("first/applications/kde-a.desktop", "Beside", "")?;
+    scratch.app("first/applications/kde/a.desktop", "Inside", "")?;
+    assert_eq!(scratch.installed(), pairs(&[("kde-a.desktop", "Inside")]));
+    Ok(())
+}
+
+#[test]
+fn a_hidden_entry_removes_the_application_but_a_broken_one_does_not() -> io::Result<()> {
+    let scratch = Scratch::new("hidden");
+    scratch.app("home/applications/deleted.desktop", "A", "Hidden=true")?;
+    scratch.app("first/applications/deleted.desktop", "A", "")?;
+    scratch.write("home/applications/broken.desktop", "")?;
+    scratch.app("first/applications/broken.desktop", "B", "")?;
+    scratch.app("first/applications/helper.desktop", "C", "NoDisplay=true")?;
+    let expected = [("broken.desktop", "B"), ("helper.desktop", "C")];
+    assert_eq!(scratch.installed(), pairs(&expected));
+    Ok(())
+}
+
+#[test]
+fn other_files_are_ignored() -> io::Result<()> {
+    let scratch = Scratch::new("other");
+    scratch.app("first/applications/a.desktop.bak", "A", "")?;
+    scratch.app("first/applications/folder.desktop/readme", "A", "")?;
+    scratch.app("first/a.desktop", "A", "")?;
+    assert!(scratch.installed().is_empty());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn links_are_followed_without_looping() -> io::Result<()> {
+    use std::os::unix::fs::symlink;
+
+    let scratch = Scratch::new("links");
+    scratch.app("store/a.desktop", "A", "")?;
+    scratch.app("store/sub/b.desktop", "B", "")?;
+    fs::create_dir_all(scratch.0.join("first/applications"))?;
+    let applications = scratch.0.join("first/applications");
+    symlink(
+        scratch.0.join("store/a.desktop"),
+        applications.join("a.desktop"),
+    )?;
+    symlink(scratch.0.join("store/sub"), applications.join("sub"))?;
+    symlink(&applications, applications.join("loop"))?;
+    symlink(scratch.0.join("missing"), applications.join("c.desktop"))?;
+    let expected = [("a.desktop", "A"), ("sub-b.desktop", "B")];
+    assert_eq!(scratch.installed(), pairs(&expected));
+    Ok(())
+}
+
+/// Many of each, because folders are not listed in a fixed order.
+#[cfg(target_os = "linux")]
+#[test]
+fn one_bad_item_does_not_stop_the_search() -> io::Result<()> {
+    use std::{
+        ffi::OsStr,
+        os::unix::{ffi::OsStrExt, fs::symlink},
+    };
+
+    let scratch = Scratch::new("bad-items");
+    let applications = scratch.0.join("first/applications");
+    for index in 0..8_u8 {
+        scratch.app(&format!("first/applications/{index}.desktop"), "A", "")?;
+        scratch.app(&format!("first/applications/{index}/b.desktop"), "B", "")?;
+        symlink(&applications, applications.join(format!("loop{index}")))?;
+        let not_utf8 = [b'0' + index, 0xff];
+        fs::write(applications.join(OsStr::from_bytes(&not_utf8)), "")?;
+    }
+    assert_eq!(scratch.installed().len(), 16);
+    Ok(())
+}

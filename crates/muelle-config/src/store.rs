@@ -1,7 +1,8 @@
 //! Reading and saving `config.json` safely while Settings and the Dock share it.
 
+#[cfg(windows)]
+use std::env;
 use std::{
-    env,
     fs::{self, File, TryLockError},
     io::{self, Write},
     path::{Path, PathBuf},
@@ -58,25 +59,8 @@ pub fn default_path() -> PathBuf {
 #[cfg(not(windows))]
 #[must_use]
 pub fn default_path() -> PathBuf {
-    xdg_config_path(
-        env::var_os("XDG_CONFIG_HOME").map(PathBuf::from),
-        env::home_dir(),
-    )
-}
-
-/// The XDG Base Directory specification says to ignore relative values. Without
-/// a usable home the path starts at `/`, so saving reports an error instead of
-/// leaving a file in whatever folder the program was started from.
-#[cfg(not(windows))]
-fn xdg_config_path(config_home: Option<PathBuf>, home: Option<PathBuf>) -> PathBuf {
-    let absolute = |path: &PathBuf| path.is_absolute();
-    config_home
-        .filter(absolute)
-        .unwrap_or_else(|| {
-            home.filter(absolute)
-                .unwrap_or_else(|| PathBuf::from("/"))
-                .join(".config")
-        })
+    muelle_xdg::BaseDirs::from_env()
+        .config_home
         .join("muelle")
         .join("config.json")
 }

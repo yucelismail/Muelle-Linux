@@ -1,3 +1,5 @@
+use std::env;
+
 use super::*;
 use crate::{DockGroup, DockPosition, FolderSort, FolderView, Language, PinnedFolder};
 

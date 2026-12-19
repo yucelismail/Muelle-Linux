@@ -1,0 +1,67 @@
+//! Finding the installed applications.
+
+use std::{
+    collections::{BTreeMap, HashSet},
+    fs,
+    path::{Path, PathBuf},
+};
+
+use crate::{BaseDirs, DesktopEntry, Locale};
+
+/// Every installed application by desktop file ID, such as
+/// `org.gnome.Nautilus.desktop`.
+///
+/// The same ID in a more important folder wins. If that file is hidden, the
+/// user deleted the application and it is left out; if it cannot be read, the
+/// next folder is used. Entries that are only kept out of menus are included,
+/// because their windows still need a name and an icon.
+///
+/// Whether the program itself exists is not checked: some packages leave an
+/// entry behind, or install one for a program that is optional.
+#[must_use]
+pub fn installed(dirs: &BaseDirs, locale: &Locale) -> BTreeMap<String, DesktopEntry> {
+    let mut entries = BTreeMap::new();
+    for root in dirs.data_paths("applications") {
+        for (id, path) in desktop_files(&root) {
+            if entries.contains_key(&id) {
+                continue;
+            }
+            if let Ok(entry) = DesktopEntry::read(&path, locale) {
+                entries.insert(id, entry);
+            }
+        }
+    }
+    entries.retain(|_, entry| !entry.hidden);
+    entries
+}
+
+/// The `.desktop` files below `root` and their IDs: the path from `root`, with
+/// `-` between folders.
+fn desktop_files(root: &Path) -> Vec<(String, PathBuf)> {
+    let mut files = Vec::new();
+    let mut pending = vec![(root.to_owned(), String::new())];
+    // Folders may be links, also to one of their parents.
+    let mut visited = HashSet::new();
+    while let Some((folder, prefix)) = pending.pop() {
+        let is_new = fs::canonicalize(&folder).is_ok_and(|real| visited.insert(real));
+        let Some(items) = is_new.then(|| fs::read_dir(&folder).ok()).flatten() else {
+            continue;
+        };
+        for path in items.flatten().map(|item| item.path()) {
+            let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            let id = format!("{prefix}{name}");
+            if path.is_dir() {
+                pending.push((path, format!("{id}-")));
+            } else if path.is_file() && id.ends_with(".desktop") {
+                files.push((id, path));
+            }
+        }
+    }
+    files.sort();
+    files
+}
+
+#[cfg(test)]
+mod tests;
