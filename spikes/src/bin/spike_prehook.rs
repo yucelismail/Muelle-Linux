@@ -8,6 +8,7 @@
 
 #![allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
 
+#[cfg(windows)]
 use std::{
     io::{BufRead, BufReader, Write},
     process::{Command, Stdio},
@@ -20,6 +21,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(windows)]
 use windows::{
     Win32::{
         Foundation::{FreeLibrary, HWND, LPARAM, LRESULT, WPARAM},
@@ -40,12 +42,14 @@ use windows::{
     core::{HSTRING, PCWSTR, s, w},
 };
 
+#[cfg(windows)]
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn QueryPerformanceCounter(value: *mut i64) -> i32;
     fn QueryPerformanceFrequency(value: *mut i64) -> i32;
 }
 
+#[cfg(windows)]
 fn now() -> i64 {
     let mut value = 0;
     // SAFETY: Writes one integer.
@@ -53,6 +57,7 @@ fn now() -> i64 {
     value
 }
 
+#[cfg(windows)]
 fn ms(ticks: i64) -> f64 {
     let mut frequency = 0;
     // SAFETY: Writes one integer.
@@ -60,10 +65,13 @@ fn ms(ticks: i64) -> f64 {
     ticks as f64 * 1000.0 / frequency as f64
 }
 
+#[cfg(windows)]
 static PRE_MINIMIZE: AtomicU32 = AtomicU32::new(0);
 /// (QPC when the notice came, the window still visible then).
+#[cfg(windows)]
 static NOTICES: Mutex<Vec<(i64, bool)>> = Mutex::new(Vec::new());
 
+#[cfg(windows)]
 unsafe extern "system" fn dock_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     if msg == PRE_MINIMIZE.load(Ordering::Relaxed) {
         let at = now();
@@ -80,11 +88,13 @@ unsafe extern "system" fn dock_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
     unsafe { DefWindowProcW(hwnd, msg, w, l) }
 }
 
+#[cfg(windows)]
 unsafe extern "system" fn plain_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     // SAFETY: Default handling.
     unsafe { DefWindowProcW(hwnd, msg, w, l) }
 }
 
+#[cfg(windows)]
 fn pump(duration: Duration) {
     let end = Instant::now() + duration;
     let mut msg = MSG::default();
@@ -99,11 +109,13 @@ fn pump(duration: Duration) {
     }
 }
 
+#[cfg(windows)]
 fn hook_loaded() -> bool {
     // SAFETY: Read-only lookup.
     unsafe { GetModuleHandleW(w!("muelle_hook.dll")) }.is_ok()
 }
 
+#[cfg(windows)]
 fn child() {
     // SAFETY: Our own class and window.
     unsafe {
@@ -172,6 +184,7 @@ fn child() {
     }
 }
 
+#[cfg(windows)]
 fn main() {
     if std::env::args().any(|arg| arg == "--child") {
         child();
@@ -333,4 +346,10 @@ fn main() {
         let _ = child.wait();
         let _ = DestroyWindow(dock);
     }
+}
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("spike_prehook runs on Windows only.");
+    std::process::exit(1);
 }

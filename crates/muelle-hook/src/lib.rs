@@ -18,6 +18,8 @@
 //! a panic would end the program it runs in. So it allocates nothing and
 //! calls nothing that can fail but Win32, whose errors it ignores.
 
+#![cfg(windows)]
+
 use windows::{
     Win32::{
         Foundation::{HWND, LPARAM, LRESULT, WPARAM},

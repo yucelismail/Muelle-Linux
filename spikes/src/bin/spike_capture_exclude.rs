@@ -5,11 +5,13 @@
 
 #![allow(clippy::cast_possible_truncation)]
 
+#[cfg(windows)]
 use std::{
     thread::sleep,
     time::{Duration, Instant},
 };
 
+#[cfg(windows)]
 use windows::{
     UI::{
         Color,
@@ -38,17 +40,23 @@ use windows::{
     },
     core::{Interface, w},
 };
+#[cfg(windows)]
 use windows_numerics::Vector2;
 
+#[cfg(windows)]
 const X: i32 = 300;
+#[cfg(windows)]
 const Y: i32 = 300;
+#[cfg(windows)]
 const SIZE: i32 = 120;
 
+#[cfg(windows)]
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     // SAFETY: Default handling.
     unsafe { DefWindowProcW(hwnd, msg, w, l) }
 }
 
+#[cfg(windows)]
 fn pump(duration: Duration) {
     let end = Instant::now() + duration;
     let mut msg = MSG::default();
@@ -65,6 +73,7 @@ fn pump(duration: Duration) {
 
 /// The screen's pixel at the square's centre, copied as screenshot tools
 /// copy the screen (layered windows included).
+#[cfg(windows)]
 fn captured() -> u32 {
     // SAFETY: GDI objects created and released here.
     unsafe {
@@ -92,6 +101,7 @@ fn captured() -> u32 {
     }
 }
 
+#[cfg(windows)]
 fn main() -> windows::core::Result<()> {
     // SAFETY: Our own window and composition tree, destroyed below.
     unsafe {
@@ -180,4 +190,10 @@ fn main() -> windows::core::Result<()> {
         let _ = DestroyWindow(hwnd);
     }
     Ok(())
+}
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("spike_capture_exclude runs on Windows only.");
+    std::process::exit(1);
 }
