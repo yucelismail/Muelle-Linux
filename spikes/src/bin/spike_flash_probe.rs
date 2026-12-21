@@ -7,6 +7,7 @@
 
 #![allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
 
+#[cfg(windows)]
 use std::{
     collections::HashSet,
     process::Command,
@@ -14,6 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(windows)]
 use windows::{
     Win32::{
         Foundation::{COLORREF, HWND, LPARAM, LRESULT, WPARAM},
@@ -37,16 +39,22 @@ use windows::{
     core::{BOOL, w},
 };
 
+#[cfg(windows)]
 const X: i32 = 300;
+#[cfg(windows)]
 const Y: i32 = 160;
+#[cfg(windows)]
 const W: i32 = 700;
+#[cfg(windows)]
 const H: i32 = 460;
 
+#[cfg(windows)]
 unsafe extern "system" fn backdrop_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     // SAFETY: Default handling for our own window.
     unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
 }
 
+#[cfg(windows)]
 fn windows_of(class: &str) -> HashSet<isize> {
     struct Find<'a> {
         class: &'a str,
@@ -75,6 +83,7 @@ fn windows_of(class: &str) -> HashSet<isize> {
     find.found
 }
 
+#[cfg(windows)]
 fn pump(for_ms: u64) {
     let end = Instant::now() + Duration::from_millis(for_ms);
     while Instant::now() < end {
@@ -89,6 +98,7 @@ fn pump(for_ms: u64) {
     }
 }
 
+#[cfg(windows)]
 /// Percent of the window's area (inset, sampled sparsely) showing magenta.
 fn magenta() -> u32 {
     // SAFETY: Screen DC copy into our own bitmap, released below.
@@ -139,6 +149,7 @@ fn magenta() -> u32 {
     }
 }
 
+#[cfg(windows)]
 fn run(name: &str, source: HWND, backdrop: HWND, by_caption: bool) {
     // SAFETY: Our backdrop; a window we opened.
     unsafe {
@@ -208,6 +219,7 @@ fn run(name: &str, source: HWND, backdrop: HWND, by_caption: bool) {
     }
 }
 
+#[cfg(windows)]
 fn main() {
     // SAFETY: Our own window; windows we open and close by their handles.
     unsafe {
@@ -285,4 +297,10 @@ fn main() {
         }
         let _ = DestroyWindow(backdrop);
     }
+}
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("spike_flash_probe runs on Windows only.");
+    std::process::exit(1);
 }

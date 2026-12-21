@@ -6,8 +6,10 @@
 //!
 //! cargo run -p spikes --bin spike_overflow_uia [rounds]
 
+#[cfg(windows)]
 use std::time::{Duration, Instant};
 
+#[cfg(windows)]
 use windows::{
     Win32::{
         Foundation::{HWND, LPARAM},
@@ -28,12 +30,14 @@ use windows::{
     core::{BOOL, w},
 };
 
+#[cfg(windows)]
 fn class(window: HWND) -> String {
     let mut name = [0u16; 128];
     let len = unsafe { GetClassNameW(window, &mut name) } as usize;
     String::from_utf16_lossy(&name[..len])
 }
 
+#[cfg(windows)]
 unsafe extern "system" fn find(window: HWND, data: LPARAM) -> BOOL {
     let c = class(window);
     if (c == "TopLevelWindowForOverflowXamlIsland" || c == "NotifyIconOverflowWindow")
@@ -45,12 +49,14 @@ unsafe extern "system" fn find(window: HWND, data: LPARAM) -> BOOL {
     BOOL(1)
 }
 
+#[cfg(windows)]
 fn open() -> bool {
     let mut found = false;
     let _ = unsafe { EnumWindows(Some(find), LPARAM((&raw mut found) as isize)) };
     found
 }
 
+#[cfg(windows)]
 unsafe extern "system" fn bridges(window: HWND, data: LPARAM) -> BOOL {
     let list = unsafe { &mut *(data.0 as *mut Vec<isize>) };
     if matches!(
@@ -63,6 +69,7 @@ unsafe extern "system" fn bridges(window: HWND, data: LPARAM) -> BOOL {
     BOOL(1)
 }
 
+#[cfg(windows)]
 fn round(timeout: u32) -> String {
     let t = Instant::now();
     let mut log = Vec::new();
@@ -246,6 +253,7 @@ fn round(timeout: u32) -> String {
     log.join(" | ")
 }
 
+#[cfg(windows)]
 fn main() {
     let rounds: usize = std::env::args()
         .nth(1)
@@ -262,4 +270,10 @@ fn main() {
         println!("  closed: {}", !open());
         std::thread::sleep(Duration::from_millis(600));
     }
+}
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("spike_overflow_uia runs on Windows only.");
+    std::process::exit(1);
 }

@@ -5,15 +5,20 @@
 //!
 //! cargo run -p spikes --release --bin spike_icon_startup
 
+#[cfg(windows)]
 use std::time::Instant;
 
+#[cfg(windows)]
 use muelle_shell::{icon_cache::IconCache, pins};
+#[cfg(windows)]
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 
+#[cfg(windows)]
 fn ms(start: Instant) -> f64 {
     start.elapsed().as_secs_f64() * 1000.0
 }
 
+#[cfg(windows)]
 fn main() -> anyhow::Result<()> {
     // SAFETY: Balanced by process exit.
     let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
@@ -74,4 +79,10 @@ fn main() -> anyhow::Result<()> {
     println!("cold shell load of all pins: {:.1} ms", ms(t));
     let _ = std::fs::remove_dir_all(&scratch);
     Ok(())
+}
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("spike_icon_startup runs on Windows only.");
+    std::process::exit(1);
 }

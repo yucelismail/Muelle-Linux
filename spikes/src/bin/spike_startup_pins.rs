@@ -4,15 +4,20 @@
 //!
 //! cargo run -p spikes --release --bin spike_startup_pins
 
+#[cfg(windows)]
 use std::time::Instant;
 
+#[cfg(windows)]
 use muelle_shell::pins;
+#[cfg(windows)]
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 
+#[cfg(windows)]
 fn ms(start: Instant) -> f64 {
     start.elapsed().as_secs_f64() * 1000.0
 }
 
+#[cfg(windows)]
 fn main() -> anyhow::Result<()> {
     // SAFETY: Balanced by process exit.
     let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
@@ -33,4 +38,10 @@ fn main() -> anyhow::Result<()> {
         current.map_or(0, |pins| pins.len())
     );
     Ok(())
+}
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("spike_startup_pins runs on Windows only.");
+    std::process::exit(1);
 }

@@ -5,8 +5,10 @@
 //!
 //! cargo run -p spikes --bin spike_overflow_open [rounds]
 
+#[cfg(windows)]
 use std::time::{Duration, Instant};
 
+#[cfg(windows)]
 use windows::{
     Win32::{
         Foundation::{HWND, LPARAM},
@@ -15,6 +17,7 @@ use windows::{
     core::BOOL,
 };
 
+#[cfg(windows)]
 unsafe extern "system" fn find(window: HWND, data: LPARAM) -> BOOL {
     let mut name = [0u16; 128];
     let len = unsafe { GetClassNameW(window, &mut name) } as usize;
@@ -28,12 +31,14 @@ unsafe extern "system" fn find(window: HWND, data: LPARAM) -> BOOL {
     BOOL(1)
 }
 
+#[cfg(windows)]
 fn open() -> bool {
     let mut found = false;
     let _ = unsafe { EnumWindows(Some(find), LPARAM((&raw mut found) as isize)) };
     found
 }
 
+#[cfg(windows)]
 fn wait_for(state: bool, limit: Duration) -> Option<Duration> {
     let start = Instant::now();
     while start.elapsed() < limit {
@@ -45,6 +50,7 @@ fn wait_for(state: bool, limit: Duration) -> Option<Duration> {
     None
 }
 
+#[cfg(windows)]
 fn main() {
     let rounds: usize = std::env::args()
         .nth(1)
@@ -68,4 +74,10 @@ fn main() {
         }
         std::thread::sleep(Duration::from_millis(800));
     }
+}
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("spike_overflow_open runs on Windows only.");
+    std::process::exit(1);
 }

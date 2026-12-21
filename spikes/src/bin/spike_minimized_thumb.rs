@@ -8,6 +8,7 @@
 
 #![allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
 
+#[cfg(windows)]
 use std::{
     collections::HashSet,
     process::Command,
@@ -15,6 +16,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(windows)]
 use windows::{
     Win32::{
         Foundation::{HWND, LPARAM, RECT, WPARAM},
@@ -46,11 +48,16 @@ use windows::{
     core::{BOOL, w},
 };
 
+#[cfg(windows)]
 const X: i32 = 40;
+#[cfg(windows)]
 const Y: i32 = 40;
+#[cfg(windows)]
 const W: i32 = 480;
+#[cfg(windows)]
 const H: i32 = 320;
 
+#[cfg(windows)]
 fn windows_of(class: &str) -> HashSet<isize> {
     struct Find<'a> {
         class: &'a str,
@@ -79,6 +86,7 @@ fn windows_of(class: &str) -> HashSet<isize> {
     find.found
 }
 
+#[cfg(windows)]
 fn pump(for_ms: u64) {
     let end = Instant::now() + Duration::from_millis(for_ms);
     while Instant::now() < end {
@@ -93,6 +101,7 @@ fn pump(for_ms: u64) {
     }
 }
 
+#[cfg(windows)]
 /// Mean brightness and how many distinct-ish pixels the thumbnail area has:
 /// a blank (transparent, showing our black window) area has neither.
 fn sample() -> (f32, usize) {
@@ -141,6 +150,7 @@ fn sample() -> (f32, usize) {
     }
 }
 
+#[cfg(windows)]
 fn run(name: &str, source: HWND, host: HWND, by_caption: bool) {
     // SAFETY: Our own thumbnail on our own window, of a window we opened.
     unsafe {
@@ -198,6 +208,7 @@ fn run(name: &str, source: HWND, host: HWND, by_caption: bool) {
     }
 }
 
+#[cfg(windows)]
 unsafe extern "system" fn host_proc(
     hwnd: HWND,
     msg: u32,
@@ -208,6 +219,7 @@ unsafe extern "system" fn host_proc(
     unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
 }
 
+#[cfg(windows)]
 fn main() {
     // SAFETY: Our own window; windows we open and close by their handles.
     unsafe {
@@ -287,4 +299,10 @@ fn main() {
         }
         let _ = DestroyWindow(host);
     }
+}
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("spike_minimized_thumb runs on Windows only.");
+    std::process::exit(1);
 }

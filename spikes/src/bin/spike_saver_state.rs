@@ -3,8 +3,10 @@
 //! `muelle_shell::system::transparency_enabled`), to compare with what a
 //! long-running dock shows.
 
+#[cfg(windows)]
 use std::{thread::sleep, time::Duration};
 
+#[cfg(windows)]
 fn main() {
     use muelle_shell::system::{energy_saver_on, host_backdrop_supported, transparency_enabled};
     println!(
@@ -20,4 +22,10 @@ fn main() {
         host_backdrop_supported(),
         transparency_enabled()
     );
+}
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("spike_saver_state runs on Windows only.");
+    std::process::exit(1);
 }

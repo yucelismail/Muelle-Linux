@@ -1,8 +1,10 @@
 //! The raw value Windows sends for `GUID_ENERGY_SAVER_STATUS` and the legacy
 //! `GUID_POWER_SAVING_STATUS` at registration, plus the effective power mode.
 
+#[cfg(windows)]
 use std::{ffi::c_void, thread::sleep, time::Duration};
 
+#[cfg(windows)]
 use windows::{
     Win32::{
         Foundation::{ERROR_SUCCESS, HANDLE},
@@ -15,9 +17,12 @@ use windows::{
     core::GUID,
 };
 
+#[cfg(windows)]
 const ENERGY: GUID = GUID::from_u128(0x550e8400_e29b_41d4_a716_446655440000);
+#[cfg(windows)]
 const LEGACY: GUID = GUID::from_u128(0xe00958c0_c213_4ace_ac77_fecced2eeea5);
 
+#[cfg(windows)]
 unsafe extern "system" fn changed(context: *const c_void, kind: u32, data: *const c_void) -> u32 {
     if kind == PBT_POWERSETTINGCHANGE && !data.is_null() {
         // SAFETY: Windows supplies the setting for this callback.
@@ -36,6 +41,7 @@ unsafe extern "system" fn changed(context: *const c_void, kind: u32, data: *cons
     0
 }
 
+#[cfg(windows)]
 #[link(name = "powrprof")]
 unsafe extern "system" {
     fn PowerRegisterForEffectivePowerModeNotifications(
@@ -46,6 +52,7 @@ unsafe extern "system" {
     ) -> i32;
 }
 
+#[cfg(windows)]
 unsafe extern "system" fn mode(mode: i32, _: *const c_void) {
     let name = match mode {
         0 => "BatterySaver",
@@ -63,6 +70,7 @@ unsafe extern "system" fn mode(mode: i32, _: *const c_void) {
     println!("effective power mode: {mode} ({name})");
 }
 
+#[cfg(windows)]
 fn main() {
     for (setting, context) in [
         (ENERGY, std::ptr::null_mut()),
@@ -95,4 +103,10 @@ fn main() {
         println!("effective power mode registration failed {hr:#x}");
     }
     sleep(Duration::from_millis(700));
+}
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("spike_saver_raw runs on Windows only.");
+    std::process::exit(1);
 }

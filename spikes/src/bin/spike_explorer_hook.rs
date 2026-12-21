@@ -9,6 +9,7 @@
 
 #![allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
 
+#[cfg(windows)]
 use std::{
     collections::HashSet,
     process::Command,
@@ -20,6 +21,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(windows)]
 use windows::{
     Win32::{
         Foundation::{HWND, LPARAM, LRESULT, WPARAM},
@@ -41,15 +43,19 @@ use windows::{
     core::{BOOL, w},
 };
 
+#[cfg(windows)]
 static TARGET: AtomicIsize = AtomicIsize::new(0);
+#[cfg(windows)]
 static LOG: Mutex<Vec<(Instant, String)>> = Mutex::new(Vec::new());
 
+#[cfg(windows)]
 fn note(text: String) {
     if let Ok(mut log) = LOG.lock() {
         log.push((Instant::now(), text));
     }
 }
 
+#[cfg(windows)]
 unsafe extern "system" fn dock_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     // SAFETY: Registered message name; read-only window queries.
     unsafe {
@@ -70,6 +76,7 @@ unsafe extern "system" fn dock_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
     }
 }
 
+#[cfg(windows)]
 unsafe extern "system" fn on_event(
     _: HWINEVENTHOOK,
     event: u32,
@@ -89,6 +96,7 @@ unsafe extern "system" fn on_event(
     }
 }
 
+#[cfg(windows)]
 fn cabinets() -> HashSet<isize> {
     unsafe extern "system" fn each(hwnd: HWND, list: LPARAM) -> BOOL {
         let mut class = [0u16; 32];
@@ -109,6 +117,7 @@ fn cabinets() -> HashSet<isize> {
     set
 }
 
+#[cfg(windows)]
 fn pump(for_ms: u64) {
     let end = Instant::now() + Duration::from_millis(for_ms);
     while Instant::now() < end {
@@ -123,6 +132,7 @@ fn pump(for_ms: u64) {
     }
 }
 
+#[cfg(windows)]
 fn main() {
     // SAFETY: Our own window, event hook and Explorer window.
     unsafe {
@@ -239,4 +249,10 @@ fn main() {
         let _ = UnhookWinEvent(hook);
         let _ = DestroyWindow(dock);
     }
+}
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("spike_explorer_hook runs on Windows only.");
+    std::process::exit(1);
 }

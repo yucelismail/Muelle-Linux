@@ -3,6 +3,7 @@
 //!
 //! cargo run -p spikes --bin spike_overflow_state
 
+#[cfg(windows)]
 use windows::{
     Win32::{
         Foundation::{HWND, LPARAM, RECT},
@@ -15,6 +16,7 @@ use windows::{
     core::BOOL,
 };
 
+#[cfg(windows)]
 unsafe extern "system" fn each(window: HWND, _: LPARAM) -> BOOL {
     let mut name = [0u16; 128];
     let len = unsafe { GetClassNameW(window, &mut name) } as usize;
@@ -54,6 +56,13 @@ unsafe extern "system" fn each(window: HWND, _: LPARAM) -> BOOL {
     BOOL(1)
 }
 
+#[cfg(windows)]
 fn main() {
     let _ = unsafe { EnumWindows(Some(each), LPARAM(0)) };
+}
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("spike_overflow_state runs on Windows only.");
+    std::process::exit(1);
 }
