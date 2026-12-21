@@ -6,8 +6,12 @@ mod log;
 
 #[cfg(target_os = "linux")]
 fn main() -> std::process::ExitCode {
+    use std::io::Write;
+
     if std::env::args_os().len() > 1 {
-        eprintln!("usage: muelle-linux");
+        // Not `eprintln!`: it panics, and changes the exit code, when stderr
+        // cannot be written.
+        let _ = writeln!(std::io::stderr(), "usage: muelle-linux");
         return std::process::ExitCode::from(2);
     }
     let desktop = std::env::var("XDG_CURRENT_DESKTOP")

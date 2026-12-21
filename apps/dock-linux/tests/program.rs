@@ -106,11 +106,13 @@ mod linux {
     #[test]
     fn an_empty_desktop_name_is_logged_as_unknown() -> TestResult {
         let folder = Folder::new("desktop")?;
-        let status = program()
+        let output = program()
             .env("XDG_STATE_HOME", &folder.0)
             .env("XDG_CURRENT_DESKTOP", "")
-            .status()?;
-        assert!(status.success());
+            .env_remove("JOURNAL_STREAM")
+            .output()?;
+        assert!(output.status.success());
+        assert_eq!(String::from_utf8(output.stderr)?, "");
         let log = fs::read_to_string(folder.0.join("muelle/muelle.log"))?;
         assert!(log.ends_with("; desktop ?\n"), "{log}");
         Ok(())
@@ -124,7 +126,20 @@ mod linux {
             .env("XDG_STATE_HOME", &folder.0)
             .output()?;
         assert_eq!(output.status.code(), Some(2));
+        assert_eq!(String::from_utf8(output.stderr)?, "usage: muelle-linux\n");
         assert!(!folder.0.join("muelle").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn arguments_are_refused_when_stderr_cannot_be_written() -> TestResult {
+        let folder = Folder::new("full")?;
+        let status = program()
+            .arg("--quit")
+            .env("XDG_STATE_HOME", &folder.0)
+            .stderr(File::options().write(true).open("/dev/full")?)
+            .status()?;
+        assert_eq!(status.code(), Some(2));
         Ok(())
     }
 }

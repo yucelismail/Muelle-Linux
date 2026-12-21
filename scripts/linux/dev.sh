@@ -33,7 +33,10 @@ if [[ -n ${DEV_HOME:-} ]]; then
 else
   DEV_HOME=$(dirname "$(dirname "$BIN")")/linux-dev
 fi
-mkdir -p "$DEV_HOME"/{config,cache,state,data}
+# 0700, as the base directory specification asks; the chmod is for folders
+# left by an earlier run.
+(umask 077 && mkdir -p "$DEV_HOME"/{config,cache,state,data})
+chmod 700 "$DEV_HOME"/{config,cache,state,data}
 
 WORK=$(mktemp -d)
 cleanup_work() { rm -rf "$WORK"; }
@@ -42,10 +45,12 @@ isolate_init "$WORK/rt"
 
 echo "log: $DEV_HOME/state/muelle/muelle.log" >&2
 # In the background: bash runs its traps only once a foreground program has
-# ended, so a TERM to this script would leave the dock running.
+# ended, so a TERM to this script would leave the dock running. Through bash:
+# env would take a program path with a "=" in it for one more variable.
+# shellcheck disable=SC2016 # expanded by the inner bash
 isolated_bg env \
   XDG_CONFIG_HOME="$DEV_HOME/config" XDG_CACHE_HOME="$DEV_HOME/cache" \
   XDG_STATE_HOME="$DEV_HOME/state" XDG_DATA_HOME="$DEV_HOME/data" \
   XDG_DATA_DIRS="${XDG_DATA_HOME:-$HOME/.local/share}:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}" \
-  "$BIN" "$@"
+  bash -c 'exec "$0" "$@"' "$BIN" "$@"
 wait "$ISO_LAST"
