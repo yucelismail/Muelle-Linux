@@ -7,10 +7,14 @@ pub mod applications;
 pub mod dirs;
 pub mod entry;
 pub mod exec;
+pub mod icons;
 pub mod locale;
+pub mod matcher;
 
 pub use applications::installed;
 pub use dirs::BaseDirs;
 pub use entry::{DesktopAction, DesktopEntry, EntryError};
 pub use exec::{CommandLine, ExecError, Target};
+pub use icons::{IconDirs, IconLookup};
 pub use locale::Locale;
+pub use matcher::{AppMatcher, Match, Rule, Window};
