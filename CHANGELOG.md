@@ -6,6 +6,164 @@ copies the section of the version being published into the GitHub release.
 Cada versión lista sus cambios en inglés y en español. El flujo de publicación
 copia la sección de la versión que se publica a la release de GitHub.
 
+## [0.1.47]
+
+### English
+
+- Turkish is now available in Settings, the Dock, the menu bar, search and
+  weather. Automatic selects it when Windows is in Turkish.
+
+- Typing in Start opened on a second display no longer jumps to the primary
+  one: the search results stay on Start's display.
+
+- The menu bar's hidden icons arrow opens them on the first click again.
+  Muelle could not find Windows' own arrow and fell back to keyboard
+  shortcuts, which often did nothing the first time (#291).
+
+- Desktop icons no longer move to another display when Muelle starts or
+  updates. The dock reserved its space while the Windows taskbar still held
+  the bottom edge, and Windows moved the icons that no longer fit (#292).
+
+- Start opened from the dock rests just above the dock, as with the Windows
+  key, instead of above the magnified icon at the top of the screen (#293).
+
+- With intelligent hiding, clicking the desktop no longer brings a Dock out
+  over a maximized window on its display. With nothing in front, each Dock
+  stays hidden while a window on screen reaches into it (#295).
+
+- The menu bar speaker's right-click menu opens Windows' volume mixer, next
+  to its sound devices and settings (#296).
+
+### Español
+
+- El turco ya está disponible en Ajustes, el Dock, la barra superior, la
+  búsqueda y el clima. Automático lo elige cuando Windows está en turco.
+
+- Escribir en Inicio abierto en una segunda pantalla ya no salta a la
+  principal: los resultados de búsqueda se quedan en la pantalla de Inicio.
+
+- La flecha de iconos ocultos de la barra superior vuelve a abrirlos al
+  primer clic. Muelle no encontraba la flecha de Windows y recurría a atajos
+  de teclado, que a menudo no hacían nada la primera vez (#291).
+
+- Los iconos del escritorio ya no se pasan a otra pantalla al iniciar o
+  actualizar Muelle. El Dock reservaba su espacio mientras la barra de
+  Windows aún ocupaba el borde inferior, y Windows movía los iconos que ya no
+  cabían (#292).
+
+- Inicio abierto desde el Dock queda justo encima del Dock, como con la
+  tecla Windows, y no sobre el icono ampliado pegado al borde superior (#293).
+
+- Con la ocultación inteligente, hacer clic en el escritorio ya no saca un
+  Dock encima de una ventana maximizada de su pantalla. Sin nada delante,
+  cada Dock sigue oculto mientras una ventana en pantalla lo alcance (#295).
+
+- El menú del clic derecho en el altavoz de la barra superior abre el
+  mezclador de volumen de Windows, junto a sus dispositivos y su
+  configuración (#296).
+
+## [0.1.46]
+
+### English
+
+- Settings → Dock can show File Explorer with macOS's Finder icon, and Start
+  as the Windows logo alone, in light greys and with no tile. Windows' own
+  pictures stay the default.
+
+- The dock starts much sooner after signing in to Windows. Checking that
+  pinned Store apps are still installed asked the Windows shell, which can
+  take seconds per app while it starts; it now asks Windows' package list,
+  which answers at once. Icons also appear right away from what Muelle
+  saved last time, and are checked afterwards: they no longer stay grey
+  while the first app reads the Start menu's shortcuts.
+
+- On mobile screens, the header no longer shows FAQ and keeps GitHub visible.
+  FAQ remains available from the Apps launchpad.
+
+### Español
+
+- En Ajustes → Dock se puede mostrar el Explorador de archivos con el icono
+  del Finder de macOS, e Inicio como el logo de Windows solo, en grises
+  claros y sin fondo. Por defecto siguen los iconos de Windows.
+
+- El dock aparece mucho antes al iniciar sesión en Windows. Comprobar que
+  las apps de la Store fijadas siguen instaladas preguntaba al shell de
+  Windows, que mientras arranca puede tardar segundos por app; ahora se
+  pregunta a la lista de paquetes de Windows, que responde al instante. Los
+  iconos también salen enseguida con lo que Muelle guardó la última vez y
+  se comprueban después: ya no se quedan grises mientras la primera app
+  lee los accesos directos del menú Inicio.
+
+- En dispositivos móviles, el encabezado ya no muestra FAQ y mantiene GitHub
+  visible. FAQ sigue disponible desde el Launchpad de Apps.
+
+## [0.1.45]
+
+### English
+
+- Updating no longer fails with "Failed to kill Muelle" when Settings is
+  still running: the installer now closes it itself, right after the dock
+  (issue #286, thanks @ShreecharanDhandapani for the diagnosis).
+
+- With energy saver on (or Windows transparency off) the dock's menus and
+  panels are nearly opaque, so the windows behind them no longer show
+  through their items. With the blur on, nothing changes.
+
+- The system menu can optionally include Lock Screen and Sign Out. The
+  additional actions are off by default and can be enabled in Settings →
+  Menu Bar → Extras (#284).
+
+- The battery menu now has a Battery saver toggle. It follows Windows' state,
+  is disabled while AC power is connected, and preserves and restores the
+  original battery threshold (#283).
+
+- The menu bar shows the battery of the Razer DeathAdder V3 HyperSpeed. Its
+  battery report sits on the last of its 12 USB connections Windows lists,
+  and Muelle only looked at the first 8 (issue #263, thanks @nishantawasthi
+  for finding it).
+
+- The island has a shelf: drop files on the menu bar and it keeps a copy of
+  each, to drag into any app later. A capsule beside the island shows how
+  many it holds and the newest one's thumbnail; click it to see them all.
+  Click a file to open it, drag it out to copy it somewhere else, or remove
+  it with its ×. Files up to 512 MB each, 2 GB and 16 files in all; folders
+  are not kept. The copies live in `%LOCALAPPDATA%\Muelle\Shelf` and are
+  deleted when Muelle quits. It can be turned off in Settings → Island →
+  Shelf.
+
+### Español
+
+- Actualizar ya no falla con «Failed to kill Muelle» cuando Ajustes sigue
+  abierto: el instalador ahora lo cierra él mismo, justo después del dock
+  (issue #286, gracias a @ShreecharanDhandapani por el diagnóstico).
+
+- Con el ahorro de energía activo (o la transparencia de Windows apagada),
+  los menús y paneles del dock son casi opacos, así que ya no se leen a
+  través de ellos las ventanas de detrás. Con el desenfoque activo, no
+  cambia nada.
+
+- El menú del sistema puede incluir opcionalmente Bloquear pantalla y Cerrar
+  sesión. Las acciones adicionales están desactivadas por defecto y se pueden
+  activar en Ajustes → Barra superior → Extras (#284).
+
+- El menú de batería ahora incluye un interruptor para el ahorro de batería.
+  Sigue el estado de Windows, se deshabilita con alimentación AC y conserva y
+  restaura el umbral original (#283).
+
+- La barra superior muestra la batería del Razer DeathAdder V3 HyperSpeed.
+  Su informe de batería está en la última de las 12 conexiones USB que
+  Windows anuncia, y Muelle solo miraba las 8 primeras (issue #263, gracias
+  a @nishantawasthi por encontrarlo).
+
+- La isla tiene una estantería: suelta archivos sobre la barra superior y
+  guarda una copia de cada uno para arrastrarla después a cualquier
+  aplicación. Una cápsula junto a la isla muestra cuántos hay y la miniatura
+  del último; haz clic en ella para verlos todos. Haz clic en un archivo para
+  abrirlo, arrástralo fuera para copiarlo a otro sitio o quítalo con su ×.
+  Hasta 512 MB por archivo, 2 GB y 16 archivos en total; las carpetas no se
+  guardan. Las copias se guardan en `%LOCALAPPDATA%\Muelle\Shelf` y se borran
+  al salir de Muelle. Se puede desactivar en Ajustes → Isla → Estantería.
+
 ## [0.1.44]
 
 ### English

@@ -67,6 +67,8 @@ mod scene;
 #[cfg(windows)]
 mod search_worker;
 #[cfg(windows)]
+mod shelf;
+#[cfg(windows)]
 mod shell_work;
 #[cfg(windows)]
 mod strings;

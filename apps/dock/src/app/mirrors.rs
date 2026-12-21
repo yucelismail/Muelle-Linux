@@ -473,6 +473,7 @@ impl App {
                 theme,
                 scale,
                 frame: window_frame,
+                shimmer_enabled: self.config.dock_shimmer,
                 remove_label: self.remove_label.as_ref(),
             },
         )?;
@@ -527,7 +528,9 @@ impl App {
         mirror.fullscreen = tracker::foreground_is_fullscreen(screen);
         mirror.place_windows()?;
         mirror.render()?;
-        if let Some(appbar) = &mut mirror.appbar {
+        if self.edge_free
+            && let Some(appbar) = &mut mirror.appbar
+        {
             let side = match edge {
                 DockEdge::Bottom => Edge::Bottom,
                 DockEdge::Left => Edge::Left,
@@ -693,10 +696,8 @@ impl App {
         unsafe { GetCursorPos(&mut point).ok()? };
         let (along, _) = stage.to_dock(point);
         let state = magnify(&stage.layout, along, mirror.amount.value, &stage.magnifier);
-        let rect = state
-            .rects
-            .get(state.icon_at(&stage.layout, along, stage.gap)?)?;
-        Some(stage.start_anchor(*rect))
+        let index = state.icon_at(&stage.layout, along, stage.gap)?;
+        super::menus::rested_start_anchor(stage, index)
     }
 
     fn mirror_click(&mut self, hwnd: HWND) -> Result<Option<Outside>> {
