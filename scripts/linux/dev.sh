@@ -41,8 +41,11 @@ ISO_CLEANUP=cleanup_work
 isolate_init "$WORK/rt"
 
 echo "log: $DEV_HOME/state/muelle/muelle.log" >&2
-isolated env \
+# In the background: bash runs its traps only once a foreground program has
+# ended, so a TERM to this script would leave the dock running.
+isolated_bg env \
   XDG_CONFIG_HOME="$DEV_HOME/config" XDG_CACHE_HOME="$DEV_HOME/cache" \
   XDG_STATE_HOME="$DEV_HOME/state" XDG_DATA_HOME="$DEV_HOME/data" \
   XDG_DATA_DIRS="${XDG_DATA_HOME:-$HOME/.local/share}:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}" \
   "$BIN" "$@"
+wait "$ISO_LAST"
