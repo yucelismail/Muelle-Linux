@@ -618,3 +618,125 @@ fn env_options_before_the_program() {
         found("player-launcher.desktop", Rule::Flatpak)
     );
 }
+
+#[test]
+fn second_review_cases() {
+    let ext = "agimnkijcaahngcdmfeangaknmldooml";
+    let m = matcher(&[
+        (
+            "steam-flatpak.desktop",
+            "Exec=/usr/bin/flatpak run com.valvesoftware.Steam %U",
+        ),
+        (
+            "Game.desktop",
+            "Exec=flatpak run com.valvesoftware.Steam steam://rungameid/620",
+        ),
+        (
+            "admin-tool.desktop",
+            "Exec=pkexec env DISPLAY=:0 /usr/sbin/synaptic",
+        ),
+        ("gparted.desktop", "Exec=sudo -u root /usr/bin/gparted-bin"),
+        ("tool.desktop", "Exec=python3 -W ignore /usr/bin/pytool.py"),
+        ("inline.desktop", "Exec=python3 -c \"import x\""),
+        ("jar.desktop", "Exec=java -cp /x/lib.jar -jar /x/japp.jar"),
+        (
+            "rt.desktop",
+            "Exec=flatpak run --runtime org.gnome.Platform --talk-name org.a.B org.example.Real",
+        ),
+        ("kee.desktop", "Exec=/apps/KeePassXC-x86_64.AppImage"),
+        ("ls.desktop", "Exec=/apps/Logseq-linux-x64-0.10.9.AppImage"),
+        ("obs.desktop", "Exec=/apps/Notes-v1.5.12.AppImage"),
+        ("viewer.desktop", "Exec=env -iu FOO /usr/bin/real-viewer"),
+        ("named.desktop", "Exec=env -a shown /usr/bin/argv-app"),
+        // A shell's argument is a script for the shell, not the application.
+        ("shelled.desktop", "Exec=bash /usr/bin/start-script"),
+        ("brave-browser.desktop", "Exec=brave"),
+        (
+            "custom-pwa.desktop",
+            &format!("Exec=brave --profile-directory=Default\nStartupWMClass=chrome-{ext}-Default"),
+        ),
+        (
+            "wine-Programs-Pad.desktop",
+            "Exec=wine C:\\\\\\\\x\\\\\\\\pad.exe",
+        ),
+    ]);
+    // A game run through Flatpak Steam leaves Steam's ID to Steam.
+    assert_eq!(
+        m.find(app("com.valvesoftware.Steam")),
+        found("steam-flatpak.desktop", Rule::Flatpak)
+    );
+    assert_eq!(
+        m.find(app("synaptic")),
+        found("admin-tool.desktop", Rule::Exec)
+    );
+    assert_eq!(
+        m.find(app("gparted-bin")),
+        found("gparted.desktop", Rule::Exec)
+    );
+    assert_eq!(m.find(app("root")), None);
+    assert_eq!(m.find(app("pytool")), found("tool.desktop", Rule::Exec));
+    assert_eq!(m.find(app("ignore")), None);
+    assert_eq!(m.find(app("env")), None);
+    assert_eq!(m.find(app("japp")), found("jar.desktop", Rule::Exec));
+    assert_eq!(m.find(app("lib")), None);
+    assert_eq!(
+        m.find(app("org.example.Real")),
+        found("rt.desktop", Rule::Flatpak)
+    );
+    assert_eq!(m.find(app("org.gnome.Platform")), None);
+    assert_eq!(
+        m.find(app("keepassxc")),
+        found("kee.desktop", Rule::AppImage)
+    );
+    assert_eq!(m.find(app("logseq")), found("ls.desktop", Rule::AppImage));
+    assert_eq!(m.find(app("notes")), found("obs.desktop", Rule::AppImage));
+    assert_eq!(
+        m.find(app("real-viewer")),
+        found("viewer.desktop", Rule::Exec)
+    );
+    assert_eq!(m.find(app("foo")), None);
+    assert_eq!(m.find(app("start-script")), None);
+    assert_eq!(m.find(app("argv-app")), found("named.desktop", Rule::Exec));
+    assert_eq!(
+        m.find(app("brave")),
+        found("brave-browser.desktop", Rule::Exec)
+    );
+    assert_eq!(
+        m.find(app(&format!("crx_{ext}"))),
+        found("custom-pwa.desktop", Rule::WebApp)
+    );
+    // A `.exe` handed to a program that is not Wine is only a file.
+    let args = ["/usr/bin/unknown".to_owned(), "/home/u/pad.exe".to_owned()];
+    let not_wine = Window {
+        app_id: "",
+        exe: Some(Path::new("/usr/bin/unknown")),
+        args: &args,
+    };
+    assert_eq!(m.find(not_wine), None);
+    let args = ["C:\\x\\pad.exe".to_owned()];
+    let wine = Window {
+        app_id: "",
+        exe: Some(Path::new("/usr/bin/wine64-preloader")),
+        args: &args,
+    };
+    assert_eq!(
+        m.find(wine),
+        found("wine-Programs-Pad.desktop", Rule::Process)
+    );
+    assert_eq!(interpreted_program("python", &["-m", "pkg"]), None);
+    assert_eq!(interpreted_program("sudo", &["-m", "app"]), Some("app"));
+    assert_eq!(
+        flatpak_app(&["run", "--env", "A=1.2.3", "org.a.B"]),
+        Some("org.a.B")
+    );
+    assert_eq!(flatpak_app(&["run", "A=x.y.z"]), None);
+    assert_eq!(flatpak_app(&["run", "--x.y.z", "org.a.B"]), Some("org.a.B"));
+    assert_eq!(
+        flatpak_app(&["run", "org.my_app.Tool-1"]),
+        Some("org.my_app.Tool-1")
+    );
+    for bad in ["org.a+b.C", "org.a!b.C", "org.a~b.C", "org.a`b.C"] {
+        assert_eq!(flatpak_app(&["run", bad]), None, "{bad}");
+    }
+    assert_eq!(program_key("-1.0.AppImage"), "");
+}

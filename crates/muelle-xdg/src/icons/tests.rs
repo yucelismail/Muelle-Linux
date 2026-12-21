@@ -572,3 +572,14 @@ fn index_size_limit_and_theme_names_that_are_paths() -> io::Result<()> {
     assert_eq!(s.lookup("..").themes().count(), 0);
     Ok(())
 }
+
+#[test]
+fn theme_names_with_trailing_parts_are_not_names() -> io::Result<()> {
+    let s = Scratch::new("trailing");
+    s.theme("system", "t", "", &["48:Size=48"])?;
+    for name in ["t/", "t/.", "./t", "hicolor/"] {
+        assert_eq!(s.lookup(name).themes().count(), 0, "{name}");
+    }
+    assert_eq!(s.lookup("t").themes().collect::<Vec<_>>(), ["t"]);
+    Ok(())
+}

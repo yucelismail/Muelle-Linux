@@ -157,7 +157,14 @@ impl Theme {
     /// The first `index.theme` found describes the theme; its folders are
     /// then looked for below every theme folder.
     fn load(dirs: &IconDirs, name: &str) -> Option<Self> {
-        if !is_relative_below(name) || Path::new(name).components().count() != 1 {
+        // One plain name: not `t/`, `t/.` or a path, which would load a
+        // theme twice under another name.
+        let mut parts = Path::new(name).components();
+        let single = matches!(
+            (parts.next(), parts.next()),
+            (Some(Component::Normal(part)), None) if part == OsStr::new(name)
+        );
+        if !single {
             return None;
         }
         let index = dirs
@@ -342,8 +349,11 @@ impl Folder {
         // A folder or a broken link with an icon's name is not an icon.
         EXTENSIONS.into_iter().find_map(|extension| {
             let file = format!("{name}.{extension}");
-            let path = self.path.join(&file);
-            (names.contains(OsStr::new(&file)) && path.is_file()).then_some(path)
+            if !names.contains(OsStr::new(&file)) {
+                return None;
+            }
+            let path = self.path.join(file);
+            path.is_file().then_some(path)
         })
     }
 }
@@ -372,10 +382,14 @@ fn is_relative_below(path: &str) -> bool {
 /// with that name, such as a pipe, would block or fill memory.
 fn read_index(path: &Path) -> Option<Vec<u8>> {
     // Checked before opening: opening a pipe would already block.
-    if !fs::metadata(path).ok()?.is_file() {
+    let meta = fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > MAX_INDEX_BYTES {
         return None;
     }
     let file = File::open(path).ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
     let mut bytes = Vec::new();
     file.take(MAX_INDEX_BYTES + 1)
         .read_to_end(&mut bytes)

@@ -23,11 +23,8 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let exe: Option<PathBuf> = pid
-        .as_ref()
-        .and_then(|pid| fs::read_link(format!("/proc/{pid}/exe")).ok());
+    let exe: Option<PathBuf> = pid.and_then(|pid| fs::read_link(format!("/proc/{pid}/exe")).ok());
     let command_line: Vec<String> = pid
-        .as_ref()
         .and_then(|pid| fs::read(format!("/proc/{pid}/cmdline")).ok())
         .map(|bytes| {
             bytes

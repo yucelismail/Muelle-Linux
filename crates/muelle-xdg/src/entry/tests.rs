@@ -16,6 +16,7 @@ Path=/srv/my\sfiles
 Terminal=true
 DBusActivatable=true
 StartupWMClass=Viewer-Window
+X-SnapInstanceName=viewer
 NoDisplay=true
 OnlyShowIn=GNOME;KDE;
 NotShowIn=XFCE
@@ -65,7 +66,7 @@ fn every_key_is_read() -> Result<(), EntryError> {
             terminal: true,
             dbus_activatable: true,
             startup_wm_class: Some("Viewer-Window".into()),
-            snap_instance: None,
+            snap_instance: Some("viewer".into()),
             no_display: true,
             hidden: false,
             only_show_in: Some(texts(&["GNOME", "KDE"])),

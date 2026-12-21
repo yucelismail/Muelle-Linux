@@ -53,6 +53,32 @@ const WINE_HELPERS: &[&str] = &[
 ];
 /// Script and package endings dropped from program names.
 const PROGRAM_ENDINGS: &[&str] = &[".py", ".pl", ".rb", ".js", ".jar", ".exe"];
+/// Architecture and system words in AppImage file names, as
+/// [`program_key`] sees them (`_` already `-`).
+const BUILD_WORDS: &[&str] = &[
+    "linux", "x86", "x64", "amd64", "aarch64", "arm64", "armhf", "i386", "i686",
+];
+/// `flatpak run` options whose value is the next word when not given with `=`.
+const FLATPAK_VALUES: &[&str] = &[
+    "--arch",
+    "--branch",
+    "--command",
+    "--commit",
+    "--cwd",
+    "--env",
+    "--filesystem",
+    "--own-name",
+    "--runtime",
+    "--runtime-commit",
+    "--runtime-version",
+    "--talk-name",
+    "--system-talk-name",
+    "--system-own-name",
+    "--persist",
+    "--socket",
+    "--device",
+    "--share",
+];
 /// What Linux adds to `/proc/<pid>/exe` when the program file was replaced,
 /// as a package update does while the application runs.
 const DELETED: &str = " (deleted)";
@@ -193,7 +219,10 @@ impl AppMatcher {
         let web_app = web_app_id(stem)
             .or_else(|| {
                 let class = entry.startup_wm_class.as_deref()?;
-                class.strip_prefix("crx_").filter(|id| is_extension_id(id))
+                class
+                    .strip_prefix("crx_")
+                    .filter(|id| is_extension_id(id))
+                    .or_else(|| web_app_id(class))
             })
             .or_else(|| {
                 words.iter().find_map(|word| {
@@ -212,7 +241,7 @@ impl AppMatcher {
         };
         let name = file_name(program);
         match launcher(name) {
-            Some("flatpak") => {
+            Some("flatpak") if !runs_another => {
                 if let Some(app) = flatpak_app(rest) {
                     self.flatpak.add(app.to_owned(), candidate);
                 }
@@ -227,7 +256,7 @@ impl AppMatcher {
                 }
             }
             Some(base) if INTERPRETERS.contains(&base) && !runs_another => {
-                if let Some(target) = rest.iter().find(|word| !word.starts_with('-')) {
+                if let Some(target) = interpreted_program(base, rest) {
                     self.add_program(file_name(target), candidate);
                 }
             }
@@ -304,9 +333,19 @@ impl AppMatcher {
         if let Some(id) = exe.and_then(|name| self.program(name)) {
             return Some(id);
         }
+        let is_wine = |name: &str| launcher(name).is_some_and(|base| base.starts_with("wine"));
+        let mut wine = window
+            .exe
+            .and_then(Path::file_name)
+            .and_then(OsStr::to_str)
+            .is_some_and(is_wine);
         let mut program_seen = false;
         for arg in window.args {
-            if let Some(id) = windows_exe(arg).and_then(|exe| self.wine.get(&exe)) {
+            wine = wine || is_wine(file_name(arg));
+            if let Some(id) = windows_exe(arg)
+                .filter(|_| wine)
+                .and_then(|exe| self.wine.get(&exe))
+            {
                 return Some(id);
             }
             let name = file_name(arg);
@@ -385,7 +424,18 @@ fn skip_env_settings<'a, 'b>(mut words: &'b [&'a str]) -> &'b [&'a str] {
     while let Some((word, tail)) = words.split_first() {
         words = match *word {
             "--" => return tail,
-            "-u" | "-C" | "--unset" | "--chdir" => tail.get(1..).unwrap_or_default(),
+            "--unset" | "--chdir" | "--argv0" | "--split-string" => {
+                tail.get(1..).unwrap_or_default()
+            }
+            // Short options, alone or together (`-iu NAME`): only the last
+            // can take the next word.
+            _ if word.starts_with('-') && !word.starts_with("--") => {
+                if word.ends_with(['u', 'C', 'a', 'S']) {
+                    tail.get(1..).unwrap_or_default()
+                } else {
+                    tail
+                }
+            }
             _ if word.starts_with('-') || word.contains('=') => tail,
             _ => break,
         };
@@ -410,14 +460,20 @@ fn loose(name: &str) -> String {
 fn program_key(name: &str) -> String {
     let name = loose(file_name(name));
     if let Some(stem) = strip_suffix_ignore_case(&name, ".appimage") {
-        let version = stem.char_indices().find(|(at, char)| {
-            *char == '-'
-                && stem[at + 1..]
-                    .chars()
-                    .next()
-                    .is_some_and(|next| next.is_ascii_digit())
-        });
-        return stem[..version.map_or(stem.len(), |(at, _)| at)].to_owned();
+        // The name ends at the first version (`1.2`, `v1.2`) or build word.
+        let name: Vec<&str> = stem
+            .split('-')
+            .take_while(|part| {
+                let version = part.strip_prefix('v').unwrap_or(part);
+                !version.starts_with(|char: char| char.is_ascii_digit())
+                    && !BUILD_WORDS.contains(part)
+            })
+            .collect();
+        return if name.is_empty() {
+            stem.to_owned()
+        } else {
+            name.join("-")
+        };
     }
     PROGRAM_ENDINGS
         .iter()
@@ -469,9 +525,54 @@ fn web_app_id(name: &str) -> Option<&str> {
 fn flatpak_app<'a>(args: &[&'a str]) -> Option<&'a str> {
     let mut args = args.iter().copied();
     args.by_ref().find(|arg| *arg == "run")?;
-    args.filter(|arg| !arg.starts_with('-'))
-        .map(|arg| arg.split('/').next().unwrap_or(arg))
-        .find(|app| app.split('.').filter(|part| !part.is_empty()).count() >= 3)
+    while let Some(arg) = args.next() {
+        if FLATPAK_VALUES.contains(&arg) {
+            args.next();
+            continue;
+        }
+        if arg.starts_with('-') {
+            continue;
+        }
+        let app = arg.split('/').next().unwrap_or(arg);
+        let parts: Vec<&str> = app.split('.').collect();
+        let valid = parts.len() >= 3
+            && parts.iter().all(|part| {
+                !part.is_empty()
+                    && part
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+            });
+        if valid {
+            return Some(app);
+        }
+    }
+    None
+}
+
+/// The program an interpreter or `sudo` runs: the first word that is not an
+/// option, a setting, an option's value or another launcher. `base` is the
+/// launcher, as [`launcher`] gives it.
+fn interpreted_program<'a>(base: &str, words: &[&'a str]) -> Option<&'a str> {
+    let takes_value: &[&str] = match base {
+        "sudo" | "pkexec" => &["-u", "--user", "-g", "--group", "-C", "-D", "--chdir"],
+        _ => &["-W", "-X", "-cp", "-classpath", "--class-path"],
+    };
+    let mut words = words.iter().copied();
+    while let Some(word) = words.next() {
+        match word {
+            // Code or a module follows, not a file.
+            "-c" | "-e" | "-m" if !matches!(base, "sudo" | "pkexec") => return None,
+            "-jar" => return words.next(),
+            _ if takes_value.contains(&word) => {
+                words.next();
+            }
+            _ if word.starts_with('-')
+                || word.contains('=')
+                || launcher(file_name(word)).is_some() => {}
+            _ => return Some(word),
+        }
+    }
+    None
 }
 
 /// `notepad.exe` for `C:\Windows\notepad.exe` or `NOTEPAD.EXE`, in lower case.
