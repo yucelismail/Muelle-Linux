@@ -1099,19 +1099,19 @@ Status: accepted
 Context: the dock needs desktop entries, `Exec`, base folders, icon lookup and window matching (§7.2). The log and the caches need the same folder rules as the settings file.
 Decision: `muelle-xdg` has its own small parsers; its only dependency is `thiserror`, already in the workspace. `muelle-config` takes its Linux path from it, through a dependency that exists only outside Windows. Only what Phases 2 and 3 need was written; the Trash, `user-dirs.dirs`, `recently-used.xbel` and autostart files of §7.2 come with the phases that use them.
 Alternatives: existing crates for entries and icons (more packages in the shared `Cargo.lock`, and the special cases of §7.7 would still be ours); a second copy of the folder rules in `muelle-config` (the two could drift apart).
-Consequences: the crate compiles and is tested on Windows too, but nothing in the Windows programs uses it. It does not check that an entry's program is installed (`TryExec`); the pins and the menus must do that.
+Consequences: the crate compiles and is tested on Windows too, but nothing in the Windows programs uses it. It does not check that an entry's program is installed (neither `TryExec` nor the program in `Exec`); the pins and the menus must do that.
 Status: accepted
 
 ### D-16 — Where `muelle-xdg` goes beyond the specifications (2026-12-21, Linux port)
 Context: real desktop files break the rules, and the specifications leave some cases open.
-Decision: (1) `Exec` accepts single quotes, quotes inside an argument and a backslash outside quotes, as GLib does (Wine and others write them). A file name is never put into the middle of quoted text, so it cannot become part of an `sh -c` script; an unknown field code is an error. (2) When several applications claim a window's name under one rule, the only one shown in menus wins; otherwise the next rule decides, so no match is picked at random. (3) When two icon folders are equally far from the wanted size, the one whose own size is nearest wins, then a fixed size, then the larger one, which is what GTK picks.
+Decision: (1) `Exec` accepts single quotes, quotes inside an argument and a backslash outside quotes, as GLib does (Wine and others write them). A file name is never put into the middle of quoted text, so it cannot become part of an `sh -c` script; an unknown field code is an error. (2) When several applications claim a window's name under one rule, the only one without `NoDisplay=true` wins; otherwise the next rule decides, so no match is picked at random. `OnlyShowIn` and `NotShowIn` are not looked at. (3) When two icon folders are equally far from the wanted size, the one whose own size is nearest wins, then one that is not `Scalable`, then the larger one, which is what GTK picks.
 Alternatives: the strict text of the specifications (some installed applications would not start); the first match found (depends on the order of the folders).
 Consequences: a window may stay without an application; the dock must show it all the same (Phase 3).
 Status: accepted
 
 ### D-17 — The log goes to stderr under the journal or in a terminal (2026-12-21, Linux port)
 Context: Phase 1 asked for stderr only under journald.
-Decision: lines go to the file always, and to stderr when it is the journal (`JOURNAL_STREAM` names the real stream, not just an inherited variable) or a terminal, for development. The folder has mode 0700 and the files 0600.
+Decision: lines go to the file always, and to stderr when it is the journal (`JOURNAL_STREAM` names the real stream, not just an inherited variable) or a terminal, for development. The folder is created with mode 0700 and the files with 0600; existing ones keep their mode.
 Alternatives: always stderr (a dock started by autostart may have it in a file without a size limit, such as `~/.xsession-errors`).
 Consequences: format, file names and the 256 KB limit are those of the Windows log, in separate code. Rotation takes a lock on the folder, because two processes rotating at once lost lines.
 Status: accepted
@@ -1331,7 +1331,7 @@ The shared crates work and are tested on Linux, and Muelle on Windows behaves as
 Exit criteria:
 
 - **Linux:** `cargo test --workspace` passes locally on Ubuntu 26.04: 335 passed, 0 failed, 1 ignored. The CI job runs the same command from this change on; before, it tested the portable crates and the dock only (312 passed).
-- **Windows:** the CI passed on every merge, with 1041 tests on the last one (936 after the v0.1.44 sync). The code shared with Windows got only `cfg` lines, Linux versions of two functions, and an early return in two build scripts when the target is not Windows; the Windows programs got no new external package.
+- **Windows:** the CI passed on every merge, with 1041 tests on the last one (936 after the v0.1.44 sync). What Windows compiles of the shared code did not change, except for an early return in two build scripts that only other targets take. The rest is `cfg` lines and code for other systems: two functions, `main` stubs, tests, and the `muelle-xdg` dependency of `muelle-config`. The Windows programs got no new external package.
 
 Measured on one computer (Ubuntu 26.04):
 

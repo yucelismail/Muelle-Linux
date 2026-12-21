@@ -47,8 +47,9 @@ echo "log: $DEV_HOME/state/muelle/muelle.log" >&2
 # In the background: bash runs its traps only once a foreground program has
 # ended, so a TERM to this script would leave the dock running. Through bash:
 # env would take a program path with a "=" in it for one more variable.
+# Without BASH_ENV, which that bash would run first.
 # shellcheck disable=SC2016 # expanded by the inner bash
-isolated_bg env \
+isolated_bg env -u BASH_ENV \
   XDG_CONFIG_HOME="$DEV_HOME/config" XDG_CACHE_HOME="$DEV_HOME/cache" \
   XDG_STATE_HOME="$DEV_HOME/state" XDG_DATA_HOME="$DEV_HOME/data" \
   XDG_DATA_DIRS="${XDG_DATA_HOME:-$HOME/.local/share}:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}" \
