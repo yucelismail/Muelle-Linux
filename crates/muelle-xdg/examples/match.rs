@@ -15,7 +15,14 @@ fn main() -> ExitCode {
         eprintln!("usage: match <app_id or WM_CLASS> [pid]");
         return ExitCode::FAILURE;
     };
-    let pid = args.next();
+    let pid = match args.next().map(|pid| pid.parse::<u32>()) {
+        None => None,
+        Some(Ok(pid)) => Some(pid),
+        Some(Err(_)) => {
+            eprintln!("the pid must be a number");
+            return ExitCode::FAILURE;
+        }
+    };
     let exe: Option<PathBuf> = pid
         .as_ref()
         .and_then(|pid| fs::read_link(format!("/proc/{pid}/exe")).ok());

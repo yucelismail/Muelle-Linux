@@ -423,6 +423,8 @@ fn distance_follows_the_specification() {
     assert!(!threshold.matches(want(37, 1)));
     assert_eq!(threshold.distance(want(28, 1)), 0);
     assert_eq!(threshold.distance(want(34, 1)), 0);
+    assert_eq!(threshold.distance(want(36, 1)), 0);
+    assert_eq!(threshold.distance(want(37, 1)), 5);
     assert_eq!(threshold.distance(want(26, 1)), 6);
 }
 
@@ -494,5 +496,79 @@ fn theme_names_cannot_leave_the_theme_folders() -> io::Result<()> {
     assert_eq!(lookup.themes().collect::<Vec<_>>(), ["t"]);
     assert_eq!(s.find(&lookup, "a", 48, 1), None);
     assert_eq!(s.lookup("../outside").themes().count(), 0);
+    Ok(())
+}
+
+#[test]
+fn theme_folders_cannot_leave_the_theme() -> io::Result<()> {
+    let s = Scratch::new("dir-escape");
+    let outside = s.0.join("outside");
+    s.write(
+        "system/t/index.theme",
+        &format!(
+            "[Icon Theme]\nName=t\nDirectories=../../outside,{},ok\n[../../outside]\nSize=48\n[{}]\nSize=48\n[ok]\nSize=48\n",
+            outside.display(),
+            outside.display()
+        ),
+    )?;
+    s.icon("outside/a.png")?;
+    s.icon("system/t/ok/b.png")?;
+    let lookup = s.lookup("t");
+    assert_eq!(s.find(&lookup, "a", 48, 1), None);
+    assert_eq!(s.find(&lookup, "b", 48, 1), found("system/t/ok/b.png"));
+    Ok(())
+}
+
+#[test]
+fn only_a_sane_index_file_is_read() -> io::Result<()> {
+    let s = Scratch::new("index-file");
+    // A folder named like the index.
+    fs::create_dir_all(s.0.join("system/folder/index.theme"))?;
+    // An index over the size limit.
+    let mut big = String::from("[Icon Theme]\nName=big\nDirectories=48\n[48]\nSize=48\n#");
+    big.push_str(&"x".repeat(1024 * 1024));
+    s.write("system/big/index.theme", &big)?;
+    assert_eq!(s.lookup("folder").themes().count(), 0);
+    assert_eq!(s.lookup("big").themes().count(), 0);
+    Ok(())
+}
+
+#[test]
+fn loose_icons_in_theme_folders_and_names_that_are_not_files() -> io::Result<()> {
+    let s = Scratch::new("loose");
+    s.theme("system", "t", "", &["48:Size=48"])?;
+    // The specification's last resort: icons right in a theme folder.
+    s.icon("home/a.png")?;
+    s.icon("system/b.svg")?;
+    s.icon("pixmaps/b.png")?;
+    // A folder with an icon's name is skipped for the next extension.
+    fs::create_dir_all(s.0.join("system/t/48/c.png"))?;
+    s.icon("system/t/48/c.svg")?;
+    let lookup = s.lookup("t");
+    assert_eq!(s.find(&lookup, "a", 48, 1), found("home/a.png"));
+    assert_eq!(s.find(&lookup, "b", 48, 1), found("system/b.svg"));
+    assert_eq!(s.find(&lookup, "c", 48, 1), found("system/t/48/c.svg"));
+    // An extension in capitals is dropped too.
+    assert_eq!(s.find(&lookup, "a.PNG", 48, 1), found("home/a.png"));
+    assert_eq!(s.find(&lookup, "a.Svg", 48, 1), found("home/a.png"));
+    Ok(())
+}
+
+#[test]
+fn index_size_limit_and_theme_names_that_are_paths() -> io::Result<()> {
+    let s = Scratch::new("limits");
+    // 200 KB is well under the limit.
+    let mut text = String::from("[Icon Theme]\nName=wide\nDirectories=48\n[48]\nSize=48\n#");
+    text.push_str(&"x".repeat(200 * 1024));
+    s.write("system/wide/index.theme", &text)?;
+    assert_eq!(s.lookup("wide").themes().collect::<Vec<_>>(), ["wide"]);
+    // `x/t` and `..` are paths, not theme names.
+    s.theme("system/x", "t", "", &["48:Size=48"])?;
+    s.write(
+        "index.theme",
+        "[Icon Theme]\nName=up\nDirectories=48\n[48]\nSize=48\n",
+    )?;
+    assert_eq!(s.lookup("x/t").themes().count(), 0);
+    assert_eq!(s.lookup("..").themes().count(), 0);
     Ok(())
 }

@@ -208,18 +208,34 @@ fn flatpak_and_snap() {
         ),
         (
             "firefox_firefox.desktop",
-            "Exec=env BAMF_DESKTOP_FILE_HINT=/x /snap/bin/firefox %u",
+            "Exec=env BAMF_DESKTOP_FILE_HINT=/x /snap/bin/firefox %u\nX-SnapInstanceName=firefox",
         ),
         (
             "telegram-desktop_telegram-desktop.desktop",
-            "Exec=telegram-desktop -- %u",
+            "Exec=telegram-desktop -- %u\nX-SnapInstanceName=telegram-desktop",
         ),
-        ("chromium_chromium.desktop", "Exec=chromium"),
+        (
+            "chromium_chromium.desktop",
+            "Exec=chromium\nX-SnapInstanceName=chromium",
+        ),
         (
             "kde-office_writer.desktop",
-            "Exec=/snap/bin/kde-office.writer",
+            "Exec=/snap/bin/kde-office.writer\nX-SnapInstanceName=kde-office",
         ),
+        (
+            "kde-office_writer_draw.desktop",
+            "Exec=x\nX-SnapInstanceName=kde-office",
+        ),
+        // Not Snaps: an underscore alone says nothing.
+        ("kcm_mouse.desktop", "Exec=systemsettings kcm_mouse"),
+        ("org.example.my_tool.desktop", "Exec=my-tool"),
     ]);
+    assert_eq!(m.find(app("mouse")), None);
+    assert_eq!(m.find(app("tool")), None);
+    assert_eq!(
+        m.find(app("writer-draw")),
+        found("kde-office_writer_draw.desktop", Rule::Snap)
+    );
     assert_eq!(
         m.find(app("writer")),
         found("kde-office_writer.desktop", Rule::Snap)
@@ -249,7 +265,13 @@ fn wine_programs() {
             "wine-Programs-Game.desktop",
             "Exec=wine64 /home/u/Game/GAME.EXE\nStartupWMClass=game.exe",
         ),
+        (
+            "wine-Programs-Viewer.desktop",
+            r#"Exec=env WINEPREFIX=/home/u/.wine wine C:\\\\windows\\\\command\\\\start.exe /Unix /home/u/Viewer.lnk"#,
+        ),
     ]);
+    // Wine's own start.exe names no application.
+    assert_eq!(m.find(app("start.exe")), None);
     assert_eq!(
         m.find(app("notepad++.exe")),
         found("wine-Programs-Notepad++.desktop", Rule::Wine)
@@ -259,7 +281,10 @@ fn wine_programs() {
         found("wine-Programs-Game.desktop", Rule::Loose)
     );
     // The process of a Wine window: wine's loader, then the program.
-    let args = ["C:\\Program Files\\Notepad++\\notepad++.exe".to_owned()];
+    let args = [
+        "/usr/lib/wine/wine64-preloader".to_owned(),
+        "C:\\Program Files\\Notepad++\\notepad++.exe".to_owned(),
+    ];
     let window = Window {
         app_id: "",
         exe: Some(Path::new("/usr/lib/wine/wine64-preloader")),
@@ -285,6 +310,8 @@ fn exec_program_skips_launchers() {
     assert_eq!(m.find(app("tool-bin")), found("tool.desktop", Rule::Exec));
     assert_eq!(m.find(app("python3")), None);
     assert_eq!(m.find(app("sh")), None);
+    // A shell command is not a program name.
+    assert_eq!(m.find(app("run")), None);
     assert_eq!(
         m.find(app("kate")),
         found("org.kde.kate.desktop", Rule::ReverseDns)
@@ -298,7 +325,11 @@ fn process_when_the_app_id_says_nothing() {
             "code.desktop",
             "Exec=/usr/share/code/code --unity-launch %F",
         ),
-        ("main.desktop", "Exec=python3 /usr/share/tool/tool.py"),
+        ("main.desktop", "Exec=python3 -u /usr/share/tool/tool.py"),
+        (
+            "node.desktop",
+            "Exec=electron28 --no-sandbox /usr/lib/notes/notes.asar",
+        ),
     ]);
     let electron = Window {
         app_id: "electron",
@@ -306,18 +337,48 @@ fn process_when_the_app_id_says_nothing() {
         args: &[],
     };
     assert_eq!(m.find(electron), found("code.desktop", Rule::Process));
+    // After a package update the program's file is gone.
+    let updated = Window {
+        app_id: "",
+        exe: Some(Path::new("/usr/share/code/code (deleted)")),
+        args: &[],
+    };
+    assert_eq!(m.find(updated), found("code.desktop", Rule::Process));
     // An interpreter: the first argument that is not an option names it.
     let args = [
         "/usr/bin/python3.12".to_owned(),
         "-u".to_owned(),
-        "/usr/share/tool/code".to_owned(),
+        "/usr/share/tool/tool.py".to_owned(),
     ];
     let python = Window {
         app_id: "",
         exe: Some(Path::new("/usr/bin/python3.12")),
         args: &args,
     };
-    assert_eq!(m.find(python), found("code.desktop", Rule::Process));
+    assert_eq!(m.find(python), found("main.desktop", Rule::Process));
+    assert_eq!(m.find(app("tool")), found("main.desktop", Rule::Exec));
+    let args = [
+        "electron28".to_owned(),
+        "/usr/lib/notes/notes.asar".to_owned(),
+    ];
+    let electron = Window {
+        app_id: "",
+        exe: Some(Path::new("/usr/lib/electron28/electron")),
+        args: &args,
+    };
+    assert_eq!(m.find(electron), found("node.desktop", Rule::Process));
+    // Only the first program on the command line counts; later arguments
+    // are files and options.
+    let args = [
+        "/usr/bin/unknown".to_owned(),
+        "/usr/share/code/code".to_owned(),
+    ];
+    let first_only = Window {
+        app_id: "",
+        exe: None,
+        args: &args,
+    };
+    assert_eq!(m.find(first_only), None);
     let unknown = Window {
         app_id: "",
         exe: Some(Path::new("/usr/bin/unknown")),
@@ -336,8 +397,12 @@ fn helpers() {
     assert!(!is_extension_id(&"a".repeat(33)));
     assert!(!is_extension_id(&"a".repeat(31)));
     assert_eq!(flatpak_app(&["update", "org.a.B"]), None);
-    assert!(!is_launcher("python3.1-2"));
-    assert!(!is_launcher("python3,2"));
+    assert_eq!(launcher("python3.1-2"), None);
+    assert_eq!(launcher("python3,2"), None);
+    assert_eq!(launcher("python3."), None);
+    assert_eq!(launcher("electron28"), Some("electron"));
+    assert_eq!(launcher("wine64"), Some("wine"));
+    assert_eq!(launcher("wine64-preloader"), Some("wine64-preloader"));
     assert_eq!(reverse_dns_tail("a.b"), None);
     assert_eq!(
         windows_exe(r"C:\x\NOTEPAD.EXE"),
@@ -350,8 +415,206 @@ fn helpers() {
         Some("org.a.B")
     );
     assert_eq!(flatpak_app(&["info", "org.a.B"]), None);
-    assert!(is_launcher("python3.12"));
-    assert!(is_launcher("bash"));
-    assert!(!is_launcher("python3.tool"));
-    assert!(!is_launcher("kate"));
+    assert_eq!(
+        flatpak_app(&[
+            "run",
+            "--branch",
+            "stable",
+            "--command",
+            "spotify",
+            "com.spotify.Client"
+        ]),
+        Some("com.spotify.Client")
+    );
+    assert_eq!(flatpak_app(&["run", "org.a.B//beta"]), Some("org.a.B"));
+    assert_eq!(
+        flatpak_app(&["run", "org.a.B/x86_64/stable"]),
+        Some("org.a.B")
+    );
+    assert_eq!(launcher("python3.12"), Some("python"));
+    assert_eq!(launcher("bash"), Some("bash"));
+    assert_eq!(launcher("python3.tool"), None);
+    assert_eq!(launcher("kate"), None);
+    assert_eq!(program_key("/opt/Obsidian-1.5.12.AppImage"), "obsidian");
+    assert_eq!(
+        program_key("balenaEtcher-1.18.11-x64.AppImage"),
+        "balenaetcher"
+    );
+    assert_eq!(program_key("nvim.appimage"), "nvim");
+    assert_eq!(program_key("App2Go-1.0.AppImage"), "app2go");
+    assert_eq!(program_key("c++2-1.0.AppImage"), "c++2");
+    assert_eq!(program_key("my-app-1.0.AppImage"), "my-app");
+    assert!(!is_app_image(".AppImage"));
+    assert!(is_app_image("a.APPIMAGE"));
+    assert_eq!(
+        flatpak_app(&["run", "io.github.user.App"]),
+        Some("io.github.user.App")
+    );
+    assert_eq!(program_key("tool.py"), "tool");
+    assert_eq!(program_key(".py"), ".py");
+    assert_eq!(program_key("Tool_Bin"), "tool-bin");
+    assert_eq!(
+        app_image_entry_name("appimagekit_0a9f-Obsidian"),
+        Some("Obsidian")
+    );
+    assert_eq!(app_image_entry_name("appimagekit_xyz-Obsidian"), None);
+    assert_eq!(app_image_entry_name("appimagekit_0a9f-"), None);
+    assert_eq!(
+        skip_env_settings(&["-u", "X", "A=1", "--", "-app"]),
+        ["-app"]
+    );
+    assert_eq!(
+        skip_env_settings(&["-i", "A=1", "app", "B=2"]),
+        ["app", "B=2"]
+    );
+}
+
+#[test]
+fn the_entry_shown_in_menus_wins_over_its_helpers() {
+    let m = matcher(&[
+        (
+            "code_code.desktop",
+            "Exec=/snap/bin/code --force-user-env %F\nStartupWMClass=code_code\nX-SnapInstanceName=code",
+        ),
+        (
+            "code_code-url-handler.desktop",
+            "Exec=/snap/bin/code --open-url %U\nNoDisplay=true\nX-SnapInstanceName=code",
+        ),
+        (
+            "editor.desktop",
+            "Exec=/usr/share/editor/editor %F\nStartupWMClass=Editor",
+        ),
+        (
+            "editor-url-handler.desktop",
+            "Exec=/usr/share/editor/editor --open-url %U\nStartupWMClass=Editor\nNoDisplay=true",
+        ),
+        ("one.desktop", "Exec=shared"),
+        ("two.desktop", "Exec=shared"),
+    ]);
+    assert_eq!(m.find(app("code")), found("code_code.desktop", Rule::Snap));
+    assert_eq!(
+        m.find(app("Editor")),
+        found("editor.desktop", Rule::WmClass)
+    );
+    // Two shown applications: still neither.
+    assert_eq!(m.find(app("shared")), None);
+}
+
+#[test]
+fn games_and_web_apps_leave_the_program_names_alone() {
+    let ext = "agimnkijcaahngcdmfeangaknmldooml";
+    let other = "fmgjjmmmlfnkbppncabfkddbjimcfncm";
+    let third = "kjgfgldnnfoeklkmfkjfagphfepbbdan";
+    let m = matcher(&[
+        ("steam-runtime.desktop", "Exec=/usr/bin/steam-runtime %U"),
+        ("Portal 2.desktop", "Exec=steam steam://rungameid/620"),
+        (
+            "brave-browser.desktop",
+            "Exec=/opt/brave.com/brave/brave %U",
+        ),
+        (
+            &format!("brave-{ext}-Default.desktop"),
+            &format!("Exec=/opt/brave.com/brave/brave --app-id={ext}"),
+        ),
+        // Web apps found by `--app-id` and by `crx_` alone.
+        (
+            "youtube.desktop",
+            &format!("Exec=chromium --app-id={other}"),
+        ),
+        (
+            "music.desktop",
+            &format!("Exec=x\nStartupWMClass=crx_{third}"),
+        ),
+    ]);
+    assert_eq!(m.find(app("steam")), None);
+    let brave = Window {
+        app_id: "",
+        exe: Some(Path::new("/opt/brave.com/brave/brave")),
+        args: &[],
+    };
+    assert_eq!(m.find(brave), found("brave-browser.desktop", Rule::Process));
+    assert_eq!(
+        m.find(app(&format!("crx_{other}"))),
+        found("youtube.desktop", Rule::WebApp)
+    );
+    assert_eq!(
+        m.find(app(&format!("chrome-{third}-Default"))),
+        found("music.desktop", Rule::WebApp)
+    );
+}
+
+#[test]
+fn app_images() {
+    let m = matcher(&[
+        (
+            "obsidian.desktop",
+            "Exec=/home/u/Apps/Obsidian-1.5.12.AppImage %u",
+        ),
+        (
+            "appimagekit_5d41402abc4b2a76b9719d911017c592-Joplin.desktop",
+            "Exec=/home/u/Apps/joplin.AppImage",
+        ),
+        (
+            "appimagekit_7d793037a0760186574b0282f2f435e7-Etcher.desktop",
+            "Exec=/home/u/x/a.AppImage",
+        ),
+        (
+            "notes.desktop",
+            "Exec=/home/u/Apps/My-Notes-2.0.1-x86_64.AppImage",
+        ),
+    ]);
+    assert_eq!(
+        m.find(app("Obsidian")),
+        found("obsidian.desktop", Rule::Loose)
+    );
+    assert_eq!(
+        m.find(app("etcher")),
+        found(
+            "appimagekit_7d793037a0760186574b0282f2f435e7-Etcher.desktop",
+            Rule::AppImage
+        )
+    );
+    // An AppImage runs from a temporary mount; its program keeps the name.
+    let mounted = Window {
+        app_id: "",
+        exe: Some(Path::new("/tmp/.mount_ObsidiAbC123/obsidian")),
+        args: &[],
+    };
+    assert_eq!(m.find(mounted), found("obsidian.desktop", Rule::Process));
+    assert_eq!(
+        m.find(app("my-notes")),
+        found("notes.desktop", Rule::AppImage)
+    );
+    let joplin = Window {
+        app_id: "@joplinapp-desktop",
+        exe: Some(Path::new("/tmp/.mount_JoplinXyZ/@joplinapp-desktop")),
+        args: &[],
+    };
+    assert_eq!(m.find(joplin), None);
+    assert_eq!(
+        m.find(app("joplin")),
+        found(
+            "appimagekit_5d41402abc4b2a76b9719d911017c592-Joplin.desktop",
+            Rule::AppImage
+        )
+    );
+}
+
+#[test]
+fn env_options_before_the_program() {
+    let m = matcher(&[
+        (
+            "app.desktop",
+            "Exec=env -u WAYLAND_DISPLAY GDK_BACKEND=x11 /usr/bin/real-app",
+        ),
+        (
+            "player-launcher.desktop",
+            "Exec=env -i flatpak run --branch stable org.example.Flat//stable",
+        ),
+    ]);
+    assert_eq!(m.find(app("real-app")), found("app.desktop", Rule::Exec));
+    assert_eq!(
+        m.find(app("org.example.Flat")),
+        found("player-launcher.desktop", Rule::Flatpak)
+    );
 }

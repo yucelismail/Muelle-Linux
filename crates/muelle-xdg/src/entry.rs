@@ -54,6 +54,8 @@ pub struct DesktopEntry {
     pub terminal: bool,
     pub dbus_activatable: bool,
     pub startup_wm_class: Option<String>,
+    /// `X-SnapInstanceName`: the Snap package the entry belongs to.
+    pub snap_instance: Option<String>,
     /// Installed, but not meant for menus.
     pub no_display: bool,
     /// Deleted by the user: the same as having no file at all.
@@ -103,6 +105,7 @@ impl DesktopEntry {
             terminal: main.flag("Terminal"),
             dbus_activatable,
             startup_wm_class: main.text("StartupWMClass"),
+            snap_instance: main.text("X-SnapInstanceName"),
             no_display: main.flag("NoDisplay"),
             hidden: main.flag("Hidden"),
             only_show_in: main.list("OnlyShowIn"),

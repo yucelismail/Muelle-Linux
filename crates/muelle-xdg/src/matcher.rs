@@ -3,9 +3,12 @@
 //! A Wayland window names itself with an `app_id`, an XWayland one with its
 //! `WM_CLASS`; both are passed as [`Window::app_id`]. They usually, but not
 //! always, match a desktop file. The rules below are tried in order and the
-//! first that finds one application wins. A name that two applications could
-//! claim under the same rule is left to the next rule, so a guess never picks
-//! one of them at random.
+//! first that finds one application wins.
+//!
+//! When several applications claim a name under one rule, the one shown in
+//! menus wins if it is the only one shown: a program's helper entries, such
+//! as a URL handler with `NoDisplay=true`, often share its name. Otherwise the
+//! name is left to the next rule, so a guess never picks one at random.
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -15,32 +18,44 @@ use std::{
 
 use crate::DesktopEntry;
 
-/// Programs that start other programs. Their name says nothing about the
-/// application, so the `Exec` and process rules look past or skip them.
-const LAUNCHERS: [&str; 22] = [
+/// Programs that start another program named in their arguments: an
+/// interpreter's script, or what `sudo` runs.
+const INTERPRETERS: &[&str] = &[
+    "python", "perl", "ruby", "node", "nodejs", "java", "mono", "gjs", "electron", "sudo", "pkexec",
+];
+/// Programs whose name says nothing about the application, and whose
+/// arguments are not a program either (a shell command, a file to open).
+const OTHER_LAUNCHERS: &[&str] = &[
     "env",
     "sh",
     "bash",
     "dash",
     "zsh",
-    "python",
-    "python3",
-    "perl",
-    "ruby",
-    "node",
-    "java",
-    "mono",
-    "electron",
     "wine",
-    "wine64",
+    "wine-preloader",
+    "wine64-preloader",
     "flatpak",
     "snap",
-    "sudo",
-    "pkexec",
     "xdg-open",
     "gtk-launch",
     "kioclient",
 ];
+/// Programs that come with Wine. Generated entries start the application
+/// through `start.exe`, so these never name it.
+const WINE_HELPERS: &[&str] = &[
+    "start.exe",
+    "cmd.exe",
+    "explorer.exe",
+    "rundll32.exe",
+    "winebrowser.exe",
+    "wineconsole.exe",
+    "winemenubuilder.exe",
+];
+/// Script and package endings dropped from program names.
+const PROGRAM_ENDINGS: &[&str] = &[".py", ".pl", ".rb", ".js", ".jar", ".exe"];
+/// What Linux adds to `/proc/<pid>/exe` when the program file was replaced,
+/// as a package update does while the application runs.
+const DELETED: &str = " (deleted)";
 
 /// What the window system says about a window.
 #[derive(Debug, Clone, Copy, Default)]
@@ -48,7 +63,7 @@ pub struct Window<'a> {
     /// The Wayland `app_id`, or the class of `WM_CLASS` for XWayland.
     pub app_id: &'a str,
     /// The program of the window's process, when the backend gives a pid
-    /// (`/proc/<pid>/exe`).
+    /// (`/proc/<pid>/exe`). A ` (deleted)` at its end is ignored.
     pub exe: Option<&'a Path>,
     /// The process's command line (`/proc/<pid>/cmdline`), when known.
     pub args: &'a [String],
@@ -73,10 +88,14 @@ pub enum Rule {
     WebApp,
     /// The application ID that `flatpak run` starts.
     Flatpak,
-    /// A Snap: desktop file `<snap>_<app>.desktop`.
+    /// A Snap: an entry with `X-SnapInstanceName`, desktop file
+    /// `<snap>_<app>.desktop`.
     Snap,
     /// A Windows program that Wine starts: `<name>.exe`.
     Wine,
+    /// An AppImage: `Exec` runs `<Name>-<version>.AppImage`, or the entry is
+    /// one AppImageLauncher made (`appimagekit_<hash>-<Name>.desktop`).
+    AppImage,
     /// The program in `Exec`.
     Exec,
     /// The window's process.
@@ -107,7 +126,9 @@ pub struct AppMatcher {
     snap: Index,
     /// Lower-case `.exe` names started through Wine.
     wine: Index,
-    /// Loose form of the program in `Exec`.
+    /// AppImage names, as [`program_key`] gives them.
+    app_images: Index,
+    /// The program in `Exec`, as [`program_key`] gives it.
     programs: Index,
 }
 
@@ -119,83 +140,112 @@ impl AppMatcher {
     pub fn new(entries: &BTreeMap<String, DesktopEntry>) -> Self {
         let mut matcher = Self::default();
         for (id, entry) in entries {
+            let candidate = Candidate {
+                id,
+                shown: !entry.no_display,
+            };
             let stem = id.strip_suffix(".desktop").unwrap_or(id);
             matcher.ids.insert(stem.to_owned(), id.clone());
-            matcher.loose.add(loose(stem), id);
+            matcher.loose.add(loose(stem), candidate);
             if let Some(class) = &entry.startup_wm_class {
-                matcher.wm_classes.add(class.clone(), id);
-                matcher.loose.add(loose(class), id);
+                matcher.wm_classes.add(class.clone(), candidate);
+                matcher.loose.add(loose(class), candidate);
             }
             if let Some(short) = reverse_dns_tail(stem) {
-                matcher.short_ids.add(loose(short), id);
+                matcher.short_ids.add(loose(short), candidate);
             }
-            if let Some(web_app) = web_app_id(stem) {
-                matcher.web_apps.add(web_app.to_owned(), id);
-            }
-            if let Some((snap, app)) = stem.split_once('_')
-                && !snap.is_empty()
-                && !app.is_empty()
-                && !app.contains('_')
-            {
-                matcher.snap.add(loose(snap), id);
-                if app != snap {
-                    matcher.snap.add(loose(app), id);
+            if let Some(instance) = &entry.snap_instance {
+                matcher.snap.add(loose(instance), candidate);
+                if let Some(app) = stem.strip_prefix(&format!("{instance}_")) {
+                    matcher.snap.add(loose(app), candidate);
                 }
             }
-            matcher.index_exec(id, entry);
+            if let Some(name) = app_image_entry_name(stem) {
+                matcher.app_images.add(program_key(name), candidate);
+            }
+            matcher.index_exec(candidate, stem, entry);
         }
         matcher
     }
 
-    fn index_exec(&mut self, id: &str, entry: &DesktopEntry) {
-        let Some(exec) = entry.exec.as_deref() else {
-            return;
-        };
-        if let Some(game) = exec
+    fn index_exec(&mut self, candidate: Candidate<'_>, stem: &str, entry: &DesktopEntry) {
+        let exec = entry.exec.as_deref().unwrap_or_default();
+        let game = exec
             .split("steam://rungameid/")
             .nth(1)
-            .map(|rest| rest.split(|c: char| !c.is_ascii_digit()).next())
-            .and_then(|digits| digits.filter(|digits| !digits.is_empty()))
-        {
-            self.steam.add(game.to_owned(), id);
+            .and_then(|rest| rest.split(|c: char| !c.is_ascii_digit()).next())
+            .filter(|digits| !digits.is_empty());
+        if let Some(game) = game {
+            self.steam.add(game.to_owned(), candidate);
         }
-        let Ok(lines) = entry.command_lines(&[]) else {
-            return;
-        };
-        let Some(line) = lines.first() else {
-            return;
-        };
-        let words: Vec<&str> = std::iter::once(line.program.as_os_str())
-            .chain(line.args.iter().map(|arg| arg.as_os_str()))
+        let line = entry
+            .command_lines(&[])
+            .ok()
+            .and_then(|lines| lines.into_iter().next());
+        let words: Vec<&str> = line
+            .iter()
+            .flat_map(|line| {
+                std::iter::once(line.program.as_os_str())
+                    .chain(line.args.iter().map(|arg| arg.as_os_str()))
+            })
             .filter_map(OsStr::to_str)
             .collect();
-        let program = words.iter().position(|word| {
-            let name = file_name(word);
-            !word.contains('=') && name != "env"
-        });
-        let Some(start) = program else {
+        let web_app = web_app_id(stem)
+            .or_else(|| {
+                let class = entry.startup_wm_class.as_deref()?;
+                class.strip_prefix("crx_").filter(|id| is_extension_id(id))
+            })
+            .or_else(|| {
+                words.iter().find_map(|word| {
+                    word.strip_prefix("--app-id=")
+                        .filter(|id| is_extension_id(id))
+                })
+            });
+        if let Some(web_app) = web_app {
+            self.web_apps.add(web_app.to_owned(), candidate);
+        }
+        // A game or web app runs Steam or the browser; those names belong to
+        // the programs' own entries.
+        let runs_another = game.is_some() || web_app.is_some();
+        let Some((program, rest)) = program_and_rest(&words) else {
             return;
         };
-        let name = file_name(words[start]);
-        match name {
-            "flatpak" => {
-                if let Some(app) = flatpak_app(&words[start + 1..]) {
-                    self.flatpak.add(app.to_owned(), id);
+        let name = file_name(program);
+        match launcher(name) {
+            Some("flatpak") => {
+                if let Some(app) = flatpak_app(rest) {
+                    self.flatpak.add(app.to_owned(), candidate);
                 }
             }
-            "wine" | "wine64" => {
-                for word in &words[start + 1..] {
-                    if let Some(exe) = windows_exe(word) {
-                        self.wine.add(exe, id);
+            Some("wine") => {
+                for word in rest {
+                    if let Some(exe) =
+                        windows_exe(word).filter(|exe| !WINE_HELPERS.contains(&exe.as_str()))
+                    {
+                        self.wine.add(exe, candidate);
                     }
                 }
             }
-            _ if !is_launcher(name) => self.programs.add(loose(name), id),
+            Some(base) if INTERPRETERS.contains(&base) && !runs_another => {
+                if let Some(target) = rest.iter().find(|word| !word.starts_with('-')) {
+                    self.add_program(file_name(target), candidate);
+                }
+            }
+            None if !runs_another => self.add_program(name, candidate),
             _ => {}
         }
     }
 
-    /// The application of `window`, or `None` when no rule finds exactly one.
+    fn add_program(&mut self, name: &str, candidate: Candidate<'_>) {
+        let key = program_key(name);
+        if is_app_image(name) {
+            self.app_images.add(key, candidate);
+        } else {
+            self.programs.add(key, candidate);
+        }
+    }
+
+    /// The application of `window`, or `None` when no rule finds one.
     #[must_use]
     pub fn find(&self, window: Window<'_>) -> Option<Match<'_>> {
         let app_id = window.app_id.trim();
@@ -237,31 +287,45 @@ impl AppMatcher {
                 let exe = windows_exe(app_id)?;
                 found(self.wine.get(&exe), Rule::Wine)
             })
-            .or_else(|| found(self.programs.get(&folded), Rule::Exec))
+            .or_else(|| found(self.app_images.get(&program_key(stem)), Rule::AppImage))
+            .or_else(|| found(self.programs.get(&program_key(stem)), Rule::Exec))
     }
 
-    /// The program, then the first argument that is not a launcher: a Wine
-    /// program's `.exe` or an interpreter's script.
+    /// The program, then the command line: any Wine `.exe` in it, and the
+    /// first argument that is neither an option nor a launcher, such as an
+    /// interpreter's script.
     fn find_process(&self, window: Window<'_>) -> Option<&String> {
         let exe = window
             .exe
             .and_then(Path::file_name)
             .and_then(OsStr::to_str)
-            .filter(|name| !is_launcher(name));
-        if let Some(id) = exe.and_then(|name| self.programs.get(&loose(name))) {
+            .map(|name| name.strip_suffix(DELETED).unwrap_or(name))
+            .filter(|name| launcher(name).is_none());
+        if let Some(id) = exe.and_then(|name| self.program(name)) {
             return Some(id);
         }
+        let mut program_seen = false;
         for arg in window.args {
             if let Some(id) = windows_exe(arg).and_then(|exe| self.wine.get(&exe)) {
                 return Some(id);
             }
             let name = file_name(arg);
-            if arg.starts_with('-') || is_launcher(name) {
+            if program_seen || arg.starts_with('-') || launcher(name).is_some() {
                 continue;
             }
-            return self.programs.get(&loose(name));
+            program_seen = true;
+            if let Some(id) = self.program(name) {
+                return Some(id);
+            }
         }
         None
+    }
+
+    fn program(&self, name: &str) -> Option<&String> {
+        let key = program_key(name);
+        self.programs
+            .get(&key)
+            .or_else(|| self.app_images.get(&key))
     }
 }
 
@@ -269,28 +333,64 @@ fn found(id: Option<&String>, rule: Rule) -> Option<Match<'_>> {
     id.map(|id| Match { id, rule })
 }
 
-/// Names that point to one application; a name that two claim points to none.
+#[derive(Debug, Clone, Copy)]
+struct Candidate<'a> {
+    id: &'a str,
+    /// Not `NoDisplay`.
+    shown: bool,
+}
+
+/// The applications that claim each name.
 #[derive(Debug, Default)]
-struct Index(HashMap<String, Option<String>>);
+struct Index(HashMap<String, Vec<(String, bool)>>);
 
 impl Index {
-    fn add(&mut self, key: String, id: &str) {
+    fn add(&mut self, key: String, candidate: Candidate<'_>) {
         if key.is_empty() {
             return;
         }
-        self.0
-            .entry(key)
-            .and_modify(|found| {
-                if found.as_deref() != Some(id) {
-                    *found = None;
-                }
-            })
-            .or_insert_with(|| Some(id.to_owned()));
+        let claims = self.0.entry(key).or_default();
+        if !claims.iter().any(|(id, _)| id == candidate.id) {
+            claims.push((candidate.id.to_owned(), candidate.shown));
+        }
     }
 
+    /// The only claim, or the only one shown in menus.
     fn get(&self, key: &str) -> Option<&String> {
-        self.0.get(key).and_then(Option::as_ref)
+        match self.0.get(key)?.as_slice() {
+            [(id, _)] => Some(id),
+            claims => {
+                let mut shown = claims.iter().filter(|(_, shown)| *shown);
+                let (id, _) = shown.next()?;
+                shown.next().is_none().then_some(id)
+            }
+        }
     }
+}
+
+/// The program and its arguments, after `env` and its settings.
+fn program_and_rest<'a, 'b>(words: &'b [&'a str]) -> Option<(&'a str, &'b [&'a str])> {
+    let mut rest = words;
+    loop {
+        let (first, tail) = rest.split_first()?;
+        if file_name(first) != "env" {
+            return Some((first, tail));
+        }
+        rest = skip_env_settings(tail);
+    }
+}
+
+/// `env`'s options and `NAME=value` settings.
+fn skip_env_settings<'a, 'b>(mut words: &'b [&'a str]) -> &'b [&'a str] {
+    while let Some((word, tail)) = words.split_first() {
+        words = match *word {
+            "--" => return tail,
+            "-u" | "-C" | "--unset" | "--chdir" => tail.get(1..).unwrap_or_default(),
+            _ if word.starts_with('-') || word.contains('=') => tail,
+            _ => break,
+        };
+    }
+    words
 }
 
 /// Lower case, with `_` and spaces written as `-`.
@@ -302,6 +402,47 @@ fn loose(name: &str) -> String {
             _ => char.to_ascii_lowercase(),
         })
         .collect()
+}
+
+/// How program names are compared: loose, without a script or `.exe` ending
+/// and, for an AppImage, without its version and architecture:
+/// `Obsidian-1.5.12.AppImage` and `obsidian` are both `obsidian`.
+fn program_key(name: &str) -> String {
+    let name = loose(file_name(name));
+    if let Some(stem) = strip_suffix_ignore_case(&name, ".appimage") {
+        let version = stem.char_indices().find(|(at, char)| {
+            *char == '-'
+                && stem[at + 1..]
+                    .chars()
+                    .next()
+                    .is_some_and(|next| next.is_ascii_digit())
+        });
+        return stem[..version.map_or(stem.len(), |(at, _)| at)].to_owned();
+    }
+    PROGRAM_ENDINGS
+        .iter()
+        .find_map(|ending| name.strip_suffix(ending))
+        .filter(|stem| !stem.is_empty())
+        .unwrap_or(&name)
+        .to_owned()
+}
+
+fn is_app_image(name: &str) -> bool {
+    strip_suffix_ignore_case(name, ".appimage").is_some_and(|stem| !stem.is_empty())
+}
+
+/// `Name` for `appimagekit_<hash>-Name`, the IDs AppImageLauncher gives.
+fn app_image_entry_name(stem: &str) -> Option<&str> {
+    let rest = stem.strip_prefix("appimagekit_")?;
+    let (hash, name) = rest.split_once('-')?;
+    let is_hash = !hash.is_empty() && hash.bytes().all(|byte| byte.is_ascii_hexdigit());
+    (is_hash && !name.is_empty()).then_some(name)
+}
+
+fn strip_suffix_ignore_case<'a>(text: &'a str, suffix: &str) -> Option<&'a str> {
+    let at = text.len().checked_sub(suffix.len())?;
+    let (stem, end) = (text.get(..at)?, text.get(at..)?);
+    end.eq_ignore_ascii_case(suffix).then_some(stem)
 }
 
 /// `Nautilus` for `org.gnome.Nautilus`. Names with fewer than three parts are
@@ -322,12 +463,15 @@ fn web_app_id(name: &str) -> Option<&str> {
     name.split('-').find(|part| is_extension_id(part))
 }
 
-/// The application ID in the arguments after `flatpak`: the first word after
-/// `run` that is not an option.
+/// The application ID after `flatpak run`. Flatpak IDs have at least three
+/// parts, which tells them from option values (`--branch stable`); a
+/// `//branch` or `/arch/branch` after the ID is dropped.
 fn flatpak_app<'a>(args: &[&'a str]) -> Option<&'a str> {
     let mut args = args.iter().copied();
     args.by_ref().find(|arg| *arg == "run")?;
-    args.find(|arg| !arg.starts_with('-'))
+    args.filter(|arg| !arg.starts_with('-'))
+        .map(|arg| arg.split('/').next().unwrap_or(arg))
+        .find(|app| app.split('.').filter(|part| !part.is_empty()).count() >= 3)
 }
 
 /// `notepad.exe` for `C:\Windows\notepad.exe` or `NOTEPAD.EXE`, in lower case.
@@ -340,19 +484,27 @@ fn file_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
-/// `python3.12` counts as `python3`.
-fn is_launcher(name: &str) -> bool {
-    let base = name.split_once('.').map_or(name, |(base, version)| {
-        if version
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || byte == b'.')
+/// The launcher a program name is, if any. A version is ignored:
+/// `python3.12`, `python3` and `electron28` are `python` and `electron`,
+/// `wine64` is `wine`.
+fn launcher(name: &str) -> Option<&'static str> {
+    let base = match name.split_once('.') {
+        Some((base, version))
+            if !version.is_empty()
+                && version
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || byte == b'.') =>
         {
             base
-        } else {
-            name
         }
-    });
-    LAUNCHERS.contains(&base)
+        _ => name,
+    };
+    let base = base.trim_end_matches(|char: char| char.is_ascii_digit());
+    INTERPRETERS
+        .iter()
+        .chain(OTHER_LAUNCHERS)
+        .copied()
+        .find(|launcher| *launcher == base || *launcher == name)
 }
 
 #[cfg(test)]

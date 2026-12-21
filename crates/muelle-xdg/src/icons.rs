@@ -8,9 +8,10 @@
 use std::{
     cmp::Reverse,
     collections::{HashMap, HashSet},
-    ffi::OsString,
-    fs,
-    path::{Path, PathBuf},
+    ffi::{OsStr, OsString},
+    fs::{self, File},
+    io::Read,
+    path::{Component, Path, PathBuf},
     sync::OnceLock,
 };
 
@@ -22,6 +23,8 @@ pub const FALLBACK_THEME: &str = "hicolor";
 const EXTENSIONS: [&str; 3] = ["png", "svg", "xpm"];
 /// Real chains are two or three themes long; this only stops a broken one.
 const MAX_THEMES: usize = 16;
+/// The largest `index.theme` in use is about 100 KB.
+const MAX_INDEX_BYTES: u64 = 1024 * 1024;
 
 /// Where icons are looked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,7 +59,9 @@ impl IconDirs {
 #[derive(Debug)]
 pub struct IconLookup {
     themes: Vec<Theme>,
-    pixmaps: Vec<Folder>,
+    /// The theme folders themselves, then the pixmaps folders: loose icons,
+    /// the specification's last resort.
+    loose: Vec<Folder>,
 }
 
 impl IconLookup {
@@ -74,7 +79,13 @@ impl IconLookup {
         }
         Self {
             themes,
-            pixmaps: dirs.pixmaps.iter().cloned().map(Folder::new).collect(),
+            loose: dirs
+                .themes
+                .iter()
+                .chain(&dirs.pixmaps)
+                .cloned()
+                .map(Folder::new)
+                .collect(),
         }
     }
 
@@ -86,9 +97,9 @@ impl IconLookup {
     /// The file for an `Icon=` value at `size` pixels and `scale`.
     ///
     /// An absolute path is returned if it is a file. Other values are names;
-    /// a `.png`, `.svg` or `.xpm` at their end is dropped, since many entries
-    /// write one although the specification asks them not to. A size or scale
-    /// of 0 counts as 1.
+    /// a `.png`, `.svg` or `.xpm` at their end, in any case, is dropped, since
+    /// many entries write one although the specification asks them not to.
+    /// A size or scale of 0 counts as 1.
     #[must_use]
     pub fn find(&self, icon: &str, size: u32, scale: u32) -> Option<PathBuf> {
         let path = Path::new(icon);
@@ -106,7 +117,7 @@ impl IconLookup {
         self.themes
             .iter()
             .find_map(|theme| theme.find(name, want))
-            .or_else(|| self.pixmaps.iter().find_map(|folder| folder.find(name)))
+            .or_else(|| self.loose.iter().find_map(|folder| folder.find(name)))
     }
 }
 
@@ -146,19 +157,20 @@ impl Theme {
     /// The first `index.theme` found describes the theme; its folders are
     /// then looked for below every theme folder.
     fn load(dirs: &IconDirs, name: &str) -> Option<Self> {
-        if name.is_empty() || name.contains('/') || name == "." || name == ".." {
+        if !is_relative_below(name) || Path::new(name).components().count() != 1 {
             return None;
         }
         let index = dirs
             .themes
             .iter()
-            .find_map(|root| fs::read(root.join(name).join("index.theme")).ok())?;
+            .find_map(|root| read_index(&root.join(name).join("index.theme")))?;
         let groups = groups(&index);
         let main = groups.get("Icon Theme")?;
         let mut names = list(main.get("Directories").copied());
         names.extend(list(main.get("ScaledDirectories").copied()));
         let mut seen = HashSet::new();
-        names.retain(|dir| seen.insert(dir.clone()));
+        // A folder must stay inside the theme: no `..`, no absolute path.
+        names.retain(|dir| is_relative_below(dir) && seen.insert(dir.clone()));
         let roots: Vec<PathBuf> = dirs.themes.iter().map(|root| root.join(name)).collect();
         let dirs = names
             .into_iter()
@@ -178,19 +190,17 @@ impl Theme {
         })
     }
 
-    /// The best folder that has the icon; see [`DirMeta::rank`].
+    /// The best folder that has the icon; see [`DirMeta::rank`]. Folders are
+    /// tried best first, so worse ones are not listed at all once the icon
+    /// is found; equal ones keep the listed order.
     fn find(&self, name: &str, want: Want) -> Option<PathBuf> {
-        let mut best: Option<(Rank, PathBuf)> = None;
-        for dir in &self.dirs {
-            let rank = dir.meta.rank(want);
-            if best.as_ref().is_some_and(|(least, _)| rank >= *least) {
-                continue;
-            }
-            if let Some(path) = dir.find(name) {
-                best = Some((rank, path));
-            }
-        }
-        best.map(|(_, path)| path)
+        let mut order: Vec<(Rank, &SubDir)> = self
+            .dirs
+            .iter()
+            .map(|dir| (dir.meta.rank(want), dir))
+            .collect();
+        order.sort_by_key(|(rank, _)| *rank);
+        order.into_iter().find_map(|(_, dir)| dir.find(name))
     }
 }
 
@@ -329,11 +339,11 @@ impl Folder {
                 .map(|items| items.flatten().map(|item| item.file_name()).collect())
                 .unwrap_or_default()
         });
+        // A folder or a broken link with an icon's name is not an icon.
         EXTENSIONS.into_iter().find_map(|extension| {
             let file = format!("{name}.{extension}");
-            names
-                .contains(OsString::from(&file).as_os_str())
-                .then(|| self.path.join(file))
+            let path = self.path.join(&file);
+            (names.contains(OsStr::new(&file)) && path.is_file()).then_some(path)
         })
     }
 }
@@ -342,10 +352,35 @@ fn without_extension(icon: &str) -> &str {
     EXTENSIONS
         .into_iter()
         .find_map(|extension| {
-            icon.strip_suffix(extension)
-                .and_then(|rest| rest.strip_suffix('.'))
+            let at = icon.len().checked_sub(extension.len() + 1)?;
+            let (stem, end) = (icon.get(..at)?, icon.get(at..)?);
+            let matches = end.strip_prefix('.')?.eq_ignore_ascii_case(extension);
+            matches.then_some(stem)
         })
         .unwrap_or(icon)
+}
+
+/// Every part a plain name: a relative path that cannot leave its folder.
+fn is_relative_below(path: &str) -> bool {
+    !path.is_empty()
+        && Path::new(path)
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)))
+}
+
+/// An `index.theme` that is a regular file of a sane size. Something else
+/// with that name, such as a pipe, would block or fill memory.
+fn read_index(path: &Path) -> Option<Vec<u8>> {
+    // Checked before opening: opening a pipe would already block.
+    if !fs::metadata(path).ok()?.is_file() {
+        return None;
+    }
+    let file = File::open(path).ok()?;
+    let mut bytes = Vec::new();
+    file.take(MAX_INDEX_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (bytes.len() as u64 <= MAX_INDEX_BYTES).then_some(bytes)
 }
 
 /// `index.theme` lists are separated by commas.
