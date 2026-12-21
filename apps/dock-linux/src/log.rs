@@ -12,15 +12,15 @@ use std::{
     io::{self, IsTerminal, Write},
     os::{
         fd::AsFd,
-        unix::fs::{DirBuilderExt, MetadataExt},
+        unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     },
     path::Path,
     sync::{
         OnceLock,
-        mpsc::{self, SyncSender},
+        mpsc::{self, SyncSender, TrySendError},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use chrono::{DateTime, Local, TimeZone};
@@ -30,6 +30,7 @@ use muelle_xdg::BaseDirs;
 /// it never holds more than twice this.
 const LIMIT: u64 = 256 * 1024;
 const LINE_LIMIT: usize = 4096;
+const FLUSH_LIMIT: Duration = Duration::from_millis(150);
 static WRITER: OnceLock<Option<SyncSender<Message>>> = OnceLock::new();
 
 enum Message {
@@ -65,22 +66,38 @@ pub fn line(text: &str) {
             .map(|_| sender)
     });
     if let Some(writer) = writer {
-        let _ = writer.try_send(Message::Line(Local::now(), shorten(text).to_owned()));
+        let _ = writer.try_send(Message::Line(Local::now(), clean(text)));
     }
 }
 
 /// Best-effort drain at process exit, with a fixed upper bound.
 pub fn flush() {
     if let Some(Some(writer)) = WRITER.get() {
-        let (done, wait) = mpsc::channel();
-        if writer.try_send(Message::Flush(done)).is_ok() {
-            let _ = wait.recv_timeout(Duration::from_millis(150));
-        }
+        drain(writer);
     }
 }
 
-fn shorten(text: &str) -> &str {
-    &text[..text.floor_char_boundary(LINE_LIMIT)]
+/// Whether everything queued before was written in time. Unlike a line, the
+/// request waits for room in a full queue.
+fn drain(writer: &SyncSender<Message>) -> bool {
+    let deadline = Instant::now() + FLUSH_LIMIT;
+    let (done, wait) = mpsc::channel();
+    let mut message = Message::Flush(done);
+    while let Err(error) = writer.try_send(message) {
+        match error {
+            TrySendError::Full(back) if Instant::now() < deadline => message = back,
+            _ => return false,
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+    wait.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .is_ok()
+}
+
+/// One line of bounded length. Text from outside, such as a window title,
+/// must not start a new record or send escape sequences to a terminal.
+fn clean(text: &str) -> String {
+    text[..text.floor_char_boundary(LINE_LIMIT)].replace(char::is_control, " ")
 }
 
 /// systemd sets `JOURNAL_STREAM` to the device and inode of the stream it
@@ -102,27 +119,34 @@ fn write_record<Zone: TimeZone>(path: &Path, now: &DateTime<Zone>, text: &str) -
         "{} {text}\n",
         now.naive_local().format("%Y-%m-%d %H:%M:%S%.3f")
     );
+    let mut _lock = None;
     if let Some(folder) = path.parent() {
         // 0700 is what the base directory specification asks for.
         DirBuilder::new()
             .recursive(true)
             .mode(0o700)
             .create(folder)?;
+        // Two processes at the limit would both rotate, and the second would
+        // replace the full backup. The log is still written where the file
+        // system has no locks.
+        _lock = File::open(folder)
+            .and_then(|folder| folder.lock().map(|()| folder))
+            .ok();
     }
     if fs::metadata(path).is_ok_and(|meta| meta.len() + record.len() as u64 > LIMIT) {
         fs::rename(path, path.with_extension("old.log"))?;
     }
-    // One write, so a second process cannot split the line.
     OpenOptions::new()
         .create(true)
         .append(true)
+        .mode(0o600)
         .open(path)?
         .write_all(record.as_bytes())
 }
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    use std::{path::PathBuf, sync::Barrier};
 
     use chrono::{FixedOffset, NaiveDate};
 
@@ -134,7 +158,10 @@ mod tests {
 
     impl Folder {
         fn new(name: &str) -> Self {
-            Self(env::temp_dir().join(format!("muelle-log-{name}-{}", std::process::id())))
+            let path = env::temp_dir().join(format!("muelle-log-{name}-{}", std::process::id()));
+            // Left by a killed run with the same process ID.
+            let _ = fs::remove_dir_all(&path);
+            Self(path)
         }
     }
 
@@ -164,6 +191,7 @@ mod tests {
         );
         let mode = fs::metadata(path.parent().ok_or("parent")?)?.mode();
         assert_eq!(mode & 0o777, 0o700);
+        assert_eq!(fs::metadata(&path)?.mode() & 0o777, 0o600);
         Ok(())
     }
 
@@ -204,9 +232,69 @@ mod tests {
     }
 
     #[test]
+    fn writers_at_the_limit_rotate_once_and_lose_nothing() -> TestResult {
+        const WRITERS: usize = 8;
+        let folder = Folder::new("writers");
+        let path = folder.0.join("muelle.log");
+        let old = folder.0.join("muelle.old.log");
+        let now = time().ok_or("time")?;
+        fs::create_dir_all(&folder.0)?;
+        for _ in 0..50 {
+            fs::write(&path, "a".repeat(LIMIT as usize))?;
+            let start = Barrier::new(WRITERS);
+            thread::scope(|scope| {
+                for _ in 0..WRITERS {
+                    scope.spawn(|| {
+                        start.wait();
+                        write_record(&path, &now, "x")
+                    });
+                }
+            });
+            assert_eq!(fs::read_to_string(&path)?.lines().count(), WRITERS);
+            assert_eq!(fs::metadata(&old)?.len(), LIMIT);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_full_queue_is_drained_too() -> TestResult {
+        let (sender, receiver) = mpsc::sync_channel(1);
+        sender.try_send(Message::Line(Local::now(), String::new()))?;
+        let writer = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(20));
+            for message in receiver {
+                if let Message::Flush(done) = message {
+                    let _ = done.send(());
+                }
+            }
+        });
+        assert!(drain(&sender));
+        drop(sender);
+        writer.join().map_err(|_| "writer")?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_stuck_writer_does_not_hold_the_exit() -> TestResult {
+        let (sender, _receiver) = mpsc::sync_channel(1);
+        let start = Instant::now();
+        // First with room for the request, then with a full queue.
+        assert!(!drain(&sender));
+        assert!(!drain(&sender));
+        assert!(start.elapsed() >= FLUSH_LIMIT * 2);
+        assert!(start.elapsed() < Duration::from_secs(5));
+        Ok(())
+    }
+
+    #[test]
     fn long_lines_are_cut_between_characters() {
-        assert_eq!(shorten("short"), "short");
-        assert_eq!(shorten(&"a".repeat(LINE_LIMIT + 1)).len(), LINE_LIMIT);
-        assert_eq!(shorten(&"€".repeat(LINE_LIMIT)).len(), LINE_LIMIT - 1);
+        assert_eq!(clean("short"), "short");
+        assert_eq!(clean(&"a".repeat(LINE_LIMIT + 1)).len(), LINE_LIMIT);
+        assert_eq!(clean(&"€".repeat(LINE_LIMIT)).len(), LINE_LIMIT - 1);
+    }
+
+    #[test]
+    fn control_characters_become_spaces() {
+        assert_eq!(clean("a\r\nb\u{1b}[31mc\u{9b}d ş"), "a  b [31mc d ş");
     }
 }

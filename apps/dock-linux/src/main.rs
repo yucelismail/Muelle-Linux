@@ -10,7 +10,10 @@ fn main() -> std::process::ExitCode {
         eprintln!("usage: muelle-linux");
         return std::process::ExitCode::from(2);
     }
-    let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_else(|_| "?".to_owned());
+    let desktop = std::env::var("XDG_CURRENT_DESKTOP")
+        .ok()
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "?".to_owned());
     log::line(&format!(
         "process started, version {}; desktop {desktop}",
         env!("CARGO_PKG_VERSION")

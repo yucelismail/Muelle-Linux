@@ -33,6 +33,8 @@ mod linux {
     impl Folder {
         fn new(name: &str) -> std::io::Result<Self> {
             let path = env::temp_dir().join(format!("muelle-linux-{name}-{}", std::process::id()));
+            // Left by a killed run with the same process ID.
+            let _ = fs::remove_dir_all(&path);
             fs::create_dir_all(&path)?;
             Ok(Self(path))
         }
@@ -98,6 +100,19 @@ mod linux {
             Some(format!("{}:{}", file.dev(), file.ino() + 1))
         })?;
         assert_eq!(errors, "");
+        Ok(())
+    }
+
+    #[test]
+    fn an_empty_desktop_name_is_logged_as_unknown() -> TestResult {
+        let folder = Folder::new("desktop")?;
+        let status = program()
+            .env("XDG_STATE_HOME", &folder.0)
+            .env("XDG_CURRENT_DESKTOP", "")
+            .status()?;
+        assert!(status.success());
+        let log = fs::read_to_string(folder.0.join("muelle/muelle.log"))?;
+        assert!(log.ends_with("; desktop ?\n"), "{log}");
         Ok(())
     }
 
