@@ -1,0 +1,15 @@
+# The program must not be called `muelle`: on Windows it would overwrite the
+# real dock in the shared target folder (plan-linux.md §7.3). Packages install
+# it as /usr/bin/muelle.
+[package]
+name = "muelle-linux"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+muelle-xdg.workspace = true
