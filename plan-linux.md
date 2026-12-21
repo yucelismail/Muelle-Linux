@@ -1008,7 +1008,7 @@ Format: one entry per decision.
 Context: …   Decision: …   Alternatives: …   Consequences: …   Status: proposed | accepted | replaced by D-MM
 ```
 
-Initial entries. D-01 to D-06 and D-11 are decided, see the entries below; the others are **proposed** until Ismail confirms or replaces them:
+Initial entries. D-01 to D-06 and D-11 are decided, see the entries below; the others here (D-07 to D-10) are **proposed** until Ismail confirms or replaces them. D-12 to D-17 came up during the work and have only an entry below:
 
 | ID | Decision | Section |
 |---|---|---|
@@ -1029,7 +1029,8 @@ Context: `cargo check --workspace` stopped on Linux in `windows-future` (16 erro
 Decision: gating only, no logic changed. (1) Every `windows`, `windows-core`, `windows-numerics`, `windows-collections` and `windows-future` dependency, dev-dependencies included, moved under `[target.'cfg(windows)'.…]` in `muelle-shell`, `muelle-search`, `apps/dock` and `apps/settings/src-tauri`. (2) `#![cfg(windows)]` at the top of `muelle-shell` and `muelle-search` `lib.rs`. (3) Deviations from §7.3: `spikes` has no `lib.rs` but 22 programs, so its whole `[dependencies]`/`[dev-dependencies]` tables became `cfg(windows)` tables and every top-level item of each `src/bin/*.rs` got `#[cfg(windows)]`, plus a `#[cfg(not(windows))] fn main()` that prints "<spike> runs on Windows only." and exits 1. `apps/dock/src/main.rs` and `apps/settings/src-tauri/src/main.rs` got the same treatment (every top-level `mod`, `use` and item, not only the `mod` lines, because they also import `windows`). Settings is gated as a whole for now; splitting it into `src/platform/linux.rs` (§7.3, D-07) waits for the phase that ports it.
 Alternatives: `#![cfg_attr(not(windows), no_main)]` on the spikes (passes `check` but fails to link with `cargo build`/`test`); moving each spike's body into a module (large diff, breaks `crate::` paths of the `#[path]`-shared dock files).
 Consequences: on Windows the dependency set and code are identical (every added cfg is true there); this needs the Windows CI to confirm, as it cannot be built here. On Linux `cargo check --workspace --all-targets` passes; `muelle-core`, `muelle-config`, `muelle-weather` tests pass (195 passed, 1 ignored). Cargo reports "unused dependency" manifest warnings on Linux only (`anyhow`, `muelle-*`, `png`, `sha2`, Tauri plugins), harmless. Building Settings on Linux makes tauri-build write an untracked `gen/schemas/linux-schema.json`, not committed. Linux dock and Settings programs print "Windows only" and exit 1.
-Status: proposed
+Since then: the same pattern was applied to `crates/muelle-hook` and to the new Windows spikes that came with upstream v0.1.43, v0.1.44 and v0.1.47, and the `build.rs` of `muelle-hook` and `apps/dock` return early when the target is not Windows. Every sync with upstream can bring new ungated code; `linux.yml` shows it.
+Status: accepted (2026-12-22; the Windows CI has passed on every merge since)
 
 ### D-02 — KDE Plasma first (2026-12-17, Linux port)
 Context: Phase 0 needs an order for the spikes and a first target.
@@ -1092,6 +1093,27 @@ Context: §7.5 and Phase 1 asked for a platform-neutral hotkey and a migration f
 Decision: deviation from §7.5. `Hotkey` and the file format do not change and there is no migration. On Linux `Win` means the Super key. Tests in `muelle-config` (`store/tests/linux.rs`) fix this: the text is read as the `MOD_WIN` modifier and saved unchanged.
 Alternatives: a new type with modifiers and key names, plus a migration (changes shared Windows code and gains nothing in the file); writing `Super+S` on Linux (a file copied to Windows would lose its shortcut, because the parser only knows `Win`).
 Consequences: one config file works on both systems. Phase 8 translates `Hotkey` to what the portal or `kglobalaccel` expects, and Settings may show `Win` as "Super" on Linux.
+Status: accepted
+
+### D-15 — `muelle-xdg` parses the files itself and `muelle-config` uses it (2026-12-19, Linux port)
+Context: the dock needs desktop entries, `Exec`, base folders, icon lookup and window matching (§7.2). The log and the caches need the same folder rules as the settings file.
+Decision: `muelle-xdg` has its own small parsers; its only dependency is `thiserror`, already in the workspace. `muelle-config` takes its Linux path from it, through a dependency that exists only outside Windows. Only what Phases 2 and 3 need was written; the Trash, `user-dirs.dirs`, `recently-used.xbel` and autostart files of §7.2 come with the phases that use them.
+Alternatives: existing crates for entries and icons (more packages in the shared `Cargo.lock`, and the special cases of §7.7 would still be ours); a second copy of the folder rules in `muelle-config` (the two could drift apart).
+Consequences: the crate compiles and is tested on Windows too, but nothing in the Windows programs uses it. It does not check that an entry's program is installed (`TryExec`); the pins and the menus must do that.
+Status: accepted
+
+### D-16 — Where `muelle-xdg` goes beyond the specifications (2026-12-21, Linux port)
+Context: real desktop files break the rules, and the specifications leave some cases open.
+Decision: (1) `Exec` accepts single quotes, quotes inside an argument and a backslash outside quotes, as GLib does (Wine and others write them). A file name is never put into the middle of quoted text, so it cannot become part of an `sh -c` script; an unknown field code is an error. (2) When several applications claim a window's name under one rule, the only one shown in menus wins; otherwise the next rule decides, so no match is picked at random. (3) When two icon folders are equally far from the wanted size, the one whose own size is nearest wins, then a fixed size, then the larger one, which is what GTK picks.
+Alternatives: the strict text of the specifications (some installed applications would not start); the first match found (depends on the order of the folders).
+Consequences: a window may stay without an application; the dock must show it all the same (Phase 3).
+Status: accepted
+
+### D-17 — The log goes to stderr under the journal or in a terminal (2026-12-21, Linux port)
+Context: Phase 1 asked for stderr only under journald.
+Decision: lines go to the file always, and to stderr when it is the journal (`JOURNAL_STREAM` names the real stream, not just an inherited variable) or a terminal, for development. The folder has mode 0700 and the files 0600.
+Alternatives: always stderr (a dock started by autostart may have it in a file without a size limit, such as `~/.xsession-errors`).
+Consequences: format, file names and the 256 KB limit are those of the Windows log, in separate code. Rotation takes a lock on the folder, because two processes rotating at once lost lines.
 Status: accepted
 
 ---
@@ -1293,6 +1315,35 @@ Traps found, all handled in the spike:
 - **Measuring.** A freshly built binary looks 2 MB heavier in `Private_Dirty` until its pages reach the disk. Run `sync` first.
 
 Proposed for Phase 2: cosmic-text as planned (§5.4), without its `fontconfig` feature, which only lists directories and loads everything; libfontconfig called directly for single faces, on demand, closed after each burst of lookups; label bitmaps cached as alpha. Arabic and Hindi need no bundled font where the distribution has one. cosmic-text sets no language on its shaping buffer, so forms that a font keeps for one language are not used (seen with HarfBuzz: a Turkish `i` in Ubuntu Sans, a wider Korean space); none of the 11 languages showed a wrong letter because of it, but Han text follows the chosen face only. Its glyph and font caches have no limit (read in its source, not measured), so the dock must bound or drop them. Not tested: a system without fonts for a script, other distributions' fonts, a cold disk cache, musl, a long run with changing window titles, the user's font setting in KDE and GNOME, sharpness next to the toolkits' own text (hinting, subpixel), and drawing into the dock's surface.
+
+### Phase 1 (done, 2026-12-22)
+
+The shared crates work and are tested on Linux, and Muelle on Windows behaves as before. The Linux dock exists as a program that writes its start to the log and ends; its window comes in Phase 2.
+
+| Part | Result |
+|---|---|
+| `muelle-config` | Settings in `$XDG_CONFIG_HOME/muelle/config.json`; atomic replace and locking between processes tested on Linux; the hotkey did not change (D-14) |
+| `muelle-xdg` | Base folders, desktop entries, `Exec`, installed applications, icon lookup and the app matcher, with cases for Steam, Chromium web apps, Flatpak, Snap, Wine, Electron and AppImage (D-15, D-16) |
+| Skeletons | Empty `muelle-wayland` and `muelle-desktop`; `apps/dock-linux` with its log (D-17); `scripts/linux/dev.sh`, which runs the dock apart from the user's session |
+| CI | `linux.yml` runs `cargo test --workspace`; `ci.yml` and `release.yml` were not changed for it |
+| Upstream | Synced to v0.1.47 |
+
+Exit criteria:
+
+- **Linux:** `cargo test --workspace` passes locally on Ubuntu 26.04: 335 passed, 0 failed, 1 ignored. The CI job runs the same command from this change on; before, it tested the portable crates and the dock only (312 passed).
+- **Windows:** the CI passed on every merge, with 1041 tests on the last one (936 after the v0.1.44 sync). The code shared with Windows got only `cfg` lines, Linux versions of two functions, and an early return in two build scripts when the target is not Windows; the Windows programs got no new external package.
+
+Measured on one computer (Ubuntu 26.04):
+
+- **Applications against GLib:** all 158 applications that GLib lists are found with the same data. 56 more entries appear because their program is not installed (D-15).
+- **Icons against GTK 3** (158 applications, 7 theme and size pairs): 147 to 157 are the same. The differences are GTK's built-in icons, its extra Adwaita fallback, and at 22 px a 32 px icon where the specification's nearest is 16 px.
+- **Mutation testing of the icon lookup and the matcher:** 576 mutants, 548 caught, 1 timeout. The 20 that no test caught change nothing observable or need a named pipe or a file swapped while it is read; the rest were skipped.
+
+Not measured: the §10.1 table. There is no dock at rest yet, so `scripts/linux/measure.sh` (§10.2) does not exist either; both start in Phase 2.
+
+Deviations: D-14 (no hotkey migration), D-15 (parts of `muelle-xdg` left for later), D-16 and D-17. `dev.sh` opens no nested compositor yet, because there is no window to show.
+
+Still open: only a few real applications were matched; Steam, Wine and AppImage were tested with written cases, not with the programs. A `config.json` that is a symbolic link is probably replaced by a plain file on save (read in the code, not tried).
 
 ---
 
