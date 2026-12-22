@@ -298,6 +298,38 @@ fn only_the_bus_can_say_that_the_portal_has_ended() -> TestResult {
 }
 
 #[test]
+fn a_change_told_to_the_dock_alone_is_ignored() -> TestResult {
+    let bus = TestBus::start("whisper")?;
+    let mut portal = bus.portal()?;
+    let watcher = bus.watch()?;
+    watcher.next()?;
+    let before = portal.reads()?;
+    let mut other = bus.service(&["org.example.Other"])?;
+    for number in 0..10 {
+        other.tell(&format!("whisper :1.{number}"))?;
+    }
+    assert!(watcher.silent());
+    assert_eq!(portal.reads()?, before);
+    Ok(())
+}
+
+#[test]
+fn a_portal_that_comes_is_read_without_a_change() -> TestResult {
+    let bus = TestBus::start("comes")?;
+    let watcher = bus.watch()?;
+    // The first reading has found none.
+    watcher.line()?;
+    for scheme in [2, 1] {
+        let mut portal = bus.service(&["-"])?;
+        portal.tell(&format!("put {SCHEME} {scheme}"))?;
+        portal.tell("own")?;
+        assert_eq!(watcher.next()?.light, scheme == 2);
+        portal.quit()?;
+    }
+    Ok(())
+}
+
+#[test]
 fn only_the_first_reading_may_start_a_portal() -> TestResult {
     let bus = TestBus::start("starters")?;
     let mut portal = bus.portal()?;

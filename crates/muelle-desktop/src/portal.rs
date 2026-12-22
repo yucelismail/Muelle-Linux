@@ -28,6 +28,9 @@ const PORTAL: &str = "org.freedesktop.portal.Desktop";
 const PATH: &str = "/org/freedesktop/portal/desktop";
 const INTERFACE: &str = "org.freedesktop.portal.Settings";
 const BUS: &str = "org.freedesktop.DBus";
+/// How many messages may wait. They are taken all the time, and any program
+/// can send some that hold open files.
+const WAITING: usize = 8;
 /// The longest wait for one answer.
 const PATIENCE: Duration = Duration::from_secs(5);
 
@@ -57,7 +60,9 @@ pub fn watch(
 }
 
 async fn follow(bus: &Bus, on_theme: impl Fn(Theme), log: impl Fn(&str)) -> zbus::Result<()> {
-    let connection = Builder::async_io_unix_stream(bus.connect()?).internal_executor(false);
+    let connection = Builder::async_io_unix_stream(bus.connect()?)
+        .internal_executor(false)
+        .max_queued(WAITING);
     let connection = patient(connection.build()).await?;
     let executor = connection.executor().clone();
     // The connection's own work, which would otherwise get one more thread.

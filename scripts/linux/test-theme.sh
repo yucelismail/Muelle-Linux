@@ -37,7 +37,7 @@ threads() { cat "/proc/$DOCK"/task/*/comm | sort | paste -sd,; }
 # each reading there is one more wake-up, for the time limit of that reading;
 # `limit` is 1 where that may still come.
 rests() { # limit, command that the dock must not notice
-  local limit=$1 before after
+  local limit=$1 before after names
   shift
   # What was started before may take its time on a busy computer. Something
   # that never rests is found below.
@@ -46,12 +46,21 @@ rests() { # limit, command that the dock must not notice
     sleep 0.5
     [[ $before != "$(runs)" ]] || break
   done
+  names=$(threads)
   before=$(runs)
   [[ $before != "0 0" ]] || fail "the kernel does not count run times (schedstat)"
   "$@"
   sleep "$IDLE"
   after=$(runs)
-  ((${after% *} - ${before% *} <= limit)) || fail "runs and ns before: $before, after: $after"
+  # A thread that has ended takes its numbers with it.
+  [[ $names == "$(threads)" ]] || fail "threads before: $names, after: $(threads)"
+  # A thread that never stops has no new runs, only time: 10 ms are far more
+  # than one wake-up takes.
+  if [[ $limit == 0 ]]; then
+    [[ $before == "$after" ]]
+  else
+    ((${after% *} - ${before% *} <= limit && ${after#* } - ${before#* } < 10000000))
+  fi || fail "runs and ns before: $before, after: $after"
 }
 
 begin "no bus: dark, no thread for it"
@@ -74,10 +83,12 @@ rests 1 true
 begin "the portal comes later: light, drawn once"
 start_portal "$WORK"
 expect 1 themes
+sleep 0.3
 [[ $(redrawn) == 0 ]] || fail "drawn although nothing changed"
 portal set "$SCHEME" 2 >/dev/null
 expect "$PLACE" colored "$LIGHT"
 expect "$FREE" free_area "$FIRST"
+sleep 0.3
 expect 1 redrawn
 stop_dock
 
@@ -86,6 +97,8 @@ start_dock '{}'
 expect 1 shown
 expect "$PLACE" colored "$LIGHT"
 expect "$FREE" free_area "$FIRST"
+expect 1 themes
+sleep 0.3
 (($(redrawn) <= 1)) || fail "drawn again $(redrawn) times"
 
 begin "it changes while the dock runs: same place, one drawing each"
@@ -160,12 +173,15 @@ expect 0 themes
 portal release >/dev/null
 expect "$PLACE" colored "$LIGHT"
 
-begin "SIGTERM while the portal does not answer: exit code 0"
+begin "SIGTERM while the portal does not answer: exit code 0, at once"
 portal hold >/dev/null
 reads=$(portal reads)
 portal set "$SCHEME" 1 >/dev/null
 eventually more_reads || fail "no reading"
+# The answer is waited for 5 s, which must not hold up the end.
+started=$SECONDS
 stop_dock
+((SECONDS - started <= 2)) || fail "it took $((SECONDS - started)) s"
 portal release >/dev/null
 
 begin "the portal ends and comes back"

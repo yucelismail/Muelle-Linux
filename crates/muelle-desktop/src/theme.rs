@@ -17,6 +17,9 @@ pub(crate) const ICON_THEMES: [(&str, &str); 2] = [
     ("org.gnome.desktop.interface", "icon-theme"),
 ];
 
+/// The longest name that a folder can have.
+const LONGEST_NAME: usize = 255;
+
 /// Every field has its default when the desktop says nothing, or nothing that
 /// makes sense.
 #[derive(Clone, Debug, PartialEq)]
@@ -53,7 +56,9 @@ impl Theme {
             ICON_THEMES
                 .iter()
                 .find_map(|(namespace, key)| match value(namespace, key) {
-                    Some(Value::Str(name)) if !name.is_empty() => Some(name.to_string()),
+                    Some(Value::Str(name)) if (1..=LONGEST_NAME).contains(&name.len()) => {
+                        Some(name.to_string())
+                    }
                     _ => None,
                 });
         let default = Self::default();
@@ -185,6 +190,10 @@ mod tests {
         assert_eq!(icons("".into(), "Yaru".into()), "Yaru");
         assert_eq!(icons(1_u32.into(), "Yaru".into()), "Yaru");
         assert_eq!(icons("".into(), "".into()), "hicolor");
+        let long = "x".repeat(LONGEST_NAME);
+        assert_eq!(icons(long.as_str().into(), "Yaru".into()), long);
+        let longer = long + "x";
+        assert_eq!(icons(longer.as_str().into(), "Yaru".into()), "Yaru");
         assert_eq!(theme([(GTK.0, GTK.1, "Yaru".into())]).icon_theme, "Yaru");
     }
 }

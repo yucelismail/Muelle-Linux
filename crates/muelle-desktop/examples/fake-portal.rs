@@ -15,9 +15,12 @@
 //!   there.
 //! - `forge NAME`: tells the program with this unique name alone that the
 //!   portal has ended, as only the bus itself should.
+//! - `whisper NAME`: tells that program alone that the color scheme changed.
+//! - `own`: takes the portal's name, after a start with `-`.
 //! - `quit`, or the end of stdin: ends.
 //!
-//! An argument is the bus name to take instead of the portal's.
+//! An argument is the bus name to take instead of the portal's, or `-` for
+//! none yet.
 
 #[cfg(target_os = "linux")]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -46,6 +49,7 @@ mod linux {
         zvariant::{OwnedValue, Value},
     };
 
+    const NAME: &str = "org.freedesktop.portal.Desktop";
     const PATH: &str = "/org/freedesktop/portal/desktop";
 
     #[derive(Default)]
@@ -101,12 +105,13 @@ mod linux {
     pub fn main() -> Result<(), Box<dyn std::error::Error>> {
         let name = std::env::args().nth(1);
         let portal = Portal::default();
-        let connection = block_on(
-            zbus::connection::Builder::session()?
-                .serve_at(PATH, portal.clone())?
-                .name(name.as_deref().unwrap_or("org.freedesktop.portal.Desktop"))?
-                .build(),
-        )?;
+        let mut connection =
+            zbus::connection::Builder::session()?.serve_at(PATH, portal.clone())?;
+        let name = name.as_deref().unwrap_or(NAME);
+        if name != "-" {
+            connection = connection.name(name)?;
+        }
+        let connection = block_on(connection.build())?;
         answer("ready")?;
         for line in io::stdin().lines() {
             let line = line?;
@@ -159,8 +164,26 @@ mod linux {
                         "/org/freedesktop/DBus",
                         "org.freedesktop.DBus",
                         "NameOwnerChanged",
-                        &("org.freedesktop.portal.Desktop", ":1.0", ""),
+                        &(NAME, ":1.0", ""),
                     ))?;
+                    answer("done")?;
+                }
+                ["whisper", target] => {
+                    block_on(connection.emit_signal(
+                        Some(*target),
+                        PATH,
+                        "org.freedesktop.portal.Settings",
+                        "SettingChanged",
+                        &(
+                            "org.freedesktop.appearance",
+                            "color-scheme",
+                            Value::from(2_u32),
+                        ),
+                    ))?;
+                    answer("done")?;
+                }
+                ["own"] => {
+                    block_on(connection.request_name(NAME))?;
                     answer("done")?;
                 }
                 ["quit"] => break,
