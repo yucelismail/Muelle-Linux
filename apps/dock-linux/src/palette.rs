@@ -80,6 +80,17 @@ pub struct Palette {
     pub indicator: Color,
 }
 
+/// The plate of an app's name, and its letters (`label_brush` in
+/// `apps/dock/src/gfx.rs`).
+#[cfg_attr(not(test), expect(dead_code))]
+pub const fn label(light: bool) -> (Color, Color) {
+    if light {
+        (rgba(245, 245, 247, 235), rgba(0, 0, 0, 224))
+    } else {
+        (rgba(33, 33, 36, 219), white(242))
+    }
+}
+
 /// What the dock is drawn for. Unlike on Windows every theme is opaque where
 /// nothing blurs what is behind it, and with high contrast.
 pub fn look(choice: Appearance, system_light: bool, high_contrast: bool, blur: bool) -> Look {
