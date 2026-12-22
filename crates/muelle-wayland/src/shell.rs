@@ -434,13 +434,13 @@ impl Shell {
         &mut self,
         change: impl FnOnce(&mut Blur, &RegistryState, &QueueHandle<Self>),
     ) {
-        let before = self.capabilities.blur.protocol();
+        let before = self.capabilities.blur.global();
         change(&mut self.capabilities.blur, &self.registry_state, &self.qh);
-        let now = self.capabilities.blur.protocol();
         // While it starts, the line about the compositor says it.
-        if before != now && self.started {
-            self.log(&format!("blur: {}", now.unwrap_or("none")));
-            // Another protocol draws the same, but has to be told.
+        if before != self.capabilities.blur.global() && self.started {
+            let protocol = self.capabilities.blur.protocol();
+            self.log(&format!("blur: {}", protocol.unwrap_or("none")));
+            // Another global draws the same, but has to be told.
             self.redraw();
         }
     }
@@ -1040,7 +1040,7 @@ impl RegistryHandler<Shell> for BlurGlobals {
         name: u32,
         _: &str,
     ) {
-        shell.change_blur(|blur, _, _| blur.removed(name));
+        shell.change_blur(|blur, registry, qh| blur.removed(registry, qh, name));
     }
 }
 

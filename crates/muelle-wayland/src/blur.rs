@@ -43,10 +43,14 @@ enum Way<'a> {
 impl Blur {
     pub fn bind(registry: &RegistryState, qh: &QueueHandle<Shell>) -> Self {
         let mut blur = Self::default();
-        for global in registry.globals() {
-            blur.added(registry, qh, global.name, &global.interface);
-        }
+        blur.look_for(registry, qh);
         blur
+    }
+
+    fn look_for(&mut self, registry: &RegistryState, qh: &QueueHandle<Shell>) {
+        for global in registry.globals() {
+            self.added(registry, qh, global.name, &global.interface);
+        }
     }
 
     /// Takes a new global if it is one of the two.
@@ -66,13 +70,16 @@ impl Blur {
         }
     }
 
-    pub fn removed(&mut self, name: u32) {
+    /// Drops a global that is gone. Another of its kind may have come before
+    /// it went, and was not needed until now.
+    pub fn removed(&mut self, registry: &RegistryState, qh: &QueueHandle<Shell>, name: u32) {
         if let Some(ext) = self.ext.take_if(|ext| ext.name == name) {
             ext.manager.destroy();
             self.capable = None;
         }
         // This one has no request to destroy it.
         self.kwin.take_if(|kwin| kwin.name == name);
+        self.look_for(registry, qh);
     }
 
     /// The newer protocol decides alone once it has said what it can do.
@@ -88,6 +95,15 @@ impl Blur {
         self.way().map(|way| match way {
             Way::Ext(_) => ExtBackgroundEffectManagerV1::interface().name,
             Way::Kwin(_) => OrgKdeKwinBlurManager::interface().name,
+        })
+    }
+
+    /// The number of the global that would be used now: another one of the
+    /// same protocol knows nothing of the docks yet.
+    pub fn global(&self) -> Option<u32> {
+        self.way().and_then(|way| match way {
+            Way::Ext(_) => self.ext.as_ref().map(|ext| ext.name),
+            Way::Kwin(_) => self.kwin.as_ref().map(|kwin| kwin.name),
         })
     }
 
