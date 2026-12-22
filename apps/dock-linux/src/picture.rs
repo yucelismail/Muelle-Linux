@@ -22,10 +22,6 @@ pub struct Bitmap {
 impl Bitmap {
     /// The whole picture in the middle of a square with `side` pixels on each
     /// side, as large as it fits.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "comes with the process that draws icons")
-    )]
     pub fn fitted(&self, side: usize) -> Vec<Pixel> {
         let longer = self.width.max(self.height);
         let mut square = vec![[0; 4]; longer * longer];

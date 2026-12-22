@@ -4,10 +4,6 @@
 #[cfg(target_os = "linux")]
 mod app;
 #[cfg(target_os = "linux")]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "comes with the process that draws icons")
-)]
 mod icon;
 #[cfg(target_os = "linux")]
 mod log;
@@ -24,7 +20,10 @@ fn main() -> std::process::ExitCode {
 
     use calloop::signals::{Signal, Signals};
 
-    if std::env::args_os().len() > 1 {
+    let mut arguments = std::env::args_os().skip(1);
+    let first = arguments.next();
+    let draws = first.as_deref() == Some(icon::process::ARGUMENT.as_ref());
+    if first.is_some() && !draws {
         say("usage: muelle-linux");
         return ExitCode::from(2);
     }
@@ -33,6 +32,9 @@ fn main() -> std::process::ExitCode {
     if rustix::process::geteuid().is_root() {
         say("muelle-linux: refusing to run as root; start it as your own user");
         return ExitCode::FAILURE;
+    }
+    if draws {
+        return icon::process::draw(arguments);
     }
     // Before the first log line: it starts a thread, and a signal that some
     // thread does not block would end the process there, without cleanup.

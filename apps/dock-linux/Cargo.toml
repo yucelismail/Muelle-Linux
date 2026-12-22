@@ -33,5 +33,5 @@ png = "0.18"
 # Without text, compressed files and system fonts. Pictures inside of SVG
 # files need `raster-images`.
 resvg = { version = "0.51", default-features = false, features = ["raster-images"] }
-rustix = { version = "1", features = ["fs", "process"] }
+rustix = { version = "1", features = ["event", "fs", "process"] }
 thiserror.workspace = true

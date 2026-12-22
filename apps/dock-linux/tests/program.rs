@@ -23,9 +23,12 @@ mod linux {
     use std::{
         env,
         fs::{self, File},
+        io::{BufRead, BufReader},
         os::unix::fs::MetadataExt,
         path::PathBuf,
-        process::Command,
+        process::{Command, Stdio},
+        thread,
+        time::Duration,
     };
 
     use super::TestResult;
@@ -170,5 +173,139 @@ mod linux {
             .status()?;
         assert_eq!(status.code(), Some(2));
         Ok(())
+    }
+
+    const RECT: &str = r#"<rect width="16" height="16" fill="red"/>"#;
+
+    fn svg(content: &str) -> String {
+        format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="16" height="16">{content}</svg>"#
+        )
+    }
+
+    /// As the dock starts it, apart from what the test does with its output.
+    fn drawing(folder: &Folder, content: &str, sides: [&str; 2]) -> std::io::Result<Command> {
+        let path = folder.0.join("icon.svg");
+        fs::write(&path, content)?;
+        let mut command = program(folder);
+        command.arg("--draw-icon").args(sides).arg(path);
+        Ok(command)
+    }
+
+    #[test]
+    fn an_icon_is_drawn_in_both_sizes() -> TestResult {
+        let folder = Folder::new("icon")?;
+        let output = drawing(&folder, &svg(RECT), ["48", "77"])?.output()?;
+        assert_eq!(output.status.code(), Some(0));
+        assert_eq!(output.stdout, [255, 0, 0, 255].repeat(48 * 48 + 77 * 77));
+        assert!(output.stderr.is_empty());
+        // Neither a log nor anything else.
+        assert_eq!(fs::read_dir(&folder.0)?.count(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn an_icon_that_cannot_be_drawn_has_a_code_for_it() -> TestResult {
+        let folder = Folder::new("no-icon")?;
+        for (content, sides, code) in [
+            ("<svg", ["48", "77"], 13),
+            (&svg(RECT), ["0", "77"], 2),
+            (&svg(RECT), ["48", "4096"], 2),
+        ] {
+            let output = drawing(&folder, content, sides)?.output()?;
+            assert_eq!(output.status.code(), Some(code), "{content} {sides:?}");
+            assert!(output.stdout.is_empty());
+        }
+        let output = program(&folder)
+            .args(["--draw-icon", "48", "77"])
+            .output()?;
+        assert_eq!(output.status.code(), Some(2));
+        Ok(())
+    }
+
+    /// Whatever ends it, the limits or the drawing's own.
+    #[test]
+    fn an_icon_that_takes_too_much_ends() -> TestResult {
+        let folder = Folder::new("much")?;
+        let blurs = r#"<filter id="f" x="-9" y="-9" width="20" height="20"><feTurbulence numOctaves="9999999" baseFrequency=".1"/></filter><rect width="16" height="16" filter="url(#f)"/>"#;
+        let mut doubled = r#"<g id="g0"><path d="M0 0h1v1z"/></g>"#.to_owned();
+        for line in 1..=18 {
+            let before = format!(r##"<use xlink:href="#g{}"/>"##, line - 1);
+            doubled += &format!(r#"<g id="g{line}">{before}{before}</g>"#);
+        }
+        for content in [blurs, &doubled] {
+            let start = std::time::Instant::now();
+            let status = drawing(&folder, &svg(content), ["96", "154"])?
+                .stdout(Stdio::null())
+                .status()?;
+            let seconds = start.elapsed().as_secs_f32();
+            println!("{status} after {seconds:.1} s");
+            assert!(!status.success());
+            assert!(seconds < 20.0, "{seconds}");
+        }
+        Ok(())
+    }
+
+    /// While it waits for room in the pipe, which nobody reads.
+    #[test]
+    fn the_process_that_draws_is_confined() -> TestResult {
+        let folder = Folder::new("confined")?;
+        let mut child = drawing(&folder, &svg(RECT), ["96", "1024"])?
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let limits = format!("/proc/{}/limits", child.id());
+        let row = |text: &str, name: &str| {
+            let line = text.lines().find(|line| line.starts_with(name));
+            line.map(|line| {
+                line[name.len()..]
+                    .split_whitespace()
+                    .take(2)
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+        };
+        let mut seen = (None, None);
+        for _ in 0..500 {
+            let text = fs::read_to_string(&limits)?;
+            seen = (row(&text, "Max address space"), row(&text, "Max cpu time"));
+            if seen.1.as_deref() == Some("2 2") {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        child.kill()?;
+        child.wait()?;
+        assert_eq!(seen.0.as_deref(), Some("536870912 536870912"));
+        assert_eq!(seen.1.as_deref(), Some("2 2"));
+        Ok(())
+    }
+
+    #[test]
+    fn the_process_that_draws_ends_with_its_parent() -> TestResult {
+        let folder = Folder::new("orphan")?;
+        let drawing = drawing(&folder, &svg(RECT), ["96", "1024"])?;
+        let mut parent = Command::new("/bin/sh")
+            .args(["-c", r#""$@" & echo $! >&2; wait"#, "sh"])
+            .arg(drawing.get_program())
+            .args(drawing.get_args())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let mut id = String::new();
+        BufReader::new(parent.stderr.take().ok_or("no stderr")?).read_line(&mut id)?;
+        let stat = format!("/proc/{}/stat", id.trim());
+        // It waits for room in the pipe, so by now it has been confined.
+        thread::sleep(Duration::from_millis(500));
+        let running = || fs::read_to_string(&stat).is_ok_and(|text| !text.contains(") Z "));
+        assert!(running());
+        parent.kill()?;
+        parent.wait()?;
+        for _ in 0..500 {
+            if !running() {
+                return Ok(());
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        Err("it is still there".into())
     }
 }
