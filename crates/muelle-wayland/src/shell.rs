@@ -1,6 +1,6 @@
 //! The connection to the compositor and the dock's surface on each output.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use calloop::{
     EventLoop, LoopHandle, RegistrationToken,
@@ -21,7 +21,7 @@ use smithay_client_toolkit::{
         },
         viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
     },
-    registry::{ProvidesRegistryState, RegistryState},
+    registry::{ProvidesRegistryState, RegistryHandler, RegistryState},
     registry_handlers,
     shell::{
         WaylandSurface,
@@ -47,7 +47,9 @@ use wayland_client::{
 };
 
 use crate::{
-    geometry::{Area, Geometry, Placement, oriented},
+    blur::{Blur, Effect, rounded},
+    canvas::{Area, Canvas, Draw, in_pixels, items},
+    geometry::{Geometry, Placement, oriented},
     pixels::PixelFormat,
     retry::Retry,
     scale::{Fractional, Scale},
@@ -87,8 +89,10 @@ pub struct Options {
     /// chooses its output.
     pub every_output: bool,
     pub placement: PlacementFor,
-    /// Color of the bar: `0xAARRGGBB`, premultiplied.
-    pub color: u32,
+    pub draw: Draw,
+    /// The first drawing waits until [`Shell::release`], but no longer than
+    /// this; everything else goes on meanwhile.
+    pub hold: Option<Duration>,
     /// Receives one line of text per event worth keeping.
     pub log: fn(&str),
 }
@@ -102,11 +106,12 @@ struct FractionalScales {
 /// What the dock uses of what this compositor offers.
 struct Capabilities {
     fractional: Option<FractionalScales>,
+    blur: Blur,
     pixels: PixelFormat,
 }
 
 impl Capabilities {
-    fn bind(globals: &GlobalList, qh: &QueueHandle<Shell>) -> Self {
+    fn bind(globals: &GlobalList, registry: &RegistryState, qh: &QueueHandle<Shell>) -> Self {
         let fractional = || {
             let viewporter: WpViewporter = globals.bind(qh, 1..=1, GlobalData).ok()?;
             let Ok(manager) = globals.bind(qh, 1..=1, GlobalData) else {
@@ -124,6 +129,7 @@ impl Capabilities {
             } else {
                 fractional()
             },
+            blur: Blur::bind(registry, qh),
             // Until the compositor has told what it takes.
             pixels: PixelFormat::Argb8888,
         }
@@ -134,7 +140,11 @@ impl Capabilities {
             Some(_) => "fractional",
             None => "whole",
         };
-        format!("compositor: {scales} scales, {}", self.pixels.name())
+        let blur = self.blur.protocol().unwrap_or("none");
+        format!(
+            "compositor: {scales} scales, {}, blur: {blur}",
+            self.pixels.name()
+        )
     }
 }
 
@@ -172,11 +182,15 @@ struct Drawn {
     size: (u32, u32),
     bar: Area,
     scale: Scale,
-    color: u32,
+    /// Counts the calls of `Shell::redraw`.
+    version: u64,
+    /// Whether it could be blurred.
+    blur: bool,
 }
 
 struct Dock {
-    /// Goes before the surface it belongs to.
+    /// These two go before the surface they belong to.
+    effect: Option<Effect>,
     fractional: Option<Fractional>,
     layer: LayerSurface,
     /// `None` when the compositor chose the output.
@@ -259,6 +273,16 @@ const fn anchor(edge: DockEdge) -> Anchor {
     }
 }
 
+/// Whether the first drawing may come.
+#[derive(Debug)]
+enum Hold {
+    /// Not before `Shell::release`.
+    Held(Duration),
+    /// A dock is waiting, and this ends it.
+    Timed(RegistrationToken),
+    Released,
+}
+
 /// The state behind the event loop.
 pub struct Shell {
     options: Options,
@@ -277,6 +301,8 @@ pub struct Shell {
     docks: Vec<Dock>,
     retry: Retry,
     retry_timer: Option<RegistrationToken>,
+    version: u64,
+    hold: Hold,
     stopping: bool,
     failure: Option<Error>,
 }
@@ -298,12 +324,15 @@ impl Shell {
         let (width, height) = Scale::ONE.buffer(size).unwrap_or((1, 1));
         let pool = SlotPool::new(width as usize * height as usize * 4, &shm)
             .map_err(|error| Error::Draw(error.to_string()))?;
+        let registry_state = RegistryState::new(&globals);
         let mut shell = Self {
+            version: 0,
+            hold: options.hold.map_or(Hold::Released, Hold::Held),
             options,
-            capabilities: Capabilities::bind(&globals, &qh),
+            capabilities: Capabilities::bind(&globals, &registry_state, &qh),
             started: false,
             connection: connection.clone(),
-            registry_state: RegistryState::new(&globals),
+            registry_state,
             output_state: OutputState::new(&globals, &qh),
             qh,
             handle: handle.clone(),
@@ -360,15 +389,59 @@ impl Shell {
         self.stopping = true;
     }
 
-    /// Gives every dock this color, `0xAARRGGBB` and premultiplied: with the
-    /// next drawing, also those that are not shown yet.
-    pub fn set_color(&mut self, color: u32) {
-        if self.options.color == color {
-            return;
+    /// Draws every dock anew, also those that are not shown yet: whoever
+    /// draws would now draw something else.
+    pub fn redraw(&mut self) {
+        self.version += 1;
+        self.touch();
+    }
+
+    /// Lets the first drawing come, if it is still held.
+    pub fn release(&mut self) {
+        if let Hold::Timed(timer) = std::mem::replace(&mut self.hold, Hold::Released) {
+            self.handle.remove(timer);
         }
-        self.options.color = color;
+    }
+
+    /// Whether the first drawing has to wait. Its time starts with the first
+    /// dock that could be drawn.
+    fn held(&mut self) -> bool {
+        if let Hold::Held(longest) = self.hold {
+            let source = self.handle.insert_source(
+                Timer::from_duration(longest),
+                |_, (), shell: &mut Self| {
+                    // The timer removes itself.
+                    shell.hold = Hold::Released;
+                    TimeoutAction::Drop
+                },
+            );
+            match source {
+                Ok(timer) => self.hold = Hold::Timed(timer),
+                Err(error) => self.fail(Error::Loop(error.error)),
+            }
+        }
+        !matches!(self.hold, Hold::Released)
+    }
+
+    fn touch(&mut self) {
         for dock in &mut self.docks {
             dock.due = true;
+        }
+    }
+
+    /// Takes a change in what the compositor offers for the blur.
+    pub(crate) fn change_blur(
+        &mut self,
+        change: impl FnOnce(&mut Blur, &RegistryState, &QueueHandle<Self>),
+    ) {
+        let before = self.capabilities.blur.protocol();
+        change(&mut self.capabilities.blur, &self.registry_state, &self.qh);
+        let now = self.capabilities.blur.protocol();
+        // While it starts, the line about the compositor says it.
+        if before != now && self.started {
+            self.log(&format!("blur: {}", now.unwrap_or("none")));
+            // Another protocol draws the same, but has to be told.
+            self.redraw();
         }
     }
 
@@ -457,7 +530,9 @@ impl Shell {
         // Without a buffer: the first one may only follow a `configure`.
         span_edge(&layer, placement.edge);
         let room = Room { span: None, scale };
+        let geometry = Geometry::new(&placement, None, scale);
         self.docks.push(Dock {
+            effect: None,
             fractional,
             layer,
             measured: self.with_size(output.as_ref()),
@@ -467,7 +542,7 @@ impl Shell {
             placement,
             phase: Phase::Probing,
             room,
-            geometry: Geometry::new(&placement, None, scale),
+            geometry,
             fitted: room,
             size: (0, 0),
             due: false,
@@ -570,8 +645,8 @@ impl Shell {
                 dock.fit();
                 dock.due = true;
             }
-            if dock.due && dock.phase == Phase::Ready {
-                dock.due = false;
+            if dock.due && dock.phase == Phase::Ready && !self.held() {
+                self.docks[index].due = false;
                 self.draw_or_fail(index);
             }
         }
@@ -661,6 +736,7 @@ impl Shell {
             options,
             compositor,
             capabilities,
+            version,
             ..
         } = self;
         let dock = &mut docks[index];
@@ -669,7 +745,8 @@ impl Shell {
             bar: input_area(&dock.geometry, dock.size),
             // Not a newer one: `settle` first finds the size for that.
             scale: dock.fitted.scale,
-            color: options.color,
+            version: *version,
+            blur: capabilities.blur.protocol().is_some(),
         };
         if matches!(&dock.buffer, Some((_, last)) if *last == drawn) {
             dock.layer.commit();
@@ -685,18 +762,19 @@ impl Shell {
         let (buffer, canvas) = pool
             .create_buffer(width, height, width * 4, capabilities.pixels.shm())
             .map_err(|error| failed(&error))?;
-        let color = capabilities.pixels.bytes(drawn.color);
-        let bar = dock.geometry.bar(drawn.size);
-        let across =
-            drawn.scale.pixels(bar.x) as usize..drawn.scale.pixels(bar.x + bar.width) as usize;
-        let down = drawn.scale.pixels(bar.y)..drawn.scale.pixels(bar.y + bar.height);
-        let lines = canvas.chunks_exact_mut(columns as usize * 4);
-        for (y, line) in (0..rows).zip(lines) {
-            for (x, pixel) in line.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-                let inside = down.contains(&y) && across.contains(&x);
-                *pixel = if inside { color } else { [0; 4] };
-            }
-        }
+        let bar = in_pixels(dock.geometry.bar(drawn.size), drawn.scale);
+        let radius = (options.draw)(Canvas {
+            pixels: canvas,
+            width: columns,
+            height: rows,
+            bar,
+            items: &items(&dock.geometry, bar, drawn.scale),
+            edge: dock.placement.edge,
+            scale: drawn.scale.factor(),
+            order: capabilities.pixels.order(),
+            blur: drawn.blur,
+        });
+        let blurred = radius.map_or_else(Vec::new, |radius| rounded(bar, radius, drawn.scale));
         let surface = dock.layer.wl_surface();
         match &dock.fractional {
             Some(fractional) => fractional
@@ -712,6 +790,11 @@ impl Shell {
             drawn.bar.height.cast_signed(),
         );
         surface.set_input_region(Some(input.wl_region()));
+        // Only gone once the commit below has replaced it.
+        let _replaced = capabilities
+            .blur
+            .apply(&mut dock.effect, surface, &blurred, compositor, qh)
+            .map_err(|error| failed(&error))?;
         buffer.attach_to(surface).map_err(|error| failed(&error))?;
         surface.damage_buffer(0, 0, width, height);
         if dock.buffer.is_none() {
@@ -932,7 +1015,33 @@ impl ProvidesRegistryState for Shell {
     fn registry(&mut self) -> &mut RegistryState {
         &mut self.registry_state
     }
-    registry_handlers![OutputState];
+    registry_handlers![OutputState, BlurGlobals];
+}
+
+/// Follows the globals for the blur, which may come and go.
+struct BlurGlobals;
+
+impl RegistryHandler<Shell> for BlurGlobals {
+    fn new_global(
+        shell: &mut Shell,
+        _: &Connection,
+        _: &QueueHandle<Shell>,
+        name: u32,
+        interface: &str,
+        _: u32,
+    ) {
+        shell.change_blur(|blur, registry, qh| blur.added(registry, qh, name, interface));
+    }
+
+    fn remove_global(
+        shell: &mut Shell,
+        _: &Connection,
+        _: &QueueHandle<Shell>,
+        name: u32,
+        _: &str,
+    ) {
+        shell.change_blur(|blur, _, _| blur.removed(name));
+    }
 }
 
 delegate_registry!(Shell);

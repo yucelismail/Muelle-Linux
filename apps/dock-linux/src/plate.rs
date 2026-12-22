@@ -22,6 +22,12 @@ const RIM_PLACES: [f32; 4] = [0.0, 0.35, 0.65, 1.0];
 /// while a short bar changes its length.
 const KEPT: usize = 6;
 
+/// The radius of the plate's corners, in the same pixels as its size.
+pub fn corner(plate: Area) -> f32 {
+    let thickness = plate.width.min(plate.height);
+    thickness as f32 * CORNER
+}
+
 /// The bytes of a pixel in memory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Order {

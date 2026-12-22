@@ -1,16 +1,13 @@
-//! Muelle for Linux. For now a plain bar where the dock will be, without
+//! Muelle for Linux. For now the plate the dock will stand on, without
 //! icons (plan-linux.md §11, Phase 2).
 
 #[cfg(target_os = "linux")]
 mod app;
 #[cfg(target_os = "linux")]
 mod log;
-// Drawn with from the next commit on.
 #[cfg(target_os = "linux")]
-#[cfg_attr(not(test), expect(dead_code))]
 mod palette;
 #[cfg(target_os = "linux")]
-#[cfg_attr(not(test), expect(dead_code))]
 mod plate;
 
 #[cfg(target_os = "linux")]

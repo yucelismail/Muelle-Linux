@@ -17,3 +17,5 @@ muelle-core.workspace = true
 smithay-client-toolkit = { version = "0.21", default-features = false, features = ["calloop"] }
 thiserror.workspace = true
 wayland-client = "0.31"
+# KWin's blur; the other protocols come with smithay-client-toolkit.
+wayland-protocols-plasma = { version = "0.3", features = ["client"] }

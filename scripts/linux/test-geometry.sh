@@ -35,6 +35,7 @@ half_up = lambda v: math.floor(v + F(1, 2))
 side = edge != "bottom"
 span = height - panel if side else width
 icon, gap, padding, grown = F(48), F(12), F(9), F(77, 48)
+dots = 9  # their room at the edge, which does not shrink
 growth = lambda: (grown - 1) * 3 * (icon + gap)
 length = pins * icon + (pins - 1) * gap + 2 * padding
 need = length + (growth() if side else 0)
@@ -42,7 +43,7 @@ if need > span - 16:
     shrink = (span - 16) / need
     icon, gap, padding, length = (v * shrink for v in (icon, gap, padding, length))
 step = scale.denominator
-bar, thick = half_up(length), half_up(icon + 2 * padding)
+bar, thick = half_up(length), half_up(icon + padding + max(padding, dots))
 along = bar + 2 * (44 + math.ceil(growth() / 2))
 stepped = -(-along // step) * step
 along = stepped if stepped <= span else min(along, span) // step * step

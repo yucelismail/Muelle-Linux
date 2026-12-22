@@ -35,8 +35,9 @@ const WAITING: usize = 8;
 const PATIENCE: Duration = Duration::from_secs(5);
 
 /// Calls `on_theme` with the desktop's theme, and again after each change,
-/// on a thread of its own. Without a portal nothing is called. The thread
-/// ends when the bus is gone; there is no second connection.
+/// on a thread of its own; with `None` when it cannot be read, such as
+/// without a portal, for whoever waits for the first answer. The thread ends
+/// when the bus is gone, and drops `on_theme`; there is no second connection.
 ///
 /// Signals that must not end the process are to be blocked before.
 ///
@@ -45,7 +46,7 @@ const PATIENCE: Duration = Duration::from_secs(5);
 /// When the thread cannot be started.
 pub fn watch(
     bus: Bus,
-    on_theme: impl Fn(Theme) + Send + 'static,
+    on_theme: impl Fn(Option<Theme>) + Send + 'static,
     log: impl Fn(&str) + Send + 'static,
 ) -> io::Result<()> {
     let run = move || {
@@ -59,7 +60,11 @@ pub fn watch(
         .map(drop)
 }
 
-async fn follow(bus: &Bus, on_theme: impl Fn(Theme), log: impl Fn(&str)) -> zbus::Result<()> {
+async fn follow(
+    bus: &Bus,
+    on_theme: impl Fn(Option<Theme>),
+    log: impl Fn(&str),
+) -> zbus::Result<()> {
     let connection = Builder::async_io_unix_stream(bus.connect()?)
         .internal_executor(false)
         .max_queued(WAITING);
@@ -76,7 +81,7 @@ async fn follow(bus: &Bus, on_theme: impl Fn(Theme), log: impl Fn(&str)) -> zbus
 
 async fn read_and_wait(
     connection: &Connection,
-    on_theme: impl Fn(Theme),
+    on_theme: impl Fn(Option<Theme>),
     log: impl Fn(&str),
 ) -> zbus::Result<()> {
     let mut news = News {
@@ -115,12 +120,15 @@ async fn read_and_wait(
             Ok(settings) => {
                 let theme = Theme::read(&settings.unwrap_or_default());
                 if last.as_ref() != Some(&theme) {
-                    on_theme(theme.clone());
+                    on_theme(Some(theme.clone()));
                     last = Some(theme);
                 }
             }
             Err(error) if lost(&error) => return Err(error),
-            Err(error) => log(&format!("cannot read the desktop's theme: {error}")),
+            Err(error) => {
+                on_theme(None);
+                log(&format!("cannot read the desktop's theme: {error}"));
+            }
         }
         while !news.stale {
             news.next().await?;

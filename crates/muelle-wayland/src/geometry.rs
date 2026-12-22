@@ -3,11 +3,14 @@
 
 use muelle_core::{
     frame::DockEdge,
-    layout::{ItemKind, Metrics, layout},
+    layout::{ItemKind, Layout, Metrics, Rect, layout},
     magnify::Magnifier,
 };
 
-use crate::scale::Scale;
+use crate::{
+    canvas::{Area, Item},
+    scale::Scale,
+};
 
 /// Space for the shadow around the bar.
 const SHADOW_ROOM: u32 = 44;
@@ -19,12 +22,12 @@ const RANGE_IN_ICONS: f32 = 3.0;
 const BOUNCE_HEIGHT: f32 = 0.5;
 
 /// What the settings say about one dock, in logical pixels.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Placement {
     pub edge: DockEdge,
-    /// Number of icons on the bar.
-    pub icons: usize,
-    /// Sizes at rest; smaller ones are used where the bar would not fit.
+    pub items: Vec<Item>,
+    /// Sizes at rest; smaller ones are used where the bar would not fit, but
+    /// for `edge_padding`: the dots in it keep their size.
     pub metrics: Metrics,
     /// Scale of the icon under the pointer (1.0 = no magnification).
     pub max_scale: f32,
@@ -34,16 +37,7 @@ pub struct Placement {
     pub window_gap: u32,
 }
 
-/// A box in the surface.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Area {
-    pub x: u32,
-    pub y: u32,
-    pub width: u32,
-    pub height: u32,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Geometry {
     edge: DockEdge,
     /// Of the surface: width and height.
@@ -54,6 +48,8 @@ pub(crate) struct Geometry {
     thickness: u32,
     edge_gap: u32,
     window_gap: u32,
+    /// In the coordinates of `muelle_core::frame`, from the bar's corner.
+    slots: Vec<(Item, Rect)>,
 }
 
 impl Geometry {
@@ -61,7 +57,7 @@ impl Geometry {
     pub fn new(placement: &Placement, span: Option<u32>, scale: Scale) -> Self {
         let span = span.unwrap_or(u32::MAX);
         let metrics = fitting(placement, span);
-        let bar = layout(&vec![ItemKind::Icon; placement.icons], &metrics);
+        let bar = laid_out(placement, &metrics);
         let length = whole(bar.width).clamp(1, span.max(1));
         let thickness = whole(bar.height).max(1);
         let side_growth = up(growth(placement, &metrics) / 2.0);
@@ -84,7 +80,21 @@ impl Geometry {
             thickness,
             edge_gap: placement.edge_gap,
             window_gap: placement.window_gap,
+            slots: placement
+                .items
+                .iter()
+                .zip(&bar.slots)
+                .map(|(&item, slot)| (item, slot.rect))
+                .collect(),
         }
+    }
+
+    pub const fn edge(&self) -> DockEdge {
+        self.edge
+    }
+
+    pub fn slots(&self) -> &[(Item, Rect)] {
+        &self.slots
     }
 
     /// The surface reaches the screen edge, so the gap to it is part of what
@@ -137,12 +147,24 @@ pub(crate) const fn oriented(edge: DockEdge, along: u32, across: u32) -> (u32, u
     }
 }
 
+fn laid_out(placement: &Placement, metrics: &Metrics) -> Layout {
+    let kinds: Vec<ItemKind> = placement
+        .items
+        .iter()
+        .map(|item| match item {
+            Item::Icon { .. } => ItemKind::Icon,
+            Item::Separator => ItemKind::Separator,
+        })
+        .collect();
+    layout(&kinds, metrics)
+}
+
 /// The metrics at which the bar leaves its margin at both ends of `span`. The
 /// settings stay as they are. A bar on a side often fills the height, so
 /// there it also keeps the room into which magnification spreads it.
 fn fitting(placement: &Placement, span: u32) -> Metrics {
     let metrics = placement.metrics;
-    let bar = layout(&vec![ItemKind::Icon; placement.icons], &metrics);
+    let bar = laid_out(placement, &metrics);
     let spread = if placement.edge.is_vertical() {
         growth(placement, &metrics)
     } else {
@@ -151,7 +173,10 @@ fn fitting(placement: &Placement, span: u32) -> Metrics {
     let wanted = bar.width + spread;
     let available = span.saturating_sub(2 * END_MARGIN).max(1) as f32;
     if wanted > available {
-        metrics.scaled(available / wanted)
+        Metrics {
+            edge_padding: metrics.edge_padding,
+            ..metrics.scaled(available / wanted)
+        }
     } else {
         metrics
     }
@@ -196,7 +221,7 @@ mod tests {
     fn placement(edge: DockEdge, icons: usize) -> Placement {
         Placement {
             edge,
-            icons,
+            items: vec![Item::Icon { running: false }; icons],
             metrics: Metrics::DEFAULT,
             max_scale: 77.0 / 48.0,
             edge_gap: 8,
@@ -299,6 +324,34 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The dots below the icons keep their size, and so does their room.
+    #[test]
+    fn room_for_the_dots_does_not_shrink_with_the_icons() {
+        let mut full = placement(DockEdge::Bottom, 40);
+        let thickness = |placement: &Placement| {
+            let geometry = Geometry::new(placement, Some(1280), at(1.0));
+            (geometry.length, geometry.thickness)
+        };
+        // At 0.5256: 25.2 of icon and 4.7 on each side of it.
+        assert_eq!(thickness(&full), (1264, 35));
+        full.metrics.edge_padding = 9.0;
+        assert_eq!(thickness(&full), (1264, 39));
+        full.items.truncate(3);
+        assert_eq!(thickness(&full).1, 66);
+        full.metrics.padding = 6.0;
+        assert_eq!(thickness(&full).1, 63);
+    }
+
+    #[test]
+    fn a_divider_takes_less_room_than_an_icon() {
+        let mut mixed = placement(DockEdge::Bottom, 3);
+        mixed.items[1] = Item::Separator;
+        let geometry = Geometry::new(&mixed, None, at(1.0));
+        assert_eq!(geometry.length, 153);
+        let items: Vec<Item> = geometry.slots().iter().map(|slot| slot.0).collect();
+        assert_eq!(items, mixed.items);
     }
 
     #[test]

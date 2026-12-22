@@ -52,6 +52,9 @@ OWN_HOME=(env HOME="$WORK/home" XDG_CONFIG_HOME="$WORK/home" XDG_CACHE_HOME="$WO
   XDG_DATA_HOME="$WORK/home" XDG_STATE_HOME="$WORK/home")
 # What the dock gets on top of that, such as the address of a bus.
 DOCK_ENV=()
+# A bar of one color with sharp corners, whose place can be read from the
+# screen. Only debug builds know it. Empty for the real drawing.
+PLAIN=(MUELLE_PLAIN=1)
 CASE='' CASES=0
 
 fail() {
@@ -87,7 +90,7 @@ shown() { grep -c "dock shown" "$LOG" 2>/dev/null || true; }
 start_dock() { # settings
   settings "$1"
   rm -f "$LOG"
-  isolated_bg "${OWN_HOME[@]}" "${DOCK_ENV[@]}" WAYLAND_DISPLAY="$DISPLAY_SOCKET" \
+  isolated_bg "${OWN_HOME[@]}" "${PLAIN[@]}" "${DOCK_ENV[@]}" WAYLAND_DISPLAY="$DISPLAY_SOCKET" \
     "$BIN" 2>>"$WORK/dock.log"
   DOCK=$ISO_LAST
 }

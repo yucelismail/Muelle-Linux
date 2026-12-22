@@ -126,17 +126,25 @@ impl TestBus {
 
 fn watch_at(address: &str) -> std::io::Result<Watcher> {
     let (theme_sender, themes) = mpsc::channel();
+    let (unread_sender, unread) = mpsc::channel();
     let (line_sender, lines) = mpsc::channel();
     watch(
         Bus::at(address),
         move |theme| {
-            let _ = theme_sender.send(theme);
+            let _ = match theme {
+                Some(theme) => theme_sender.send(theme).is_ok(),
+                None => unread_sender.send(()).is_ok(),
+            };
         },
         move |line: &str| {
             let _ = line_sender.send(line.to_owned());
         },
     )?;
-    Ok(Watcher { themes, lines })
+    Ok(Watcher {
+        themes,
+        unread,
+        lines,
+    })
 }
 
 impl Drop for TestBus {
@@ -183,6 +191,8 @@ impl Portal {
 
 struct Watcher {
     themes: Receiver<Theme>,
+    /// Each time that the theme could not be read.
+    unread: Receiver<()>,
     lines: Receiver<String>,
 }
 
@@ -370,6 +380,8 @@ fn a_change_during_a_reading_is_not_lost() -> TestResult {
 fn a_portal_may_come_late_and_come_back() -> TestResult {
     let bus = TestBus::start("late")?;
     let watcher = bus.watch()?;
+    // Told at once, for whoever waits for the first answer.
+    watcher.unread.recv_timeout(LONG)?;
     assert!(watcher.silent());
     let mut portal = bus.portal()?;
     portal.tell(&format!("set {SCHEME} 2"))?;
@@ -397,6 +409,7 @@ fn a_portal_that_does_not_answer_is_given_up() -> TestResult {
         "{line}"
     );
     assert!(line.contains("no answer"), "{line}");
+    watcher.unread.recv_timeout(LONG)?;
     portal.tell("release")?;
     // The late answer is not used.
     assert!(watcher.silent());

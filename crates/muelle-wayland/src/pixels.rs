@@ -2,9 +2,11 @@
 
 use wayland_client::protocol::wl_shm;
 
+use crate::canvas::PixelOrder;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PixelFormat {
-    /// Red first in memory, as tiny-skia draws: nothing to convert.
+    /// Red first in memory, as tiny-skia will draw icons: nothing to convert.
     Abgr8888,
     /// Blue first in memory. Every compositor takes it.
     Argb8888,
@@ -33,12 +35,11 @@ impl PixelFormat {
         }
     }
 
-    /// The bytes of one pixel, from `0xAARRGGBB`.
-    pub const fn bytes(self, color: u32) -> [u8; 4] {
-        let [blue, green, red, alpha] = color.to_le_bytes();
+    /// The names are from the highest byte down, so in memory it is reversed.
+    pub const fn order(self) -> PixelOrder {
         match self {
-            Self::Abgr8888 => [red, green, blue, alpha],
-            Self::Argb8888 => [blue, green, red, alpha],
+            Self::Abgr8888 => PixelOrder::Rgba,
+            Self::Argb8888 => PixelOrder::Bgra,
         }
     }
 }
@@ -49,9 +50,8 @@ mod tests {
 
     #[test]
     fn colors_keep_their_places() {
-        let color = 0xAA11_2233;
-        assert_eq!(PixelFormat::Abgr8888.bytes(color), [0x11, 0x22, 0x33, 0xAA]);
-        assert_eq!(PixelFormat::Argb8888.bytes(color), [0x33, 0x22, 0x11, 0xAA]);
+        assert_eq!(PixelFormat::Abgr8888.order(), PixelOrder::Rgba);
+        assert_eq!(PixelFormat::Argb8888.order(), PixelOrder::Bgra);
     }
 
     #[test]
