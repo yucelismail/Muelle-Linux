@@ -16,11 +16,18 @@ use calloop::{
 };
 use muelle_config::{Appearance, Config, DockPosition, Look};
 use muelle_core::{frame::DockEdge, layout::Metrics};
-use muelle_wayland::{Canvas, Draw, Item, Options, PixelOrder, Placement, Shell};
+use muelle_wayland::{
+    Canvas, Draw, Item, LabelCanvas, Labels, Options, PixelOrder, Placement, Shell,
+};
 use muelle_xdg::{BaseDirs, IconDirs, Locale};
 
 use crate::{
     icon::{gallery::Gallery, process},
+    label::{
+        self, Text,
+        pill::{self, Pill},
+        store::Store,
+    },
     log,
     palette::{self, Palette},
     picture::{Picture, Place, Target},
@@ -65,7 +72,8 @@ fn show(event_loop: &mut EventLoop<'static, Shell>, signals: Signals) -> Result<
     let desktop = Rc::new(Desktop::default());
     let dirs = BaseDirs::from_env();
     let slots = slots(&config, &dirs);
-    let gallery = gallery(event_loop, slots.icons, &dirs)?;
+    let store = store(event_loop, slots.names)?;
+    let gallery = gallery(event_loop, slots.icons, &dirs, &store)?;
     let list: Rc<[Slot]> = slots.list.into();
     // Before the compositor is asked: the answer may then be there for the
     // first drawing, which waits only a moment for it.
@@ -74,14 +82,27 @@ fn show(event_loop: &mut EventLoop<'static, Shell>, signals: Signals) -> Result<
     #[cfg(not(feature = "dbus"))]
     let follows = false;
     let drawn = Rc::clone(&list);
+    let labels = Names {
+        slots: Rc::clone(&list),
+        store: Rc::clone(&store),
+        appearance,
+        desktop: Rc::clone(&desktop),
+    };
     let options = Options {
         every_output: config.dock_all_displays,
         placement: Box::new(move |output| placement(&config, &list, output)),
         draw: if plain() {
             Box::new(move |canvas| draw_plain(canvas, desktop.look(appearance).light))
         } else {
-            drawing(appearance, desktop, drawn, Rc::clone(&gallery))
+            drawing(
+                appearance,
+                desktop,
+                drawn,
+                Rc::clone(&gallery),
+                Rc::clone(&store),
+            )
         },
+        labels: Box::new(labels),
         hold: follows.then_some(THEME_WAIT),
         log: log::line,
     };
@@ -89,6 +110,7 @@ fn show(event_loop: &mut EventLoop<'static, Shell>, signals: Signals) -> Result<
         Shell::connect(&event_loop.handle(), options).and_then(|shell| shell.run(event_loop));
     // The event loop keeps it, so its end would not come by itself.
     gallery.borrow_mut().finish();
+    store.borrow_mut().finish();
     Ok(result?)
 }
 
@@ -111,12 +133,14 @@ fn gallery(
     event_loop: &EventLoop<'static, Shell>,
     icons: Vec<Option<String>>,
     dirs: &BaseDirs,
+    store: &Rc<RefCell<Store>>,
 ) -> Result<Rc<RefCell<Gallery>>> {
     let (ping, pinged) = make_ping().context("cannot watch for icons")?;
     let dirs = IconDirs::new(dirs, env::home_dir().as_deref());
     let gallery = Gallery::new(icons, dirs, ping, process::request, log::line);
     let gallery = Rc::new(RefCell::new(gallery));
     let news = Rc::clone(&gallery);
+    let store = Rc::clone(store);
     let handle = event_loop.handle();
     event_loop
         .handle()
@@ -125,6 +149,7 @@ fn gallery(
                 shell.redraw();
             }
             if news.borrow().is_idle() {
+                store.borrow_mut().start_next();
                 let gallery = Rc::clone(&news);
                 let round = gallery.borrow().round();
                 let timer = Timer::from_duration(UNUSED_AFTER);
@@ -137,6 +162,66 @@ fn gallery(
         })
         .map_err(|error| anyhow!("cannot watch for icons: {error}"))?;
     Ok(gallery)
+}
+
+/// The pictures of the names, which come after those of the icons.
+fn store(event_loop: &EventLoop<'static, Shell>, names: Vec<String>) -> Result<Rc<RefCell<Store>>> {
+    let (ping, pinged) = make_ping().context("cannot watch for labels")?;
+    let store = Store::new(names, ping, label::process::request, log::line);
+    let store = Rc::new(RefCell::new(store));
+    let news = Rc::clone(&store);
+    event_loop
+        .handle()
+        .insert_source(pinged, move |(), (), shell| {
+            let mut store = news.borrow_mut();
+            if store.take_news() {
+                shell.relabel();
+            }
+            store.start_next();
+        })
+        .map_err(|error| anyhow!("cannot watch for labels: {error}"))?;
+    Ok(store)
+}
+
+/// The names of the pinned apps as the labels of the docks.
+struct Names {
+    slots: Rc<[Slot]>,
+    store: Rc<RefCell<Store>>,
+    appearance: Appearance,
+    desktop: Rc<Desktop>,
+}
+
+impl Names {
+    fn with<T>(&self, item: usize, scale: u32, use_it: impl FnOnce(&Text) -> T) -> Option<T> {
+        let &Slot::App(name) = self.slots.get(item)? else {
+            return None;
+        };
+        self.store.borrow().text(name, scale).map(use_it)
+    }
+}
+
+impl Labels for Names {
+    fn plate(&mut self, item: usize, scale: u32) -> Option<(u32, u32)> {
+        let (width, height) =
+            self.with(item, scale, |text| pill::plate(text, scale as f32 / 120.0))?;
+        Some((u32::try_from(width).ok()?, u32::try_from(height).ok()?))
+    }
+
+    fn draw(&mut self, canvas: LabelCanvas<'_>) {
+        let colors = palette::label(self.desktop.look(self.appearance).light);
+        let pill = Pill {
+            width: canvas.width as usize,
+            plate: area(canvas.plate),
+            tip: canvas.tip,
+            arrow: canvas.arrow as f32,
+            edge: canvas.edge,
+            scale: canvas.scale as f32 / 120.0,
+            order: order(canvas.order),
+        };
+        self.with(canvas.item, canvas.scale, |text| {
+            pill.draw(canvas.pixels, text, colors);
+        });
+    }
 }
 
 /// What the drawing depends on besides the settings. Dark until the desktop
@@ -175,6 +260,7 @@ fn drawing(
     desktop: Rc<Desktop>,
     slots: Rc<[Slot]>,
     gallery: Rc<RefCell<Gallery>>,
+    store: Rc<RefCell<Store>>,
 ) -> Draw {
     let mut painter = Painter::default();
     let mut boxes: Vec<Picture> = Vec::new();
@@ -199,10 +285,7 @@ fn drawing(
             icon: canvas.icon_sides.0 as usize,
             edge: canvas.edge,
             scale: canvas.scale as f32,
-            order: match canvas.order {
-                PixelOrder::Rgba => plate::Order::Rgba,
-                PixelOrder::Bgra => plate::Order::Bgra,
-            },
+            order: order(canvas.order),
         };
         painter.draw(canvas.pixels, &scene, &Palette::new(look));
         let mut target = Target {
@@ -220,6 +303,12 @@ fn drawing(
             trials.resize_with(canvas.items.len(), trial);
         }
         gallery.need(sides);
+        let mut store = store.borrow_mut();
+        store.need((canvas.scale * 120.0).round() as u32);
+        // Otherwise it starts when the last icon is there.
+        if gallery.is_idle() {
+            store.start_next();
+        }
         for (index, (&(_, place), &slot)) in canvas.items.iter().zip(slots.iter()).enumerate() {
             if slot != Slot::Separator {
                 let place = Place {
@@ -254,6 +343,13 @@ fn neutral(boxes: &mut Vec<Picture>, (rest, largest): (usize, usize)) -> &Pictur
         boxes.len() - 1
     });
     &boxes[index]
+}
+
+const fn order(order: PixelOrder) -> plate::Order {
+    match order {
+        PixelOrder::Rgba => plate::Order::Rgba,
+        PixelOrder::Bgra => plate::Order::Bgra,
+    }
 }
 
 fn area(area: muelle_wayland::Area) -> plate::Area {
@@ -444,6 +540,12 @@ mod tests {
         Ok(Rc::new(RefCell::new(gallery)))
     }
 
+    fn no_names() -> std::io::Result<Rc<RefCell<Store>>> {
+        let (ping, _) = make_ping()?;
+        let store = Store::new(Vec::new(), ping, label::process::request, log::line);
+        Ok(Rc::new(RefCell::new(store)))
+    }
+
     fn drawn(draw: &mut Draw, blur: bool) -> (Vec<u8>, Option<f32>) {
         let bar = muelle_wayland::Area {
             x: 50,
@@ -475,6 +577,7 @@ mod tests {
             Rc::clone(&desktop),
             Rc::new([]),
             no_icons()?,
+            no_names()?,
         );
         let alpha = |pixels: &[u8]| pixels[(90 * 200 + 100) * 4 + 3];
         let (glass, radius) = drawn(&mut draw, true);

@@ -5,11 +5,9 @@
 mod emoji;
 mod fontconfig;
 pub mod name;
-// Until the dock shows them.
-#[cfg_attr(not(test), expect(dead_code))]
 pub mod pill;
-#[expect(dead_code)]
 pub mod process;
+pub mod store;
 mod text;
 
 use crate::picture::Pixel;

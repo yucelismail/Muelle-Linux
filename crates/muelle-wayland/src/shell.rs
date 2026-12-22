@@ -38,6 +38,7 @@ use smithay_client_toolkit::{
         Shm, ShmHandler,
         slot::{Buffer, SlotPool},
     },
+    subcompositor::SubcompositorState,
 };
 use wayland_client::{
     Connection, DispatchError, Proxy, QueueHandle, Weak,
@@ -57,6 +58,7 @@ use crate::{
     frames::Frames,
     geometry::{Geometry, Placement, SHADOW_ROOM, oriented},
     hover::{Hover, Pose},
+    label::{self, Change, Label, Labels, Shown, Tools},
     pixels::PixelFormat,
     pointer::Pointers,
     retry::Retry,
@@ -99,6 +101,7 @@ pub struct Options {
     pub every_output: bool,
     pub placement: PlacementFor,
     pub draw: Draw,
+    pub labels: Box<dyn Labels>,
     /// The first drawing waits until [`Shell::release`], but no longer than
     /// this; everything else goes on meanwhile.
     pub hold: Option<Duration>,
@@ -117,10 +120,17 @@ struct Capabilities {
     fractional: Option<FractionalScales>,
     blur: Blur,
     pixels: PixelFormat,
+    /// For the labels; there are none without it.
+    subcompositor: Option<SubcompositorState>,
 }
 
 impl Capabilities {
-    fn bind(globals: &GlobalList, registry: &RegistryState, qh: &QueueHandle<Shell>) -> Self {
+    fn bind(
+        globals: &GlobalList,
+        registry: &RegistryState,
+        compositor: &CompositorState,
+        qh: &QueueHandle<Shell>,
+    ) -> Self {
         let fractional = || {
             let viewporter: WpViewporter = globals.bind(qh, 1..=1, GlobalData).ok()?;
             let Ok(manager) = globals.bind(qh, 1..=1, GlobalData) else {
@@ -141,6 +151,12 @@ impl Capabilities {
             blur: Blur::bind(registry, qh),
             // Until the compositor has told what it takes.
             pixels: PixelFormat::Argb8888,
+            subcompositor: SubcompositorState::bind(
+                compositor.wl_compositor().clone(),
+                globals,
+                qh,
+            )
+            .ok(),
         }
     }
 
@@ -150,8 +166,12 @@ impl Capabilities {
             None => "whole",
         };
         let blur = self.blur.protocol().unwrap_or("none");
+        let labels = match self.subcompositor {
+            Some(_) => "",
+            None => ", no labels",
+        };
         format!(
-            "compositor: {scales} scales, {}, blur: {blur}",
+            "compositor: {scales} scales, {}, blur: {blur}{labels}",
             self.pixels.name()
         )
     }
@@ -221,7 +241,8 @@ struct Told {
 }
 
 struct Dock {
-    /// These two go before the surface they belong to.
+    /// These three go before the surface they belong to.
+    label: Option<Label>,
     effect: Option<Effect>,
     fractional: Option<Fractional>,
     layer: LayerSurface,
@@ -281,6 +302,43 @@ impl Dock {
         let wants = self.moved || self.hover.is_moving() || self.postponed;
         // Without a buffer the dock is not there yet.
         wants && !self.waiting && self.drawn.is_some()
+    }
+
+    /// Whether the pointer makes the dock larger than at rest.
+    fn grows(&self) -> bool {
+        self.hover.is_inside() && self.geometry.magnifies()
+    }
+
+    /// The label for what is on the surface.
+    fn label(&self, version: u64, labels: &mut dyn Labels) -> Option<Shown> {
+        let drawn = self.drawn.as_ref()?;
+        let item = self.geometry.icon_at(drawn.pose, self.hover.along()?)?;
+        let plate = labels.plate(item, drawn.scale.in_120ths())?;
+        let placed = placed(&self.geometry, drawn.size, drawn.scale, drawn.pose);
+        let &(_, icon) = placed.items.get(item)?;
+        let room = label::Room {
+            edge: self.geometry.edge(),
+            surface: drawn.size,
+            span: self.fitted.span,
+            scale: drawn.scale,
+        };
+        Some(Shown::new(item, version, icon, plate, room))
+    }
+
+    /// Whether another label is to be shown, or none. Not more often than
+    /// there are frames.
+    fn relabels(&self, version: u64, labels: &mut dyn Labels) -> bool {
+        let shown = self.label.as_ref().and_then(Label::shown);
+        self.drawn.is_some() && !self.waiting && shown != self.label(version, labels)
+    }
+
+    /// Has the compositor say when the next frame may come. It takes a commit
+    /// after this.
+    fn wait(&mut self, qh: &QueueHandle<Shell>) {
+        if !std::mem::replace(&mut self.waiting, true) {
+            let surface = self.layer.wl_surface();
+            surface.frame(qh, FrameCallbackData(surface.clone()));
+        }
     }
 
     /// Requests the size that fits the room.
@@ -359,6 +417,8 @@ pub struct Shell {
     retry: Retry,
     retry_timer: Option<RegistrationToken>,
     version: u64,
+    /// Counts the calls of `relabel`.
+    label_version: u64,
     hold: Hold,
     stopping: bool,
     failure: Option<Error>,
@@ -384,9 +444,10 @@ impl Shell {
         let registry_state = RegistryState::new(&globals);
         let mut shell = Self {
             version: 0,
+            label_version: 0,
             hold: options.hold.map_or(Hold::Released, Hold::Held),
             options,
-            capabilities: Capabilities::bind(&globals, &registry_state, &qh),
+            capabilities: Capabilities::bind(&globals, &registry_state, &compositor, &qh),
             pointers: Pointers::new(SeatState::new(&globals, &qh)),
             frames: Frames::bind(&globals, &qh),
             started: false,
@@ -457,6 +518,13 @@ impl Shell {
     pub fn redraw(&mut self) {
         self.version += 1;
         self.touch();
+        self.relabel();
+    }
+
+    /// The names, or what they are drawn with, are new. The docks stay as
+    /// they are.
+    pub const fn relabel(&mut self) {
+        self.label_version += 1;
     }
 
     /// For what `Frames` measures.
@@ -485,16 +553,13 @@ impl Shell {
         };
         let dock = &mut self.docks[index];
         let geometry = &dock.geometry;
-        if !geometry.magnifies() {
-            return;
-        }
         let bar = geometry.bar(dock.size);
         let (_, thickness) = oriented(geometry.edge(), bar.width, bar.height);
         let origin = (bar.x as f32, bar.y as f32);
         let frame = Frame::new(geometry.edge(), origin, thickness as f32);
         let at = frame.to_dock(x as f32, y as f32);
         dock.hover.moved(pointer, entered, at, geometry.reach());
-        dock.moved |= dock.hover.is_inside();
+        dock.moved |= dock.grows();
         if !dock.waiting {
             self.frames.begin();
         }
@@ -655,6 +720,7 @@ impl Shell {
         let room = Room { span: None, scale };
         let geometry = Geometry::new(&placement, None, scale);
         self.docks.push(Dock {
+            label: None,
             effect: None,
             fractional,
             layer,
@@ -777,8 +843,13 @@ impl Shell {
                 dock.fit();
                 dock.due = true;
             }
-            let animates = dock.animates();
-            if (dock.due || animates) && dock.phase == Phase::Ready && !self.held() {
+            if dock.phase != Phase::Ready {
+                continue;
+            }
+            let draws = (dock.due || dock.animates()) && !self.held();
+            let relabels = self.capabilities.subcompositor.is_some()
+                && self.docks[index].relabels(self.label_version, &mut *self.options.labels);
+            if draws || relabels {
                 self.draw_or_fail(index);
             }
         }
@@ -862,7 +933,7 @@ impl Shell {
 
     /// Puts a buffer for the dock's size, scale and magnification on its
     /// surface. When such a one is already there it only commits, if that is
-    /// `due`. Returns whether it drew.
+    /// `due` or there is another label. Returns whether it drew.
     fn draw(&mut self, index: usize, due: bool) -> Result<bool, Error> {
         let period = self.period(index);
         let Self {
@@ -875,6 +946,7 @@ impl Shell {
             capabilities,
             frames,
             version,
+            label_version,
             ..
         } = self;
         let dock = &mut docks[index];
@@ -896,10 +968,27 @@ impl Shell {
             version: *version,
             blur: capabilities.blur.protocol().is_some(),
         };
-        let input = dock.geometry.input_area(drawn.size, dock.hover.is_inside());
+        let input = dock.geometry.input_area(drawn.size, dock.grows());
         if dock.drawn == Some(drawn) && dock.told.input == Some(input) {
             dock.postponed = false;
-            if due {
+            // While a frame is on its way, the label waits for it.
+            let (label, _hidden) = if dock.waiting {
+                (Change::None, None)
+            } else {
+                relabel(
+                    dock,
+                    *label_version,
+                    capabilities,
+                    compositor,
+                    shm,
+                    options,
+                    qh,
+                )?
+            };
+            if label != Change::None {
+                dock.wait(qh);
+            }
+            if due || label != Change::None {
                 dock.layer.commit();
             }
             return Ok(false);
@@ -911,8 +1000,8 @@ impl Shell {
             .ok_or_else(|| Error::Draw(format!("size {drawn:?}")))?;
         // Within the limits of `Scale::buffer`.
         let (width, height) = (columns.cast_signed(), rows.cast_signed());
-        let surface = dock.layer.wl_surface();
-        let at_rest = drawn.pose == Pose::REST && !dock.hover.is_inside();
+        let surface = &dock.layer.wl_surface().clone();
+        let at_rest = drawn.pose == Pose::REST && !dock.grows();
         let mut resting = None;
         let (buffer, pixels) = if at_rest {
             let (buffer, pixels) = pool
@@ -934,9 +1023,7 @@ impl Shell {
                 // The compositor holds all of them. It says when the frame
                 // is over, and has then let go of one.
                 dock.postponed = true;
-                if !std::mem::replace(&mut dock.waiting, true) {
-                    surface.frame(qh, FrameCallbackData(surface.clone()));
-                }
+                dock.wait(qh);
                 dock.layer.commit();
                 return Ok(false);
             };
@@ -1010,9 +1097,22 @@ impl Shell {
             damage.width.cast_signed(),
             damage.height.cast_signed(),
         );
+        let first = dock.drawn.is_none();
+        dock.drawn = Some(drawn);
+        dock.painted = painted;
+        // With the dock as it now is, and in the same frame.
+        let (label, _hidden) = relabel(
+            dock,
+            *label_version,
+            capabilities,
+            compositor,
+            shm,
+            options,
+            qh,
+        )?;
         // Also after the last frame of a motion: the pointer may go on.
-        if (dock.drawn.is_none() || !at_rest) && !std::mem::replace(&mut dock.waiting, true) {
-            surface.frame(qh, FrameCallbackData(surface.clone()));
+        if first || !at_rest || label != Change::None {
+            dock.wait(qh);
         }
         if !at_rest {
             frames.committing(surface, qh);
@@ -1021,8 +1121,6 @@ impl Shell {
         if !at_rest {
             frames.committed();
         }
-        dock.drawn = Some(drawn);
-        dock.painted = painted;
         // The ones that were there go now that they are replaced.
         dock.buffer = resting;
         if at_rest {
@@ -1054,6 +1152,48 @@ impl Shell {
             self.capabilities.pixels.name(),
         ));
     }
+}
+
+/// Puts the label for what is on the surface there, or takes it away. A commit
+/// of the dock's surface has to follow; what is returned must not go before.
+fn relabel(
+    dock: &mut Dock,
+    version: u64,
+    capabilities: &Capabilities,
+    compositor: &CompositorState,
+    shm: &Shm,
+    options: &mut Options,
+    qh: &QueueHandle<Shell>,
+) -> Result<(Change, Option<impl Sized + use<>>), Error> {
+    let Some(shown) = dock.label(version, &mut *options.labels) else {
+        let had = dock
+            .label
+            .as_ref()
+            .is_some_and(|label| label.shown().is_some());
+        let hidden = dock.label.as_mut().and_then(Label::hide);
+        return Ok((if had { Change::Ready } else { Change::None }, hidden));
+    };
+    let Some(subcompositor) = &capabilities.subcompositor else {
+        return Ok((Change::None, None));
+    };
+    let label = match &mut dock.label {
+        Some(label) => label,
+        none => {
+            let fractional = capabilities.fractional.as_ref();
+            let viewporter = fractional.map(|protocols| &protocols.viewporter);
+            let surface = dock.layer.wl_surface();
+            let label = Label::new(subcompositor, viewporter, compositor, surface, qh);
+            none.insert(label.map_err(Error::Draw)?)
+        }
+    };
+    let tools = Tools {
+        shm,
+        format: capabilities.pixels,
+        labels: &mut *options.labels,
+        edge: dock.placement.edge,
+    };
+    let change = label.show(shown, tools).map_err(Error::Draw)?;
+    Ok((change, None))
 }
 
 /// The part of a buffer that a dock fills: the bar with its shadow, and the

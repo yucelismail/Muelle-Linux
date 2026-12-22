@@ -82,7 +82,6 @@ pub struct Palette {
 
 /// The plate of an app's name, and its letters (`label_brush` in
 /// `apps/dock/src/gfx.rs`).
-#[cfg_attr(not(test), expect(dead_code))]
 pub const fn label(light: bool) -> (Color, Color) {
     if light {
         (rgba(245, 245, 247, 235), rgba(0, 0, 0, 224))
