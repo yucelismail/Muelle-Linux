@@ -437,6 +437,7 @@ impl Shell {
                 };
             }
             self.settle();
+            self.frames.end();
         }
         self.docks.clear();
         if let Some(report) = self.frames.report() {
@@ -501,6 +502,7 @@ impl Shell {
 
     /// A pointer has left the surface it was on, or is gone.
     pub(crate) fn pointer_left(&mut self, pointer: u32) {
+        self.frames.begin();
         for dock in &mut self.docks {
             dock.hover.left(pointer);
         }

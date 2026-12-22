@@ -122,7 +122,7 @@ width, height = sys.argv[1].split("@")[0].split("x")
 print(*(round(int(side) / float(sys.argv[2])) for side in (width, height)))' "$1" "$2")"
   output=$(ipc -t get_outputs | python3 -c 'import json, sys; print(json.load(sys.stdin)[0]["name"])')
   ipc -- output "$output" mode --custom "$1" scale "$2" >/dev/null
-  start_pointer "$WORK" "$width" "$height"
+  pointer size "$width" "$height"
   pointer move 1 1
   python3 -c 'import json, sys; print(json.dumps({"pinned": [str(i) for i in range(int(sys.argv[1]))]}))' "$PINS" \
     >"$WORK/home/muelle/config.json"
@@ -160,6 +160,8 @@ PY
 if [[ $HOVER == 1 ]]; then
   echo "$(sway --version), headless, pixman; power profile $(powerprofilesctl get 2>/dev/null || echo unknown)," \
     "governor $(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null || echo unknown)"
+  # Each output has its own size; `hover` says which.
+  start_pointer "$WORK" 1920 1080
   for format in ABGR8888 ARGB8888; do
     hover 1920x1080@60Hz 1 $format
     hover 3840x2160@144Hz 2 $format

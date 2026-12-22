@@ -1455,7 +1455,7 @@ Not tested: `ext-background-effect-v1`, which no compositor here offers; a real 
 
 With the pointer on the dock the icons grow as on Windows: the same curve, range (three icons) and spring from `muelle-core`, with the speed of the Windows dock. Until icons are looked up, a gray box with round corners stands in every place; it later stands for an icon that is missing.
 
-- **Where it starts and ends.** 5 px around the bar and as far as the screen's edge; it ends 15 px beyond what has grown. The place of the pointer decides, not only `enter` and `leave`, and so does the loss of its device. The input region follows, but only on entering and leaving. With several pointers the last that entered counts; touch is left out. Reduced motion is not read, as on Windows.
+- **Where it starts and ends.** 5 px around the bar and as far as the screen's edge; it ends 15 px beyond what has grown. The place of the pointer decides, not only `enter` and `leave`, and so does the loss of its device. The input region follows, but only on entering and leaving. With several pointers the last that came onto the dock counts, also from beside it on the same surface; touch is left out. Reduced motion is not read, as on Windows.
 - **Frames.** The first motion is drawn at once and already shows one step of the spring; after that the compositor's frame callback sets the pace, at most one drawing for each. A pointer that stands still gets one more callback, and then nothing runs. Changes of theme, scale and size do not wait for the callback.
 - **Buffers.** Up to three, in a pool of their own that goes when the dock is at rest again. Each frame is drawn in full; the damage is what the old and the new picture fill. Partial drawing was not needed.
 - **Pictures.** `picture.rs` keeps each at its size at rest, which is copied as it is, and at the largest size and its halves, for everything between, with bilinear filtering at any place between pixels. The bar's ends stay on whole pixels; dividers and dots do not. What moves is added to the rounded place at rest, so nothing jumps at the start or the end.
@@ -1465,19 +1465,19 @@ With the pointer on the dock the icons grow as on Windows: the same curve, range
 
 | Output | Format | p50 | p99 | Most | Limit (p99) | CPU of one core |
 |---|---|---|---|---|---|---|
-| 1920x1080 at 1x, 60 Hz | `ABGR8888` | 0.47 ms | 1.03 ms | 1.26 ms | 4 ms | 4.9 % |
-| 1920x1080 at 1x, 60 Hz | `ARGB8888` | 0.53 ms | 1.04 ms | 1.56 ms | 4 ms | 5.4 % |
-| 3840x2160 at 2x, 144 Hz | `ABGR8888` | 1.84 ms | 3.27 ms | 6.40 ms | 6.9 ms | 35 % |
-| 3840x2160 at 2x, 144 Hz | `ARGB8888` | 2.05 ms | 3.31 ms | 6.19 ms | 6.9 ms | 38 % |
+| 1920x1080 at 1x, 60 Hz | `ABGR8888` | 0.81 ms | 1.78 ms | 1.94 ms | 4 ms | 7.0 % |
+| 1920x1080 at 1x, 60 Hz | `ARGB8888` | 0.71 ms | 1.63 ms | 1.95 ms | 4 ms | 6.7 % |
+| 3840x2160 at 2x, 144 Hz | `ABGR8888` | 1.83 ms | 4.07 ms | 8.48 ms | 6.9 ms | 37 % |
+| 3840x2160 at 2x, 144 Hz | `ARGB8888` | 1.94 ms | 4.19 ms | 5.97 ms | 6.9 ms | 38 % |
 
-By `wp_presentation` no frame was late and none was discarded. The CPU at 4K and 144 Hz is above the 25 % of D-04, which is a limit of Phase 4. The pictures alone take 0.37 ms (1x) and 1.25 ms (2x) at p99. A bar with one icon, whose masks are made anew for each length, has a p99 of 4.5 ms at 2x.
+Between runs on the same day the p99 went from 1.0 to 1.8 ms and from 3.3 to 4.4 ms. By `wp_presentation` no frame was late and none was discarded. The CPU at 4K and 144 Hz is above the 25 % of D-04, which is a limit of Phase 4. The pictures alone take 0.37 ms (1x) and 1.25 ms (2x) at p99. A bar with one icon, whose masks are made anew for each length, has a p99 of 4.5 ms at 2x.
 
 | | Before | After | Limit |
 |---|---|---|---|
 | First frame, median of 9 | 11 ms | 11 ms | +10 ms |
 | CPU and wake-ups in 30 s of rest | 0 ms, 0 | 0 ms, 0 | 0, 0 |
 | Private memory at rest, 12 icons, 1x | 1.79 MiB | 2.06 MiB | |
-| Private memory while it moves, 2x, with 12 striped pictures | 1.82 MiB (at rest) | 3.71 MiB | +2 MB |
+| Private memory while it moves, 2x, with 12 striped pictures | 1.82 MiB (at rest) | 3.64 to 3.75 MiB | +2 MB, which the highest run just reaches |
 | shm at 2x: at rest / while it moves | 1.79 MiB | 1.79 / 5.38 MiB | |
 | Program | 2.48 MiB | 2.66 MiB | |
 

@@ -118,6 +118,11 @@ same_as() { # name of an earlier picture
   picture now && cmp -s "$WORK/now.ppm" "$WORK/$1.ppm"
 }
 
+# Not so if there is no picture.
+differs_from() { # name of an earlier picture
+  picture now && ! cmp -s "$WORK/now.ppm" "$WORK/$1.ppm"
+}
+
 expect_rest() { eventually same_as rest || fail "not the picture of the dock at rest"; }
 
 # Buffers that were put on the screen.
@@ -198,7 +203,7 @@ case_grows() {
   same_as rest || fail "it started above the bar"
   over bottom -4 30
   sleep 0.3
-  ! same_as rest || fail "it did not start beside the bar"
+  differs_from rest || fail "it did not start beside the bar"
   stop_dock
 
   begin "the pointer's device goes away: the dock is at rest"
@@ -251,11 +256,14 @@ case_changes() {
   start "$settings"
   over bottom $SECOND_ICON 30
   expect_icons bottom 1 69.5 77 69.5
+  sleep 0.5
+  picture dark
+  same_as dark || fail "the dock still moves"
   portal set org.freedesktop.appearance color-scheme u 2 >/dev/null
   eventually grep -q "desktop theme: light" "$LOG" || fail "no theme"
   sleep 0.2
   grown bottom 1 69.5 77 69.5 || fail "the icons shrank"
-  ! same_as rest || fail "still dark"
+  differs_from dark || fail "still dark"
   expect_idle
   expect_fresh "$settings"
   stop_dock
@@ -266,14 +274,13 @@ case_changes() {
   over bottom $SECOND_ICON 30
   expect_icons bottom 1 69.5 77 69.5
   ipc output "$FIRST" mode $((W * 2))x$((H * 2)) scale 2 >/dev/null
-  sleep 0.5
-  over bottom $((SECOND_ICON + 1)) 30
+  # Without a motion of the pointer.
   expect_icons bottom 2 69.5 77 69.5
   expect_fresh "$settings"
   over bottom $SECOND_ICON 30
   expect_icons bottom 2 69.5 77 69.5
   ipc output "$FIRST" mode ${W}x$H scale 1 >/dev/null
-  sleep 0.5
+  expect_icons bottom 1 69.5 77 69.5
   expect_fresh "$settings"
   stop_dock
 
@@ -296,6 +303,8 @@ case_changes() {
   start "$many"
   # shellcheck disable=SC2046 # four numbers
   pointer sweep 2 680 $((W - 2)) 680 1
+  pointer move $((W / 2)) 680
+  eventually differs_from rest || fail "nothing has grown"
   away
   expect_rest
   stop_dock
@@ -303,6 +312,7 @@ case_changes() {
   begin "stopped under the pointer: exit code 0"
   start "$settings"
   over bottom $SECOND_ICON 30
+  expect_icons bottom 1 69.5 77 69.5
   stop_dock
 }
 

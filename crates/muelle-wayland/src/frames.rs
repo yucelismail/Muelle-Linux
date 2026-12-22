@@ -19,6 +19,8 @@ impl Frames {
 
     pub const fn begin(&mut self) {}
 
+    pub const fn end(&mut self) {}
+
     pub const fn committing(
         &self,
         _: &wayland_client::protocol::wl_surface::WlSurface,
@@ -80,7 +82,13 @@ mod on {
         }
 
         pub fn begin(&mut self) {
-            self.since = Some(Instant::now());
+            self.since.get_or_insert_with(Instant::now);
+        }
+
+        /// Everything that has come is answered: what was not drawn for is
+        /// not the start of a later frame.
+        pub fn end(&mut self) {
+            self.since = None;
         }
 
         pub fn committing(&self, surface: &WlSurface, qh: &QueueHandle<Shell>) {
