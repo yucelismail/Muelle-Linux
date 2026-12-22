@@ -152,14 +152,24 @@ impl Picture {
     /// `paint` returns the picture with this many pixels on each side,
     /// premultiplied; it is asked for the two sizes given here.
     pub fn new(rest: usize, largest: usize, paint: impl Fn(usize) -> Vec<Pixel>) -> Self {
-        let level = |side: usize| {
-            let mut pixels = paint(side);
+        let rest = rest.max(1);
+        let large = if largest > rest {
+            paint(largest)
+        } else {
+            Vec::new()
+        };
+        Self::from_pixels((rest, paint(rest)), (largest, large))
+    }
+
+    /// The same from pixels that are there already, each with its size.
+    pub fn from_pixels(rest: (usize, Vec<Pixel>), largest: (usize, Vec<Pixel>)) -> Self {
+        let level = |(side, mut pixels): (usize, Vec<Pixel>)| {
             pixels.resize(side * side, [0; 4]);
             Level { side, pixels }
         };
-        let rest = level(rest.max(1));
+        let rest = level(rest);
         let mut grown = Vec::new();
-        if largest > rest.side {
+        if largest.0 > rest.side {
             grown.push(level(largest));
             // Nothing is drawn smaller than at rest.
             while let Some(last) = grown.last()

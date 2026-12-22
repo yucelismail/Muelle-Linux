@@ -50,6 +50,11 @@ isolate_init "$WORK/rt"
 mkdir -p "$WORK/home/muelle"
 OWN_HOME=(env HOME="$WORK/home" XDG_CONFIG_HOME="$WORK/home" XDG_CACHE_HOME="$WORK/home"
   XDG_DATA_HOME="$WORK/home" XDG_STATE_HOME="$WORK/home")
+# What the scripts pin. Without an icon, so each is a gray box.
+mkdir -p "$WORK/home/applications"
+for id in a b c {0..39}; do
+  printf '%s\n' '[Desktop Entry]' Type=Application "Name=$id" Exec=true >"$WORK/home/applications/$id.desktop"
+done
 # What the dock gets on top of that, such as the address of a bus.
 DOCK_ENV=()
 # A bar of one color with sharp corners, whose place can be read from the

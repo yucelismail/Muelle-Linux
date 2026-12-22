@@ -121,7 +121,6 @@ pub enum Failure {
 }
 
 /// Has an icon drawn, and waits for it: not on the thread of the docks.
-#[expect(dead_code, reason = "comes with the icons in the dock")]
 pub fn request(
     path: &Path,
     (rest, largest): (usize, usize),

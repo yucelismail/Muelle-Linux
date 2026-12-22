@@ -32,7 +32,7 @@ W=1280 H=720
 FIRST_ICON=33 SECOND_ICON=93
 
 pins() { # edge, more settings
-  echo "{\"dockPosition\": \"$1\", \"pinned\": [\"a\", \"b\", \"c\"]${2:+, $2}}"
+  echo "{\"dockPosition\": \"$1\", \"pinned\": [\"a.desktop\", \"b.desktop\", \"c.desktop\"]${2:+, $2}}"
 }
 
 # From a place on the resting bar, along and across it (0 is the side that
@@ -299,7 +299,7 @@ case_changes() {
 
   begin "a dock that is nearly as long as the screen is cut, not broken"
   local many
-  many=$(python3 -c 'import json; print(json.dumps({"pinned": [str(i) for i in range(40)]}))')
+  many=$(python3 -c 'import json; print(json.dumps({"pinned": [f"{i}.desktop" for i in range(40)]}))')
   start "$many"
   # shellcheck disable=SC2046 # four numbers
   pointer sweep 2 680 $((W - 2)) 680 1

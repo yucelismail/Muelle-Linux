@@ -37,7 +37,8 @@
 # WARM (seconds before the rest is measured, 10), REST (seconds of rest, 30),
 # CHANGES (how often the desktop switches between light and dark before the
 # rest, 0; needs --bus), PORTAL (see bus.sh), SWEEP (seconds of --hover for
-# each output and pixel format, 10), PINS (icons for --hover, 12), POINTER
+# each output and pixel format, 10), PINS (icons for --hover without CONFIG,
+# which are trial pictures then, 12), POINTER
 # (see pointer.sh).
 set -euo pipefail
 
@@ -90,7 +91,11 @@ BIN=$WORK/muelle-linux
 cleanup_work() { rm -rf "$WORK"; }
 ISO_CLEANUP=cleanup_work
 isolate_init "$WORK/rt"
-mkdir -p "$WORK/home/muelle"
+mkdir -p "$WORK/home/muelle" "$WORK/home/applications"
+# Apps without an icon, for --hover.
+for ((id = 0; id < PINS; id++)); do
+  printf '%s\n' '[Desktop Entry]' Type=Application "Name=$id" Exec=true >"$WORK/home/applications/$id.desktop"
+done
 if [[ -n ${CONFIG:-} ]]; then cp "$CONFIG" "$WORK/home/muelle/config.json"; fi
 OWN_HOME=(HOME="$WORK/home" XDG_CONFIG_HOME="$WORK/home" XDG_CACHE_HOME="$WORK/home"
   XDG_DATA_HOME="$WORK/home" XDG_STATE_HOME="$WORK/home")
@@ -124,8 +129,10 @@ print(*(round(int(side) / float(sys.argv[2])) for side in (width, height)))' "$1
   ipc -- output "$output" mode --custom "$1" scale "$2" >/dev/null
   pointer size "$width" "$height"
   pointer move 1 1
-  python3 -c 'import json, sys; print(json.dumps({"pinned": [str(i) for i in range(int(sys.argv[1]))]}))' "$PINS" \
-    >"$WORK/home/muelle/config.json"
+  if [[ -z ${CONFIG:-} ]]; then
+    python3 -c 'import json, sys; print(json.dumps({"pinned": [f"{i}.desktop" for i in range(int(sys.argv[1]))]}))' "$PINS" \
+      >"$WORK/home/muelle/config.json"
+  fi
   rm -f "$LOG"
   if [[ $3 == ARGB8888 ]]; then format=(MUELLE_ARGB8888=1); fi
   isolated_bg env "${OWN_HOME[@]}" "${format[@]}" WAYLAND_DISPLAY="$DISPLAY_SOCKET" "$BIN" \

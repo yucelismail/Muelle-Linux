@@ -7,6 +7,7 @@ use rustix::fs::{Mode, OFlags};
 
 use crate::picture::{Bitmap, Pixel};
 
+pub mod gallery;
 pub mod process;
 mod raster;
 mod vector;

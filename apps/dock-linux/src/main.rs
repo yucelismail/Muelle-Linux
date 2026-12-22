@@ -1,5 +1,5 @@
-//! Muelle for Linux. For now the plate the dock will stand on, without
-//! icons (plan-linux.md §11, Phase 2).
+//! Muelle for Linux. For now a dock with the icons of the pinned apps, which
+//! does not start them yet (plan-linux.md §11, Phase 2).
 
 #[cfg(target_os = "linux")]
 mod app;
@@ -13,6 +13,8 @@ mod palette;
 mod picture;
 #[cfg(target_os = "linux")]
 mod plate;
+#[cfg(target_os = "linux")]
+mod slots;
 
 #[cfg(target_os = "linux")]
 fn main() -> std::process::ExitCode {

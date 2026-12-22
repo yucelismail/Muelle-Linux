@@ -129,7 +129,7 @@ case_pixels() {
         begin "${case[0]} at $scale, pixel format: $format"
         DOCK_ENV=()
         if [[ $format == argb ]]; then DOCK_ENV=(MUELLE_ARGB8888=1); fi
-        start_dock "{\"appearance\": \"${case[0]}\", \"pinned\": [\"a\", \"muelle:separator:1\", \"b\"]}"
+        start_dock "{\"appearance\": \"${case[0]}\", \"pinned\": [\"a.desktop\", \"muelle:separator:1\", \"b.desktop\"]}"
         expect 1 shown
         if [[ $format == argb ]]; then
           expect 1 grep -c "compositor: .*ARGB8888" "$LOG"
@@ -211,7 +211,7 @@ case_starts() {
   begin "a light desktop, $STARTS starts: light, and drawn once in all but $allowed"
   for start in $(seq "$STARTS"); do
     : >"$WORK/dock.log"
-    start_dock '{"pinned": ["a", "muelle:separator:1", "b"]}'
+    start_dock '{"pinned": ["a.desktop", "muelle:separator:1", "b.desktop"]}'
     expect 1 shown
     eventually grep -q "desktop theme: light" "$LOG" || fail "no theme"
     # A second drawing that brings the light is counted once it is seen; one

@@ -68,7 +68,7 @@ expect "$((W - RESERVED))x$H" free_area "$FIRST"
 stop_dock
 
 begin "right edge, three pins"
-start_dock '{"dockPosition": "right", "pinned": ["a", "b", "c"]}'
+start_dock '{"dockPosition": "right", "pinned": ["a.desktop", "b.desktop", "c.desktop"]}'
 LONG=$((3 * 48 + 2 * 12 + 18))
 expect "${BAR}x${LONG}+$((W - BAR - GAP))+$(((H - LONG) / 2))" bar "$FIRST"
 stop_dock

@@ -78,7 +78,7 @@ PY
 
 with_pins() { # edge, number of pins
   python3 -c 'import json, sys
-print(json.dumps({"dockPosition": sys.argv[1], "pinned": [str(i) for i in range(int(sys.argv[2]))]}))' "$@"
+print(json.dumps({"dockPosition": sys.argv[1], "pinned": [f"{i}.desktop" for i in range(int(sys.argv[2]))]}))' "$@"
 }
 
 last_drawn() { grep -oE 'dock (shown|redrawn);.*' "$LOG" | tail -n 1 | sed 's/.*; //'; }
@@ -238,7 +238,7 @@ case_changes() {
   eventually two_outputs || fail "no second output"
   second=$(outputs | tr ' ' '\n' | grep -vx "$FIRST")
   set_output "$second" "$fraction" "$W" "$H"
-  start_dock '{"dockAllDisplays": true, "pinned": ["a", "b", "c"]}'
+  start_dock '{"dockAllDisplays": true, "pinned": ["a.desktop", "b.desktop", "c.desktop"]}'
   expect 2 shown
   expected bottom 3 1 "$W" "$H"
   expect "$BOX" bar "$FIRST"

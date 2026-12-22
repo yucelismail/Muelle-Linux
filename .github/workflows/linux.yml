@@ -47,6 +47,7 @@ jobs:
       - run: scripts/linux/test-geometry.sh
       - run: scripts/linux/test-theme.sh
       - run: scripts/linux/test-glass.sh
+      - run: scripts/linux/test-icons.sh
       - run: scripts/linux/test-hover.sh
         env:
           TIMES: 200
