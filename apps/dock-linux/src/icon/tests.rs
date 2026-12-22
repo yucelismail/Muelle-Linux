@@ -1,6 +1,6 @@
 use std::{
     env, fs, io,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::atomic::{AtomicUsize, Ordering},
 };
 
@@ -9,6 +9,8 @@ use rustix::fs::{CWD, FileType, Mode, mknodat};
 
 use super::*;
 use crate::picture::Pixel;
+
+mod vector;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -35,6 +37,13 @@ impl Folder {
 impl Drop for Folder {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn load(path: &Path) -> Result<Bitmap, Refused> {
+    match Icon::load(path)? {
+        Icon::Raster(bitmap) => Ok(bitmap),
+        Icon::Vector(_) => Err(Refused::Broken),
     }
 }
 

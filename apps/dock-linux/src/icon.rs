@@ -5,30 +5,54 @@ use std::{fs::File, io::Read, path::Path};
 
 use rustix::fs::{Mode, OFlags};
 
-use crate::picture::Bitmap;
+use crate::picture::{Bitmap, Pixel};
 
 mod raster;
+mod vector;
 
+const SVG_BYTES: u64 = 2 * 1024 * 1024;
 const PNG_BYTES: u64 = 8 * 1024 * 1024;
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 
 /// Why there is no picture.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Refused {
+    #[error("it cannot be read")]
     Unreadable,
+    #[error("it is not a file")]
     NotAFile,
+    #[error("it is too large")]
     TooLarge,
+    #[error("it is neither a PNG nor an SVG file, or damaged")]
     Broken,
 }
 
-/// The picture in the file. What kind it is follows from the content: names
-/// are sometimes wrong.
-pub fn load(path: &Path) -> Result<Bitmap, Refused> {
-    let bytes = read(path)?;
-    if bytes.starts_with(PNG_SIGNATURE) {
-        raster::decode(&bytes)
-    } else {
-        Err(Refused::Broken)
+#[derive(Debug)]
+pub enum Icon {
+    Raster(Bitmap),
+    Vector(vector::Drawing),
+}
+
+impl Icon {
+    /// What kind of file it is follows from the content: names are sometimes
+    /// wrong.
+    pub fn load(path: &Path) -> Result<Self, Refused> {
+        let bytes = read(path)?;
+        if bytes.starts_with(PNG_SIGNATURE) {
+            raster::decode(&bytes).map(Self::Raster)
+        } else if bytes.len() as u64 > SVG_BYTES {
+            Err(Refused::TooLarge)
+        } else {
+            vector::Drawing::parse(&bytes).map(Self::Vector)
+        }
+    }
+
+    /// The picture with this many pixels on each side, premultiplied.
+    pub fn at(&self, side: usize) -> Vec<Pixel> {
+        match self {
+            Self::Raster(bitmap) => bitmap.fitted(side),
+            Self::Vector(drawing) => drawing.at(side),
+        }
     }
 }
 

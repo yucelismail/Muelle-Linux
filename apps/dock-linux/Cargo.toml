@@ -27,5 +27,11 @@ muelle-core.workspace = true
 muelle-desktop = { workspace = true, optional = true }
 muelle-wayland.workspace = true
 muelle-xdg.workspace = true
+# As resvg has it, to know a picture's size before resvg decodes it.
+imagesize = "0.15"
 png = "0.18"
+# Without text, compressed files and system fonts. Pictures inside of SVG
+# files need `raster-images`.
+resvg = { version = "0.51", default-features = false, features = ["raster-images"] }
 rustix = { version = "1", features = ["fs", "process"] }
+thiserror.workspace = true
