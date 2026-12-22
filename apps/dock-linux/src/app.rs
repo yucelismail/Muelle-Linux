@@ -2,14 +2,16 @@
 
 use anyhow::{Context, Result, anyhow};
 use calloop::{EventLoop, signals::Signals};
-use muelle_config::{Config, DockPosition};
+use muelle_config::{Appearance, Config, DockPosition, resolve};
 use muelle_core::{frame::DockEdge, layout::Metrics};
 use muelle_wayland::{Options, Placement, Shell};
 
 use crate::log;
 
 /// Opaque, until the materials of `muelle-config::look` are drawn.
-const COLOR: u32 = 0xFF1C_1C22;
+const DARK: u32 = 0xFF1C_1C22;
+/// The solid color of the light theme on Windows (`apps/dock/src/scene.rs`).
+const LIGHT: u32 = 0xFFE2_E2E4;
 
 /// Shows the dock until a signal or the end of the session.
 pub fn run(signals: Signals) -> Result<()> {
@@ -30,14 +32,76 @@ fn show(event_loop: &mut EventLoop<'static, Shell>, signals: Signals) -> Result<
         })
         .map_err(|error| anyhow!("cannot watch for signals: {error}"))?;
     let config = settings();
+    let appearance = config.appearance;
+    // Before the compositor is asked: the answer may then be there for the
+    // first drawing, which does not wait for it.
+    #[cfg(feature = "dbus")]
+    follow_theme(event_loop, appearance)?;
     let options = Options {
         every_output: config.dock_all_displays,
         placement: Box::new(move |output| placement(&config, output)),
-        color: COLOR,
+        color: color(appearance, false),
         log: log::line,
     };
     Shell::connect(&event_loop.handle(), options)?.run(event_loop)?;
     Ok(())
+}
+
+/// Dark until the desktop says something else, as on Windows.
+fn color(appearance: Appearance, system_light: bool) -> u32 {
+    if resolve(appearance, system_light, false).light {
+        LIGHT
+    } else {
+        DARK
+    }
+}
+
+/// Keeps the docks in the desktop's colors. Without a session bus there is
+/// nothing to follow, and no thread for it.
+#[cfg(feature = "dbus")]
+fn follow_theme(event_loop: &EventLoop<'static, Shell>, appearance: Appearance) -> Result<()> {
+    use calloop::channel::{Event, sync_channel};
+
+    let Some(bus) = muelle_desktop::Bus::session() else {
+        log::line("no session bus: default theme");
+        return Ok(());
+    };
+    let (sender, themes) = sync_channel(1);
+    event_loop
+        .handle()
+        .insert_source(themes, move |event, (), shell| {
+            if let Event::Msg(theme) = event {
+                log::line(&describe(&theme));
+                shell.set_color(color(appearance, theme.light));
+            }
+        })
+        .map_err(|error| anyhow!("cannot watch for the theme: {error}"))?;
+    let send = move |theme| {
+        // An error means that the dock is about to end.
+        let _ = sender.send(theme);
+    };
+    if let Err(error) = muelle_desktop::watch(bus, send, log::line) {
+        log::line(&format!("default theme used: {error}"));
+    }
+    Ok(())
+}
+
+#[cfg(feature = "dbus")]
+fn describe(theme: &muelle_desktop::Theme) -> String {
+    let scheme = if theme.light { "light" } else { "dark" };
+    let accent = theme.accent.map_or_else(
+        || "none".to_owned(),
+        |[red, green, blue]| format!("{red:.2} {green:.2} {blue:.2}"),
+    );
+    let contrast = if theme.high_contrast {
+        "high"
+    } else {
+        "normal"
+    };
+    format!(
+        "desktop theme: {scheme}, accent {accent}, contrast {contrast}, icons {}",
+        theme.icon_theme
+    )
 }
 
 /// A file that cannot be read must not keep the dock from starting; it is
@@ -81,6 +145,38 @@ mod tests {
     use muelle_config::DockDensity;
 
     use super::*;
+
+    #[test]
+    fn the_users_choice_wins_over_the_desktop() {
+        for (appearance, on_dark, on_light) in [
+            (Appearance::Auto, DARK, LIGHT),
+            (Appearance::Light, LIGHT, LIGHT),
+            (Appearance::Dark, DARK, DARK),
+            (Appearance::Frosted, DARK, LIGHT),
+            (Appearance::Clear, DARK, DARK),
+            (Appearance::LiquidGlass, DARK, LIGHT),
+        ] {
+            assert_eq!(color(appearance, false), on_dark, "{appearance:?}");
+            assert_eq!(color(appearance, true), on_light, "{appearance:?}");
+        }
+    }
+
+    #[cfg(feature = "dbus")]
+    #[test]
+    fn the_theme_is_one_line() {
+        let mut theme = muelle_desktop::Theme::default();
+        assert_eq!(
+            describe(&theme),
+            "desktop theme: dark, accent none, contrast normal, icons hicolor"
+        );
+        theme.light = true;
+        theme.accent = Some([0.0, 0.333, 1.0]);
+        theme.high_contrast = true;
+        assert_eq!(
+            describe(&theme),
+            "desktop theme: light, accent 0.00 0.33 1.00, contrast high, icons hicolor"
+        );
+    }
 
     #[test]
     fn the_dock_has_a_place_for_every_pin() {

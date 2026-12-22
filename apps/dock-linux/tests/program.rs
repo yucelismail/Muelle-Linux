@@ -39,6 +39,8 @@ mod linux {
             .env_remove("WAYLAND_DISPLAY")
             .env_remove("WAYLAND_SOCKET")
             .env_remove("JOURNAL_STREAM")
+            // Nor the user's bus. The folder below has none either.
+            .env_remove("DBUS_SESSION_BUS_ADDRESS")
             .env("XDG_RUNTIME_DIR", &folder.0)
             .env("XDG_CONFIG_HOME", &folder.0)
             .env("XDG_STATE_HOME", &folder.0);
@@ -91,10 +93,12 @@ mod linux {
             env!("CARGO_PKG_VERSION")
         );
         let lines: Vec<&str> = log.split_inclusive('\n').collect();
-        assert_eq!(lines.len(), 2, "{log}");
+        let without_bus = usize::from(cfg!(feature = "dbus"));
+        assert_eq!(lines.len(), 2 + without_bus, "{log}");
         assert_eq!(lines[0].len(), "2026-01-02 03:04:05.006".len() + text.len());
         assert!(lines[0].ends_with(&text), "{log}");
-        assert!(lines[1].contains(NO_COMPOSITOR), "{log}");
+        assert_eq!(log.matches("no session bus").count(), without_bus, "{log}");
+        assert!(lines[1 + without_bus].contains(NO_COMPOSITOR), "{log}");
         // Only the reason to end, and only once.
         assert_eq!(errors.lines().count(), 1, "{errors}");
         assert!(errors.starts_with(&format!("muelle: {NO_COMPOSITOR}")));

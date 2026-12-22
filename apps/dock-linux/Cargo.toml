@@ -10,12 +10,19 @@ license.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = ["dbus"]
+# What the desktop tells over D-Bus. Without it the dock has the default
+# theme; that build is there to measure what D-Bus costs (plan-linux.md D-05).
+dbus = ["dep:muelle-desktop"]
+
 [target.'cfg(target_os = "linux")'.dependencies]
 anyhow.workspace = true
 calloop = { version = "0.14", features = ["signals"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 muelle-config.workspace = true
 muelle-core.workspace = true
+muelle-desktop = { workspace = true, optional = true }
 muelle-wayland.workspace = true
 muelle-xdg.workspace = true
 rustix = { version = "1", features = ["process"] }

@@ -2514,6 +2514,7 @@ dependencies = [
  "chrono",
  "muelle-config",
  "muelle-core",
+ "muelle-desktop",
  "muelle-wayland",
  "muelle-xdg",
  "rustix",

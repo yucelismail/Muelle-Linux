@@ -172,6 +172,7 @@ struct Drawn {
     size: (u32, u32),
     bar: Area,
     scale: Scale,
+    color: u32,
 }
 
 struct Dock {
@@ -357,6 +358,18 @@ impl Shell {
 
     pub fn stop(&mut self) {
         self.stopping = true;
+    }
+
+    /// Gives every dock this color, `0xAARRGGBB` and premultiplied: with the
+    /// next drawing, also those that are not shown yet.
+    pub fn set_color(&mut self, color: u32) {
+        if self.options.color == color {
+            return;
+        }
+        self.options.color = color;
+        for dock in &mut self.docks {
+            dock.due = true;
+        }
     }
 
     fn log(&self, text: &str) {
@@ -656,6 +669,7 @@ impl Shell {
             bar: input_area(&dock.geometry, dock.size),
             // Not a newer one: `settle` first finds the size for that.
             scale: dock.fitted.scale,
+            color: options.color,
         };
         if matches!(&dock.buffer, Some((_, last)) if *last == drawn) {
             dock.layer.commit();
@@ -671,7 +685,7 @@ impl Shell {
         let (buffer, canvas) = pool
             .create_buffer(width, height, width * 4, capabilities.pixels.shm())
             .map_err(|error| failed(&error))?;
-        let color = capabilities.pixels.bytes(options.color);
+        let color = capabilities.pixels.bytes(drawn.color);
         let bar = dock.geometry.bar(drawn.size);
         let across =
             drawn.scale.pixels(bar.x) as usize..drawn.scale.pixels(bar.x + bar.width) as usize;
