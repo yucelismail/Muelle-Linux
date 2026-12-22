@@ -98,6 +98,24 @@ impl Picture {
         Self::new(rest, largest, neutral_box)
     }
 
+    /// Colored stripes with a soft edge, as expensive to draw as an icon can
+    /// be: to measure before there are icons.
+    pub fn trial(rest: usize, largest: usize) -> Self {
+        Self::new(rest, largest, |side| {
+            let mut pixels = neutral_box(side);
+            for (index, pixel) in pixels.iter_mut().enumerate() {
+                let (x, y) = (index % side, index / side);
+                let edge = x.min(y).min(side - 1 - x.max(y));
+                let cover = (edge as f32 / side as f32 * 8.0).min(1.0);
+                let stripe = (x + y) * 12 / side % 2 == 0;
+                let color = if stripe { [230, 60, 20] } else { [20, 90, 240] };
+                let part = |part: u8| (f32::from(part) * cover * f32::from(pixel[3]) / 255.0) as u8;
+                *pixel = [part(color[0]), part(color[1]), part(color[2]), part(255)];
+            }
+            pixels
+        })
+    }
+
     /// Whether it was made for these two sizes.
     pub fn is_for(&self, rest: usize, largest: usize) -> bool {
         let grown = self.grown.last().map_or(self.rest.side, |level| level.side);

@@ -2576,6 +2576,7 @@ dependencies = [
  "thiserror 2.0.21",
  "wayland-client",
  "wayland-protocols-plasma",
+ "wayland-protocols-wlr",
 ]
 
 [[package]]

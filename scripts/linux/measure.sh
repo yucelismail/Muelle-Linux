@@ -15,6 +15,10 @@
 #                                     # settings portal on it (bus.sh says how
 #                                     # to build that); without it there is no
 #                                     # bus
+#   scripts/linux/measure.sh --hover   # instead: the frames of magnification,
+#                                     # with 12 icons, about a minute. Needs
+#   cargo build --release -p muelle-linux --features frame-times
+#   cargo build -p muelle-wayland --example pointer
 #
 # Leave the computer alone meanwhile. The values are medians. Everything but
 # the start-up is taken only from the starts that also rested.
@@ -32,11 +36,13 @@
 # Environment: BIN (the program), CONFIG (a config.json to use), RUNS (5),
 # WARM (seconds before the rest is measured, 10), REST (seconds of rest, 30),
 # CHANGES (how often the desktop switches between light and dark before the
-# rest, 0; needs --bus), PORTAL (see bus.sh).
+# rest, 0; needs --bus), PORTAL (see bus.sh), SWEEP (seconds of --hover for
+# each output and pixel format, 10), PINS (icons for --hover, 12), POINTER
+# (see pointer.sh).
 set -euo pipefail
 
 # Relative paths are the caller's, not the repository's.
-for name in BIN CONFIG PORTAL CARGO_TARGET_DIR; do
+for name in BIN CONFIG PORTAL POINTER CARGO_TARGET_DIR; do
   [[ -z ${!name:-} ]] || printf -v "$name" %s "$(realpath -m -- "${!name}")"
 done
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
@@ -46,19 +52,23 @@ source spikes/linux/isolate.sh
 source scripts/linux/sway.sh
 # shellcheck source=scripts/linux/bus.sh
 source scripts/linux/bus.sh
+# shellcheck source=scripts/linux/pointer.sh
+source scripts/linux/pointer.sh
 
-FULL=0 WITH_BUS=0
+FULL=0 WITH_BUS=0 HOVER=0
 for option in "$@"; do
   case $option in
     --full) FULL=1 ;;
     --bus) WITH_BUS=1 ;;
+    --hover) HOVER=1 ;;
     *)
-      echo "usage: scripts/linux/measure.sh [--full] [--bus]" >&2
+      echo "usage: scripts/linux/measure.sh [--full] [--bus] | --hover" >&2
       exit 2
       ;;
   esac
 done
 BIN=$(realpath -m -- "${BIN:-${CARGO_TARGET_DIR:-target}/release/muelle-linux}")
+SWEEP=${SWEEP:-10} PINS=${PINS:-12}
 RUNS=${RUNS:-5} WARM=${WARM:-10} REST=${REST:-30} CHANGES=${CHANGES:-0}
 [[ $RUNS =~ ^[1-9][0-9]*$ && $REST =~ ^[1-9][0-9]*$ && $WARM =~ ^[0-9]+$ ]] || {
   echo "RUNS and REST must be whole numbers above 0, WARM a whole number" >&2
@@ -101,6 +111,61 @@ shown() { grep -q "dock shown" "$LOG" 2>/dev/null; }
 
 # Runs and nanoseconds of all threads so far.
 schedule() { cat "/proc/$DOCK"/task/*/schedstat | awk '{runs += $3; ns += $1} END {print runs, ns}'; }
+
+# Moves a pointer over the dock and prints how long its frames took, by its
+# own account: from the event that lets a frame come to its commit.
+hover() { # mode, scale, pixel format
+  local width height before after output memory format=()
+  read -r width height <<<"$(python3 -c '
+import sys
+width, height = sys.argv[1].split("@")[0].split("x")
+print(*(round(int(side) / float(sys.argv[2])) for side in (width, height)))' "$1" "$2")"
+  output=$(ipc -t get_outputs | python3 -c 'import json, sys; print(json.load(sys.stdin)[0]["name"])')
+  ipc -- output "$output" mode --custom "$1" scale "$2" >/dev/null
+  start_pointer "$WORK" "$width" "$height"
+  pointer move 1 1
+  python3 -c 'import json, sys; print(json.dumps({"pinned": [str(i) for i in range(int(sys.argv[1]))]}))' "$PINS" \
+    >"$WORK/home/muelle/config.json"
+  rm -f "$LOG"
+  if [[ $3 == ARGB8888 ]]; then format=(MUELLE_ARGB8888=1); fi
+  isolated_bg env "${OWN_HOME[@]}" "${format[@]}" WAYLAND_DISPLAY="$DISPLAY_SOCKET" "$BIN" \
+    2>>"$WORK/errors"
+  DOCK=$ISO_LAST
+  eventually shown || {
+    echo "the dock did not appear" >&2
+    exit 1
+  }
+  sleep 1
+  before=$(schedule)
+  # Along the whole bar of 12 icons, up and down too.
+  pointer_starts sweep $((width / 2 - 360)) $((height - 20)) $((width / 2 + 360)) $((height - 60)) "$SWEEP"
+  pointer_ends $((SWEEP + 5))
+  after=$(schedule)
+  memory=$(LC_ALL=C awk '/^[0-9a-f]+-/ {shm = /\/memfd:|\/dev\/shm\//}
+    /^Private_(Clean|Dirty):/ && !shm {private += $2} /^Rss:/ && shm {rss += $2}
+    END {printf "private %.2f MiB, shm %.2f MiB", private / 1024, rss / 1024}' "/proc/$DOCK/smaps")
+  kill "$DOCK"
+  wait "$DOCK"
+  grep -q "buffer .* $3" "$LOG" || echo "not drawn as $3"
+  echo "$1 at $2, $3: $(grep -o 'frame times: .*' "$LOG" || echo 'nothing measured: build with --features frame-times')"
+  # shellcheck disable=SC2086 # two numbers each
+  python3 - "$SWEEP" $before $after <<'PY'
+import sys
+seconds, *numbers = map(int, sys.argv[1:])
+print(f"  CPU {(numbers[3] - numbers[1]) / 1e7 / seconds:.1f} % of one core", end="; ")
+PY
+  echo "$memory"
+}
+
+if [[ $HOVER == 1 ]]; then
+  echo "$(sway --version), headless, pixman; power profile $(powerprofilesctl get 2>/dev/null || echo unknown)," \
+    "governor $(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null || echo unknown)"
+  for format in ABGR8888 ARGB8888; do
+    hover 1920x1080@60Hz 1 $format
+    hover 3840x2160@144Hz 2 $format
+  done
+  exit
+fi
 
 for run in $(seq "$RUNS"); do
   rm -f "$LOG"

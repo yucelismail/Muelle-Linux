@@ -104,6 +104,7 @@ fn drawing(appearance: Appearance, desktop: Rc<Desktop>) -> Draw {
     // Until icons are looked up (plan-linux.md §11, Phase 2), all of them
     // are the box that later stands for one that is missing.
     let mut boxes: Vec<Picture> = Vec::new();
+    let mut trials: Vec<Picture> = Vec::new();
     Box::new(move |canvas| {
         desktop.blur.set(canvas.blur);
         let look = desktop.look(appearance);
@@ -135,14 +136,22 @@ fn drawing(appearance: Appearance, desktop: Rc<Desktop>) -> Draw {
             order: scene.order,
         };
         let sides = canvas.icon_sides;
-        let picture = neutral(&mut boxes, (sides.0 as usize, sides.1 as usize));
-        for &(item, place) in canvas.items {
+        let sides = (sides.0 as usize, sides.1 as usize);
+        if cfg!(feature = "frame-times") {
+            // One for each icon, as there will be.
+            trials.retain(|trial| trial.is_for(sides.0, sides.1));
+            let trial = || Picture::trial(sides.0, sides.1);
+            trials.resize_with(canvas.items.len(), trial);
+        }
+        for (index, &(item, place)) in canvas.items.iter().enumerate() {
             if matches!(item, Item::Icon { .. }) {
                 let place = Place {
                     x: place.x,
                     y: place.y,
                     side: place.width,
                 };
+                let trial = trials.get(index);
+                let picture = trial.unwrap_or_else(|| neutral(&mut boxes, sides));
                 picture.draw(&mut target, place);
             }
         }

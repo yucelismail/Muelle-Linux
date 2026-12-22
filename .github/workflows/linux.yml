@@ -35,12 +35,18 @@ jobs:
       - run: cargo clippy -p muelle-core -p muelle-config -p muelle-weather -p muelle-xdg -p muelle-wayland -p muelle-desktop -p muelle-linux --all-targets -- -D warnings
       # The dock without D-Bus, which measures what D-Bus costs.
       - run: cargo clippy -p muelle-linux --no-default-features --all-targets -- -D warnings
+      # And the one that measures its frames.
+      - run: cargo clippy -p muelle-linux --features frame-times --all-targets -- -D warnings
       - run: cargo test --workspace
       - run: cargo test -p muelle-linux --no-default-features
       - run: cargo check --workspace --all-targets
       - run: cargo build -p muelle-linux
       - run: cargo build -p muelle-desktop --example fake-portal
+      - run: cargo build -p muelle-wayland --example pointer
       - run: scripts/linux/test-headless.sh
       - run: scripts/linux/test-geometry.sh
       - run: scripts/linux/test-theme.sh
       - run: scripts/linux/test-glass.sh
+      - run: scripts/linux/test-hover.sh
+        env:
+          TIMES: 200

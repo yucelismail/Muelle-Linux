@@ -23,3 +23,7 @@ thiserror.workspace = true
 wayland-client = "0.31"
 # KWin's blur; the other protocols come with smithay-client-toolkit.
 wayland-protocols-plasma = { version = "0.3", features = ["client"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# The virtual pointer of examples/pointer.rs.
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
