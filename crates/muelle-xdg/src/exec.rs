@@ -141,6 +141,22 @@ pub(crate) fn command_lines(
         .collect()
 }
 
+/// The first word of an `Exec` value, with the same quotes, escapes and
+/// field codes understood as the rest of it. `None` when the value has no
+/// word, or when the word holds a field code and so is not a program to look
+/// for.
+pub(crate) fn first_word(exec: &str) -> Option<String> {
+    let argument = split(exec).ok()?.into_iter().next()?;
+    let mut program = String::new();
+    for part in &argument.parts {
+        match part {
+            Part::Text(text) => program.push_str(text),
+            Part::Code(_) => return None,
+        }
+    }
+    (!program.is_empty()).then_some(program)
+}
+
 /// `files` go to the argument at `file_index`.
 fn expand(
     arguments: &[Argument],

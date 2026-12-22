@@ -324,3 +324,7 @@ fn files_up_to_the_size_limit_are_read() -> Result<(), Box<dyn std::error::Error
     assert!(matches!(missing, Err(EntryError::Io(_))));
     Ok(())
 }
+
+// File modes, links and `PATH` as Linux has them.
+#[cfg(unix)]
+mod installed;

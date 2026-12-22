@@ -6,8 +6,9 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    ffi::OsString,
-    fs::File,
+    env,
+    ffi::{OsStr, OsString},
+    fs::{self, File},
     io::{self, Read},
     path::{Path, PathBuf},
 };
@@ -121,6 +122,27 @@ impl DesktopEntry {
         !self.hidden && !self.no_display && self.belongs_to(current_desktop)
     }
 
+    /// Whether the entry's program really is installed: what `TryExec` names,
+    /// if it is there, and also the first word of `Exec`. An `Exec` that
+    /// cannot be read is not installed; without one the entry has to be
+    /// `DBusActivatable`. `path` is the value of the `PATH` variable; the
+    /// environment is not read.
+    #[must_use]
+    pub fn is_installed(&self, path: &OsStr) -> bool {
+        let installed = |program: &str| program_installed(program, path);
+        if self
+            .try_exec
+            .as_deref()
+            .is_some_and(|name| !installed(name))
+        {
+            return false;
+        }
+        let Some(exec) = self.exec.as_deref() else {
+            return self.dbus_activatable;
+        };
+        exec::first_word(exec).is_some_and(|program| installed(&program))
+    }
+
     /// The first desktop named in either list decides.
     fn belongs_to(&self, current_desktop: &str) -> bool {
         let only = self.only_show_in.as_deref();
@@ -196,6 +218,41 @@ fn actions(
         });
     }
     actions
+}
+
+/// Whether `program` is installed: an absolute path is checked where it is,
+/// a bare name is looked up in the folders of `path` in order, and any other
+/// relative path counts as not installed.
+fn program_installed(program: &str, path: &OsStr) -> bool {
+    let program = Path::new(program);
+    if program.is_absolute() {
+        runnable(program)
+    } else if program.components().count() != 1 {
+        false
+    } else {
+        env::split_paths(path)
+            .filter(|folder| !folder.as_os_str().is_empty())
+            .any(|folder| runnable(&folder.join(program)))
+    }
+}
+
+/// A regular file this user may execute, a link followed. On
+/// Windows a regular file is enough.
+fn runnable(path: &Path) -> bool {
+    let Ok(metadata) = fs::metadata(path) else {
+        return false;
+    };
+    if !metadata.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        rustix::fs::access(path, rustix::fs::Access::EXEC_OK).is_ok()
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
 }
 
 /// The raw values of a group, by key and locale tag (empty without one).
