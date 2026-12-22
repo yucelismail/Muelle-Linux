@@ -212,13 +212,13 @@ fn drawing(
         };
         let sides = canvas.icon_sides;
         let sides = (sides.0 as usize, sides.1 as usize);
-        if cfg!(feature = "frame-times") {
-            // For what has no icon: as expensive as one.
+        let mut gallery = gallery.borrow_mut();
+        if cfg!(feature = "frame-times") && gallery.is_empty() {
+            // As expensive to draw as icons, where there are none.
             trials.retain(|trial| trial.is_for(sides.0, sides.1));
             let trial = || Picture::trial(sides.0, sides.1);
             trials.resize_with(canvas.items.len(), trial);
         }
-        let mut gallery = gallery.borrow_mut();
         gallery.need(sides);
         for (index, (&(_, place), &slot)) in canvas.items.iter().zip(slots.iter()).enumerate() {
             if slot != Slot::Separator {

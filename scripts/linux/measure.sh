@@ -117,10 +117,18 @@ shown() { grep -q "dock shown" "$LOG" 2>/dev/null; }
 # Runs and nanoseconds of all threads so far.
 schedule() { cat "/proc/$DOCK"/task/*/schedstat | awk '{runs += $3; ns += $1} END {print runs, ns}'; }
 
+shown_icons() { grep -q "icons shown" "$LOG" 2>/dev/null; }
+
+held() {
+  LC_ALL=C awk '/^[0-9a-f]+-/ {shm = /\/memfd:|\/dev\/shm\//}
+    /^Private_(Clean|Dirty):/ && !shm {private += $2} /^Rss:/ && shm {rss += $2}
+    END {printf "private %.2f MiB, shm %.2f MiB", private / 1024, rss / 1024}' "/proc/$DOCK/smaps"
+}
+
 # Moves a pointer over the dock and prints how long its frames took, by its
 # own account: from the event that lets a frame come to its commit.
 hover() { # mode, scale, pixel format
-  local width height before after output memory format=()
+  local width height before after output rest memory format=()
   read -r width height <<<"$(python3 -c '
 import sys
 width, height = sys.argv[1].split("@")[0].split("x")
@@ -142,15 +150,20 @@ print(*(round(int(side) / float(sys.argv[2])) for side in (width, height)))' "$1
     echo "the dock did not appear" >&2
     exit 1
   }
-  sleep 1
+  if [[ -n ${CONFIG:-} ]]; then
+    eventually shown_icons || {
+      echo "the icons did not appear" >&2
+      exit 1
+    }
+  fi
+  sleep 2
+  rest=$(held)
   before=$(schedule)
   # Along the whole bar of 12 icons, up and down too.
   pointer_starts sweep $((width / 2 - 360)) $((height - 20)) $((width / 2 + 360)) $((height - 60)) "$SWEEP"
   pointer_ends $((SWEEP + 5))
   after=$(schedule)
-  memory=$(LC_ALL=C awk '/^[0-9a-f]+-/ {shm = /\/memfd:|\/dev\/shm\//}
-    /^Private_(Clean|Dirty):/ && !shm {private += $2} /^Rss:/ && shm {rss += $2}
-    END {printf "private %.2f MiB, shm %.2f MiB", private / 1024, rss / 1024}' "/proc/$DOCK/smaps")
+  memory=$(held)
   kill "$DOCK"
   wait "$DOCK"
   grep -q "buffer .* $3" "$LOG" || echo "not drawn as $3"
@@ -161,7 +174,7 @@ import sys
 seconds, *numbers = map(int, sys.argv[1:])
 print(f"  CPU {(numbers[3] - numbers[1]) / 1e7 / seconds:.1f} % of one core", end="; ")
 PY
-  echo "$memory"
+  echo "at rest $rest; after growing $memory"
 }
 
 if [[ $HOVER == 1 ]]; then
@@ -195,6 +208,9 @@ for run in $(seq "$RUNS"); do
     done
     sleep "$WARM"
   fi
+  # A dock without icons never says so.
+  if [[ -n ${CONFIG:-} ]]; then eventually shown_icons || true; fi
+  grep -m 1 'icons shown' "$LOG" >"$WORK/icons-$run" || true
   before=$(schedule)
   [[ $before != "0 0" ]] || {
     echo "this kernel does not count run times (/proc/<pid>/schedstat)" >&2
@@ -222,7 +238,7 @@ python3 - "$WORK" "$RUNS" "$(stat -Lc %s "$BIN")" <<'PY'
 import datetime, re, statistics, sys
 
 folder, count, size = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
-starts, rests, memory, threads, files, shown = [], [], [], [], [], ""
+starts, icons, rests, memory, threads, files, shown = [], [], [], [], [], [], ""
 
 
 def read(name):
@@ -238,6 +254,8 @@ for run in range(1, count + 1):
     started, line, rest, before, after = read(f"run-{run}").split("|")
     starts.append((moment(line[:23]) - moment(started)).total_seconds() * 1000)
     shown = line[24:]
+    if line := read(f"icons-{run}"):
+        icons.append((moment(line[:23]) - moment(started)).total_seconds() * 1000)
     if not int(rest):
         continue
     runs, ns = (int(b) - int(a) for a, b in zip(before.split(), after.split()))
@@ -272,6 +290,8 @@ def row(name, value, limit):
 print(f"{shown}; {count} starts, {len(rests)} x {rests[0][0]} s of rest\n")
 row("", "median", "limit (§10.1)")
 row("Start-up to the first frame", f"{statistics.median(starts):.0f} ms (max {max(starts):.0f})", "< 250 ms warm")
+if icons:
+    row("All icons drawn", f"{statistics.median(icons):.0f} ms (max {max(icons):.0f})", "< 2000 ms")
 row("Private memory, without shm", f"{median('private'):.2f} MiB", "<= 16 MiB")
 row("PSS, without shm", f"{median('pss'):.2f} MiB", "< 25 MiB")
 row("shm resident / its PSS", f"{median('shm'):.2f} / {median('shm_pss'):.2f} MiB", "")

@@ -148,10 +148,15 @@ impl Gallery {
         self.start_next();
     }
 
+    /// Whether no app has an icon to look for.
+    pub fn is_empty(&self) -> bool {
+        self.icons.iter().all(Option::is_none)
+    }
+
     /// A dock is about to be drawn with pictures of these sizes. The first
     /// time this waits a moment for them.
     pub fn need(&mut self, sides: Sides) {
-        if self.icons.is_empty() {
+        if self.is_empty() {
             return;
         }
         if let Some(set) = self.sets.iter_mut().find(|set| set.sides == sides) {
