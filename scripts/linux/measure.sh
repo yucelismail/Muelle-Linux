@@ -11,7 +11,8 @@
 #   scripts/linux/measure.sh --full   # about 4 minutes: 5 rests, for the end
 #                                     # of a phase
 #
-# Leave the computer alone meanwhile. The values are medians.
+# Leave the computer alone meanwhile. The values are medians. Everything but
+# the start-up is taken only from the starts that also rested.
 #
 # How to read it:
 # - Private memory is Private_Clean + Private_Dirty. The buffers shared with
@@ -27,6 +28,10 @@
 # WARM (seconds before the rest is measured, 10), REST (seconds of rest, 30).
 set -euo pipefail
 
+# Relative paths are the caller's, not the repository's.
+for name in BIN CONFIG CARGO_TARGET_DIR; do
+  [[ -z ${!name:-} ]] || printf -v "$name" %s "$(realpath -m -- "${!name}")"
+done
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 # shellcheck source=spikes/linux/isolate.sh
 source spikes/linux/isolate.sh
@@ -44,6 +49,10 @@ case ${1:-} in
 esac
 BIN=$(realpath "${BIN:-${CARGO_TARGET_DIR:-target}/release/muelle-linux}")
 RUNS=${RUNS:-5} WARM=${WARM:-10} REST=${REST:-30}
+[[ $RUNS =~ ^[1-9][0-9]*$ && $REST =~ ^[1-9][0-9]*$ ]] || {
+  echo "RUNS and REST must be whole numbers above 0" >&2
+  exit 2
+}
 [[ -x $BIN ]] || {
   echo "no program at $BIN; run: cargo build --release -p muelle-linux" >&2
   exit 1
@@ -80,7 +89,7 @@ for run in $(seq "$RUNS"); do
   }
   rest=0
   if [[ $FULL == 1 || $run == "$RUNS" ]]; then rest=$REST; fi
-  if [[ $rest != 0 ]]; then sleep "$WARM"; else sleep 2; fi
+  if [[ $rest != 0 ]]; then sleep "$WARM"; fi
   before=$(schedule)
   [[ $before != "0 0" ]] || {
     echo "this kernel does not count run times (/proc/<pid>/schedstat)" >&2
@@ -122,9 +131,10 @@ for run in range(1, count + 1):
     started, line, rest, before, after = read(f"run-{run}").split("|")
     starts.append((moment(line[:23]) - moment(started)).total_seconds() * 1000)
     shown = line[24:]
-    if int(rest):
-        runs, ns = (int(b) - int(a) for a, b in zip(before.split(), after.split()))
-        rests.append((int(rest), runs, ns / 1e6))
+    if not int(rest):
+        continue
+    runs, ns = (int(b) - int(a) for a, b in zip(before.split(), after.split()))
+    rests.append((int(rest), runs, ns / 1e6))
     sums = dict.fromkeys(["private", "pss", "shm", "shm_pss"], 0)
     shared = False
     for line in read(f"smaps-{run}").splitlines():
@@ -155,13 +165,13 @@ def row(name, value, limit):
 print(f"{shown}; {count} starts, {len(rests)} x {rests[0][0]} s of rest\n")
 row("", "median", "limit (§10.1)")
 row("Start-up to the first frame", f"{statistics.median(starts):.0f} ms (max {max(starts):.0f})", "< 250 ms warm")
-row("Private memory, without shm", f"{median('private'):.2f} MB", "<= 16 MB")
-row("PSS, without shm", f"{median('pss'):.2f} MB", "< 25 MB")
-row("shm mapped / its PSS", f"{median('shm'):.2f} / {median('shm_pss'):.2f} MB", "")
+row("Private memory, without shm", f"{median('private'):.2f} MiB", "<= 16 MiB")
+row("PSS, without shm", f"{median('pss'):.2f} MiB", "< 25 MiB")
+row("shm resident / its PSS", f"{median('shm'):.2f} / {median('shm_pss'):.2f} MiB", "")
 row("CPU at rest", f"{statistics.median(r[2] for r in rests):.2f} ms (max {max(r[2] for r in rests):.2f})", "0 ms over 30 s")
 row("Wake-ups at rest", f"{statistics.median(r[1] for r in rests):.0f} (max {max(r[1] for r in rests)})", "0")
-names = threads[-1].split(",")
-row("Threads", f"{len(names)} ({', '.join(names)})", "<= 6")
+names = max((line.split(",") for line in threads), key=len)
+row("Threads (most seen)", f"{len(names)} ({', '.join(names)})", "<= 6")
 row("Open files", f"{statistics.median(files):.0f}", "<= 64")
-row("Program", f"{size / 1e6:.2f} MB", "< 8 MB")
+row("Program", f"{size / 2**20:.2f} MiB", "< 8 MiB")
 PY

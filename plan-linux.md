@@ -1349,16 +1349,16 @@ Still open: only a few real applications were matched; Steam, Wine and AppImage 
 
 ### Phase 2 (in progress)
 
-Baseline of the first surface (2026-12-22): one plain 66x66 bar at scale 1, `ARGB8888`, without icons, text, D-Bus or animation. `scripts/linux/measure.sh`, 5 starts and one rest of 30 s, headless Sway 1.11 with pixman, Ubuntu 26.04, power profile balanced, governor powersave:
+Baseline of the first surface (2026-12-22): one plain 66x66 bar at scale 1, `ARGB8888`, without icons, text, D-Bus or animation. `scripts/linux/measure.sh`, 5 starts, the last one with 10 s of warm-up and 30 s of rest, from which all rows but the first are taken; headless Sway 1.11 with pixman, Ubuntu 26.04, power profile balanced, governor powersave:
 
 | Row of §10.1 | Median | Limit |
 |---|---|---|
-| Start-up to the first frame | 13 ms | < 250 ms warm |
-| Private memory, without shm | 1.09 MB | ≤ 16 MB |
-| PSS, without shm | 1.10 MB | < 25 MB |
+| Start-up to the first frame | 15 ms | < 250 ms warm |
+| Private memory, without shm | 1.03 MiB | ≤ 16 MB |
+| PSS, without shm | 1.04 MiB | < 25 MB |
 | CPU and wake-ups in 30 s of rest | 0 ms, 0 | 0, 0 |
 | Threads / open files | 2 / 9 | ≤ 6 / ≤ 64 |
-| Program | 1.10 MB | < 8 MB |
+| Program | 1.05 MiB | < 8 MB |
 
 The reserved space is the dock's thickness plus the gap to windows; Sway 1.11 and KWin 6.6 both add the margin to the edge themselves. Space is reserved even when the settings hide the dock, because hiding comes with Phase 4.
 

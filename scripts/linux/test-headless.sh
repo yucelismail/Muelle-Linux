@@ -15,6 +15,10 @@
 # the logs).
 set -euo pipefail
 
+# Relative paths are the caller's, not the repository's.
+for name in BIN LOGS CARGO_TARGET_DIR; do
+  [[ -z ${!name:-} ]] || printf -v "$name" %s "$(realpath -m -- "${!name}")"
+done
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 # shellcheck source=spikes/linux/isolate.sh
 source spikes/linux/isolate.sh
@@ -38,7 +42,7 @@ WORK=$(mktemp -d)
 cleanup_work() {
   if [[ -n ${LOGS:-} ]]; then
     mkdir -p "$LOGS"
-    cp "$WORK"/*.log "$LOGS"/ 2>/dev/null || true
+    cp "$WORK"/*.log "$LOG" "$LOGS"/ 2>/dev/null || true
   fi
   rm -rf "$WORK"
 }
@@ -72,9 +76,10 @@ begin() {
 }
 
 equals() { # expected, command
-  local expected=$1
+  local expected=$1 got
   shift
-  [[ $("$@") == "$expected" ]]
+  # A command that fails must not pass for one that prints nothing.
+  got=$("$@") && [[ $got == "$expected" ]]
 }
 
 expect() { # expected, command
@@ -236,7 +241,7 @@ expect "" outputs
 sleep 1
 alive || fail "the dock ended"
 before=$(runs)
-sleep 1
+sleep 2
 [[ $before == "$(runs)" ]] || fail "the dock is busy without an output"
 ipc create_output >/dev/null
 expect 3 shown
@@ -251,7 +256,10 @@ start_dock '{}'
 expect 1 shown
 HOST='' OTHER=''
 for name in $(outputs); do
-  if [[ $(bar "$name") == none ]]; then OTHER=$name; else HOST=$name; fi
+  case $(bar "$name") in
+    none) OTHER=$name ;;
+    "${BAR}x${BAR}+"*) HOST=$name ;;
+  esac
 done
 [[ -n $HOST && -n $OTHER ]] || fail "not exactly one dock on two outputs"
 ipc output "$HOST" unplug >/dev/null
@@ -279,6 +287,8 @@ while chunk := client.recv(4096):
     data += chunk
     while len(data) >= 8:
         target, word = struct.unpack("=II", data[:8])
+        if len(data) < word >> 16:
+            break
         body, data = data[8:word >> 16], data[word >> 16:]
         if target == 1 and word & 0xFFFF == 1:
             for name, interface in enumerate([b"wl_compositor", b"wl_shm"], 1):

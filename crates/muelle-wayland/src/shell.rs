@@ -3,7 +3,7 @@
 use std::time::Instant;
 
 use calloop::{
-    EventLoop, LoopHandle,
+    EventLoop, LoopHandle, RegistrationToken,
     timer::{TimeoutAction, Timer},
 };
 use calloop_wayland_source::WaylandSource;
@@ -147,7 +147,7 @@ pub struct Shell {
     pool: SlotPool,
     docks: Vec<Dock>,
     retry: Retry,
-    retry_pending: bool,
+    retry_timer: Option<RegistrationToken>,
     stopping: bool,
     failure: Option<Error>,
 }
@@ -180,7 +180,7 @@ impl Shell {
             pool,
             docks: Vec::new(),
             retry: Retry::default(),
-            retry_pending: false,
+            retry_timer: None,
             stopping: false,
             failure: None,
         };
@@ -228,9 +228,28 @@ impl Shell {
         self.output_state.info(output?)?.name
     }
 
-    /// Creates the docks that should exist and do not.
-    fn add_missing(&mut self) {
-        let outputs: Vec<WlOutput> = self.output_state.outputs().collect();
+    /// An output came or went (`gone`). Whatever closed a dock before may no
+    /// longer hold, so this is no failed attempt and there is nothing to wait
+    /// for.
+    fn outputs_changed(&mut self, gone: Option<&WlOutput>) {
+        if let Some(timer) = self.retry_timer.take() {
+            self.handle.remove(timer);
+        }
+        self.retry.reset();
+        self.add_missing(gone);
+    }
+
+    /// Creates the docks that should exist and do not. The list of outputs
+    /// may still hold the one that is just going away.
+    fn add_missing(&mut self, gone: Option<&WlOutput>) {
+        if self.stopping {
+            return;
+        }
+        let outputs: Vec<WlOutput> = self
+            .output_state
+            .outputs()
+            .filter(|output| Some(output) != gone)
+            .collect();
         if self.options.every_output {
             for output in outputs {
                 // Without its information an output is still to be announced
@@ -275,7 +294,7 @@ impl Shell {
     }
 
     fn put_back_later(&mut self, closed: &Dock) {
-        if self.retry_pending {
+        if self.stopping || self.retry_timer.is_some() {
             return;
         }
         let Some(delay) = self.retry.after(closed.created.elapsed()) else {
@@ -284,12 +303,12 @@ impl Shell {
         };
         let timer = Timer::from_duration(delay);
         let source = self.handle.insert_source(timer, |_, (), shell| {
-            shell.retry_pending = false;
-            shell.add_missing();
+            shell.retry_timer = None;
+            shell.add_missing(None);
             TimeoutAction::Drop
         });
         match source {
-            Ok(_) => self.retry_pending = true,
+            Ok(timer) => self.retry_timer = Some(timer),
             Err(error) => self.fail(Error::Loop(error.error)),
         }
     }
@@ -353,8 +372,8 @@ fn buffer_size(configured: (u32, u32), requested: (u32, u32)) -> Option<(i32, i3
 
 impl LayerShellHandler for Shell {
     fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface) {
-        // An output that goes away closes its surface first, so the dock is
-        // not put back at once: by the time of the retry the list is right.
+        // Not put back at once: an output that goes away closes its surface
+        // first, and `output_destroyed` then settles it.
         if let Some(index) = self.docks.iter().position(|dock| &dock.layer == layer) {
             let dock = self.docks.swap_remove(index);
             self.log("the compositor closed the dock");
@@ -370,7 +389,8 @@ impl LayerShellHandler for Shell {
         configure: LayerSurfaceConfigure,
         _: u32,
     ) {
-        if let Some(index) = self.docks.iter().position(|dock| &dock.layer == layer)
+        if !self.stopping
+            && let Some(index) = self.docks.iter().position(|dock| &dock.layer == layer)
             && let Err(error) = self.draw(index, configure.new_size)
         {
             self.fail(error);
@@ -392,11 +412,14 @@ impl CompositorHandler for Shell {
             format!("{}x{}", buffer.stride() / 4, buffer.height())
         });
         let output = dock.output.clone();
-        let name = self.output_name(output.as_ref());
+        let name = match &output {
+            Some(_) => self.output_name(output.as_ref()),
+            None => Some("chosen by the compositor".to_owned()),
+        };
         // `scripts/linux/measure.sh` takes the start-up time from this line.
         self.log(&format!(
             "dock shown; output {}; {size} ARGB8888",
-            name.as_deref().unwrap_or("chosen by the compositor")
+            name.as_deref().unwrap_or("without a name")
         ));
     }
 
@@ -443,8 +466,7 @@ impl OutputHandler for Shell {
     }
 
     fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlOutput) {
-        self.retry.reset();
-        self.add_missing();
+        self.outputs_changed(None);
     }
 
     fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlOutput) {}
@@ -452,6 +474,7 @@ impl OutputHandler for Shell {
     fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, output: WlOutput) {
         self.docks
             .retain(|dock| dock.output.as_ref() != Some(&output));
+        self.outputs_changed(Some(&output));
     }
 }
 
