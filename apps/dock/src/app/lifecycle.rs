@@ -308,6 +308,7 @@ pub fn run() -> Result<()> {
             taskbar_repaired: None,
             edge_free: false,
             fullscreen: false,
+            behind_lock_screen: false,
             smart_hidden: false,
             peek_until: None,
             moving_since: None,
@@ -408,6 +409,9 @@ pub fn run() -> Result<()> {
         let _ = SetConsoleCtrlHandler(None, false);
         let _ = SetConsoleCtrlHandler(Some(on_console_ctrl), true);
 
+        // Replace any broken `shell:AppsFolder\Microsoft.Windows.Explorer` pin
+        // imported before File Explorer was excluded from targetless shortcuts.
+        app.migrate_legacy_explorer_pin();
         // Apps uninstalled while Muelle was closed leave the dock.
         muelle_shell::log::line("inicio: aplicaciones y anclajes");
         if app.prune_missing_apps() {

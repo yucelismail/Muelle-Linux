@@ -6,6 +6,89 @@ copies the section of the version being published into the GitHub release.
 Cada versión lista sus cambios en inglés y en español. El flujo de publicación
 copia la sección de la versión que se publica a la release de GitHub.
 
+## [Unreleased]
+
+### English
+
+- The mascot has a new act on the Dock: it puts on pixel sunglasses, which
+  drop onto its face and catch the light, and nods to a beat before taking
+  them off. The girl wears heart-shaped ones, and the capybara gets a yuzu on
+  its head and sways slowly with its eyes closed. Like the other acts, it
+  runs in the compositor and costs nothing between acts.
+
+- On the website, the row of mascots to pick from plays the same act, one
+  after another, drawn from the Dock's own art and timeline.
+
+### Español
+
+- La mascota tiene una acción nueva en el Dock: se pone unas gafas de sol
+  pixeladas, que le caen sobre la cara y brillan, y mueve la cabeza al ritmo
+  antes de quitárselas. La chica lleva unas de corazón, y a la capibara le
+  cae un yuzu en la cabeza y se balancea despacio con los ojos cerrados.
+  Como las demás acciones, la anima el compositor y no gasta nada entre
+  acción y acción.
+
+- En la web, la fila de mascotas para elegir hace la misma acción, una tras
+  otra, con el mismo dibujo y la misma animación que el Dock.
+
+## [0.1.48]
+
+### English
+
+- Telegram Desktop and AyuGram open from the Dock again. Muelle started apps
+  with their path in lowercase, and apps that tell their running copy by its
+  exact path, as Telegram does, took it for another one and failed to start.
+  Apps now start with their path as it is on disk (#300, #302).
+
+- File Explorer pinned on the Windows taskbar no longer adds a second
+  Explorer icon to the Dock that keeps bouncing for ten seconds; an existing
+  one turns into the Dock's own Explorer. Explorer also stops bouncing as soon
+  as its window opens (#301).
+
+- Typing in Start no longer moves the search panel far to the right. With
+  Start aligned to the left, Muelle centred Windows Search on the display;
+  it now opens where Windows puts it, next to Start.
+
+- The menu bar no longer stays a flat dark colour after signing in. When the
+  lock screen still covered the desktop as Muelle started, the bar's glass
+  sampled nothing; it is sampled again once the desktop shows.
+
+- The reversible scene in the website is clearer on phones: fewer Dock icons
+  keep the mockup readable, and the Dock uses the same glass surface as the
+  header.
+
+- The website is now consistently dark and no longer switches themes with the
+  browser or operating system preference.
+
+### Español
+
+- Telegram Desktop y AyuGram vuelven a abrirse desde el Dock. Muelle abría
+  las apps con su ruta en minúsculas, y las apps que reconocen su copia
+  abierta por la ruta exacta, como Telegram, la tomaban por otra y no
+  llegaban a abrirse. Ahora se abren con la ruta tal como está en el disco
+  (#300, #302).
+
+- El Explorador de archivos anclado en la barra de Windows ya no añade al
+  Dock un segundo icono del Explorador que rebota diez segundos; el que ya
+  estaba pasa a ser el Explorador propio del Dock. El Explorador también deja
+  de rebotar en cuanto se abre su ventana (#301).
+
+- Escribir en Inicio ya no desplaza el panel de búsqueda muy a la derecha.
+  Con Inicio alineado a la izquierda, Muelle centraba la Búsqueda de Windows
+  en la pantalla; ahora se abre donde la pone Windows, junto a Inicio.
+
+- La barra superior ya no se queda de un color oscuro plano al iniciar
+  sesión. Si la pantalla de bloqueo aún tapaba el escritorio cuando Muelle
+  arrancaba, el cristal de la barra no captaba el fondo; ahora vuelve a
+  captarlo en cuanto se ve el escritorio.
+
+- La escena reversible del sitio web se lee mejor en teléfonos: menos iconos
+  mantienen el Dock ilustrativo legible y usa la misma superficie de cristal
+  que el Dock del encabezado.
+
+- El sitio web ahora mantiene siempre el modo oscuro y ya no cambia de tema
+  según la preferencia del navegador o del sistema.
+
 ## [0.1.47]
 
 ### English

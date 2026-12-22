@@ -672,6 +672,10 @@ struct Bounce {
     start: Instant,
     /// Seconds after `start` when bouncing ends. `None` means until the app opens a window.
     until: Option<f32>,
+    /// True for a bounce started by clicking to open an app. Even when a cap is
+    /// pre-set (e.g. an already-running process with no window yet, such as
+    /// `explorer.exe`), opening a window finishes the bounce on the current hop.
+    launching: bool,
 }
 
 /// State that determines the scene; recomposition is unnecessary if it is unchanged.
@@ -853,6 +857,10 @@ pub(crate) struct App {
     /// onto another display, at every start and update (#292).
     edge_free: bool,
     fullscreen: bool,
+    /// Whether the dock is hidden because the lock screen came to the front:
+    /// at sign-in it can cover the desktop for the whole startup, while the
+    /// menu bar's glass was sampled, which then stayed a flat dark colour.
+    behind_lock_screen: bool,
     smart_hidden: bool,
     /// Until when a hidden dock stays out to show an app asking for
     /// attention (see `App::peek_for_attention`).

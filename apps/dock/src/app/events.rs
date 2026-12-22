@@ -57,6 +57,15 @@ static DISPLAYS_CHANGED: AtomicBool = AtomicBool::new(false);
 /// Dock's host-backdrop composition surface once the coalesced refresh runs.
 static BACKDROP_HOST_REBUILD: AtomicBool = AtomicBool::new(false);
 
+/// Recovers every host backdrop, the menu bar's too, on the coalesced
+/// refresh of `hwnd`: after an unlock, and when the dock comes back from the
+/// lock screen, which may have covered the desktop when the bar was made.
+pub(super) fn queue_backdrop_recovery(hwnd: HWND) {
+    BACKDROP_HOST_REBUILD.store(true, Ordering::Relaxed);
+    // SAFETY: `hwnd` is the dock's live window on its owning UI thread.
+    unsafe { SetTimer(Some(hwnd), REFRESH_TIMER, REFRESH_DELAY_MS, None) };
+}
+
 fn queue_backdrop_refresh(hwnd: HWND) {
     if hwnd.0.is_null() || BACKDROP_PENDING.swap(true, Ordering::Relaxed) {
         return;
@@ -1106,7 +1115,6 @@ pub(super) unsafe extern "system" fn wndproc(
             });
         }
         WM_WTSSESSION_CHANGE if w.0 == WTS_SESSION_UNLOCK as usize => {
-            BACKDROP_HOST_REBUILD.store(true, Ordering::Relaxed);
             with_app("desbloqueo", |app| {
                 app.companion_locked(false);
                 app.weather_locked(false);
@@ -1114,8 +1122,7 @@ pub(super) unsafe extern "system" fn wndproc(
                 app.arm_welcome();
                 Ok(())
             });
-            // SAFETY: `hwnd` is this live window on its owning UI thread.
-            unsafe { SetTimer(Some(hwnd), REFRESH_TIMER, REFRESH_DELAY_MS, None) };
+            queue_backdrop_recovery(hwnd);
         }
         edge_watch::CHANGED => with_app("borde de pantalla", App::edge_changed),
         WM_TIMER if w.0 == EDGE_TIMER => with_app("mostrar al llegar al borde", App::edge_rested),
