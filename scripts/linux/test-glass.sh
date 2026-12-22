@@ -87,6 +87,7 @@ PY
 
 case_pixels() {
   local scale case format before look
+  DOCK_ENV=()
   ipc output "$FIRST" bg "#$BACK" solid_color >/dev/null
   start_dock '{}'
   expect 1 shown
@@ -94,6 +95,11 @@ case_pixels() {
   grep -q "fractional scales" "$LOG" || {
     echo "- skipped: scale 1.25 (not offered)"
     scales=(1 2)
+  }
+  local native=ABGR8888
+  grep -q "compositor: .*$native" "$LOG" || {
+    echo "- skipped: $native (not offered)"
+    native=ARGB8888
   }
   stop_dock
   for scale in "${scales[@]}"; do
@@ -108,7 +114,11 @@ case_pixels() {
         if [[ $format == argb ]]; then DOCK_ENV=(MUELLE_ARGB8888=1); fi
         start_dock "{\"appearance\": \"${case[0]}\", \"pinned\": [\"a\", \"muelle:separator:1\", \"b\"]}"
         expect 1 shown
-        [[ $format == native ]] || expect 1 grep -c "compositor: .*ARGB8888" "$LOG"
+        if [[ $format == argb ]]; then
+          expect 1 grep -c "compositor: .*ARGB8888" "$LOG"
+        else
+          expect 1 grep -c "compositor: .*$native" "$LOG"
+        fi
         expect fine plate "$scale" "${case[1]}" "${case[2]}"
         stop_dock
       done
@@ -186,15 +196,16 @@ case_starts() {
     : >"$WORK/dock.log"
     start_dock '{"pinned": ["a", "muelle:separator:1", "b"]}'
     expect 1 shown
-    # A second drawing would follow the theme's line at once.
     eventually grep -q "desktop theme: light" "$LOG" || fail "no theme"
+    # A second drawing that brings the light is counted once it is seen; one
+    # too many would follow at once.
+    expect fine plate 1 e2e2e4 darker
     sleep 0.1
     case $(buffers) in
       1) ;;
       2) late=$((late + 1)) ;;
       *) fail "start $start: drawn $(buffers) times" ;;
     esac
-    expect fine plate 1 e2e2e4 darker
     stop_dock
   done
   echo "  drawn twice: $late of $STARTS"
