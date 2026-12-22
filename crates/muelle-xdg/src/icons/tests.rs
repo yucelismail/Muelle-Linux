@@ -619,3 +619,40 @@ fn an_xpm_never_hides_a_picture_that_can_be_drawn() -> io::Result<()> {
     assert_eq!(lookup.find(&missing.to_string_lossy(), 48, 1), None);
     Ok(())
 }
+
+/// A theme that names full folders again and again must not fill memory.
+#[test]
+fn a_lookup_reads_only_so_many_names() -> io::Result<()> {
+    let scratch = Scratch::new("room");
+    scratch.theme("system", "hicolor", "", &["a:Size=48", "b:Size=32"])?;
+    for file in ["a/one.png", "a/two.png", "b/three.png", "b/four.png"] {
+        scratch.icon(&format!("system/hicolor/{file}"))?;
+    }
+    let mut lookup = scratch.lookup("hicolor");
+    assert!(scratch.find(&lookup, "three", 48, 1).is_some());
+    // The first folder takes all the room, so the second counts as empty.
+    lookup = scratch.lookup("hicolor");
+    lookup.room = AtomicUsize::new(2);
+    assert_eq!(scratch.find(&lookup, "three", 48, 1), None);
+    assert_eq!(
+        scratch.find(&lookup, "one", 48, 1),
+        found("system/hicolor/a/one.png")
+    );
+    let folders = lookup.themes.iter().flat_map(|theme| &theme.dirs);
+    let names = folders
+        .flat_map(|dir| &dir.folders)
+        .filter_map(|folder| folder.names.get());
+    assert_eq!(names.map(HashSet::len).sum::<usize>(), 2);
+    Ok(())
+}
+
+#[test]
+fn a_theme_has_only_so_many_folders() -> io::Result<()> {
+    let scratch = Scratch::new("many");
+    let folders: Vec<String> = (0..=MAX_DIRS).map(|n| format!("{n}:Size=48")).collect();
+    let folders: Vec<&str> = folders.iter().map(String::as_str).collect();
+    scratch.theme("system", "hicolor", "", &folders)?;
+    let lookup = scratch.lookup("hicolor");
+    assert_eq!(lookup.themes[0].dirs.len(), MAX_DIRS);
+    Ok(())
+}

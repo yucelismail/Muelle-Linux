@@ -12,7 +12,10 @@ use std::{
     fs::{self, File},
     io::Read,
     path::{Component, Path, PathBuf},
-    sync::OnceLock,
+    sync::{
+        OnceLock,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use crate::BaseDirs;
@@ -26,6 +29,12 @@ const EXTENSIONS: [&str; 2] = ["png", "svg"];
 const NAME_ENDINGS: [&str; 3] = ["png", "svg", "xpm"];
 /// Real chains are two or three themes long; this only stops a broken one.
 const MAX_THEMES: usize = 16;
+/// Folders of one theme; `hicolor` has about 650.
+const MAX_DIRS: usize = 2000;
+/// File names that one lookup reads in all, which takes some 50 MB at most.
+/// Large themes have tens of thousands; one made to do harm can name the same
+/// full folder again and again.
+const MAX_NAMES: usize = 500_000;
 /// The largest `index.theme` in use is about 100 KB.
 const MAX_INDEX_BYTES: u64 = 1024 * 1024;
 
@@ -65,6 +74,8 @@ pub struct IconLookup {
     /// The theme folders themselves, then the pixmaps folders: loose icons,
     /// the specification's last resort.
     loose: Vec<Folder>,
+    /// How many more file names may be read.
+    room: AtomicUsize,
 }
 
 impl IconLookup {
@@ -89,6 +100,7 @@ impl IconLookup {
                 .cloned()
                 .map(Folder::new)
                 .collect(),
+            room: AtomicUsize::new(MAX_NAMES),
         }
     }
 
@@ -120,8 +132,11 @@ impl IconLookup {
         };
         self.themes
             .iter()
-            .find_map(|theme| theme.find(name, want))
-            .or_else(|| self.loose.iter().find_map(|folder| folder.find(name)))
+            .find_map(|theme| theme.find(name, want, &self.room))
+            .or_else(|| {
+                let mut loose = self.loose.iter();
+                loose.find_map(|folder| folder.find(name, &self.room))
+            })
     }
 }
 
@@ -182,6 +197,7 @@ impl Theme {
         let mut seen = HashSet::new();
         // A folder must stay inside the theme: no `..`, no absolute path.
         names.retain(|dir| is_relative_below(dir) && seen.insert(dir.clone()));
+        names.truncate(MAX_DIRS);
         let roots: Vec<PathBuf> = dirs.themes.iter().map(|root| root.join(name)).collect();
         let dirs = names
             .into_iter()
@@ -204,14 +220,14 @@ impl Theme {
     /// The best folder that has the icon; see [`DirMeta::rank`]. Folders are
     /// tried best first, so worse ones are not listed at all once the icon
     /// is found; equal ones keep the listed order.
-    fn find(&self, name: &str, want: Want) -> Option<PathBuf> {
+    fn find(&self, name: &str, want: Want, room: &AtomicUsize) -> Option<PathBuf> {
         let mut order: Vec<(Rank, &SubDir)> = self
             .dirs
             .iter()
             .map(|dir| (dir.meta.rank(want), dir))
             .collect();
         order.sort_by_key(|(rank, _)| *rank);
-        order.into_iter().find_map(|(_, dir)| dir.find(name))
+        order.into_iter().find_map(|(_, dir)| dir.find(name, room))
     }
 }
 
@@ -223,8 +239,10 @@ struct SubDir {
 }
 
 impl SubDir {
-    fn find(&self, name: &str) -> Option<PathBuf> {
-        self.folders.iter().find_map(|folder| folder.find(name))
+    fn find(&self, name: &str, room: &AtomicUsize) -> Option<PathBuf> {
+        self.folders
+            .iter()
+            .find_map(|folder| folder.find(name, room))
     }
 }
 
@@ -344,11 +362,20 @@ impl Folder {
         }
     }
 
-    fn find(&self, name: &str) -> Option<PathBuf> {
+    /// Names for which there is no `room` left count as not there.
+    fn find(&self, name: &str, room: &AtomicUsize) -> Option<PathBuf> {
         let names = self.names.get_or_init(|| {
-            fs::read_dir(&self.path)
-                .map(|items| items.flatten().map(|item| item.file_name()).collect())
-                .unwrap_or_default()
+            let left = room.load(Ordering::Relaxed);
+            if left == 0 {
+                return HashSet::new();
+            }
+            let Ok(items) = fs::read_dir(&self.path) else {
+                return HashSet::new();
+            };
+            let items = items.flatten().take(left);
+            let names: HashSet<_> = items.map(|item| item.file_name()).collect();
+            room.store(left - names.len(), Ordering::Relaxed);
+            names
         });
         // A folder or a broken link with an icon's name is not an icon.
         EXTENSIONS.into_iter().find_map(|extension| {
