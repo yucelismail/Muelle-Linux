@@ -2490,7 +2490,7 @@ version = "0.1.48"
 
 [[package]]
 name = "muelle-desktop"
-version = "0.1.47"
+version = "0.1.48"
 dependencies = [
  "async-io",
  "futures-lite",
@@ -2507,7 +2507,7 @@ dependencies = [
 
 [[package]]
 name = "muelle-linux"
-version = "0.1.47"
+version = "0.1.48"
 dependencies = [
  "anyhow",
  "calloop",
@@ -2566,7 +2566,7 @@ dependencies = [
 
 [[package]]
 name = "muelle-wayland"
-version = "0.1.47"
+version = "0.1.48"
 dependencies = [
  "calloop",
  "calloop-wayland-source",
@@ -2590,7 +2590,7 @@ dependencies = [
 
 [[package]]
 name = "muelle-xdg"
-version = "0.1.47"
+version = "0.1.48"
 dependencies = [
  "thiserror 2.0.21",
 ]

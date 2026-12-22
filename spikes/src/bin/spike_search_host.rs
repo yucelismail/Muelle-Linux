@@ -1,6 +1,7 @@
 //! Read-only: where Start's and Search's host windows are, in physical
 //! pixels, and whether they are cloaked. Moves and opens nothing.
 
+#[cfg(windows)]
 use windows::{
     Win32::{
         Foundation::{CloseHandle, HWND, RECT},
@@ -17,6 +18,7 @@ use windows::{
     core::{PWSTR, w},
 };
 
+#[cfg(windows)]
 fn image(window: HWND) -> String {
     let mut pid = 0;
     // SAFETY: Read-only queries; the handle is closed.
@@ -43,6 +45,7 @@ fn image(window: HWND) -> String {
     }
 }
 
+#[cfg(windows)]
 fn main() {
     // SAFETY: Read-only window queries on this thread.
     unsafe {
@@ -77,4 +80,10 @@ fn main() {
             );
         }
     }
+}
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("spike_search_host runs on Windows only.");
+    std::process::exit(1);
 }
