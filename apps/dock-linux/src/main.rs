@@ -4,6 +4,12 @@
 #[cfg(target_os = "linux")]
 mod app;
 #[cfg(target_os = "linux")]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "comes with the process that draws icons")
+)]
+mod icon;
+#[cfg(target_os = "linux")]
 mod log;
 #[cfg(target_os = "linux")]
 mod palette;

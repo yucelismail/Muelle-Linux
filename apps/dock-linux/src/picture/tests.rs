@@ -264,3 +264,79 @@ fn time_of_twelve_pictures() {
         }
     }
 }
+
+fn bitmap(width: usize, height: usize, pixel: impl Fn(usize, usize) -> Pixel) -> Bitmap {
+    let pixels = (0..width * height).map(|index| pixel(index % width, index / width));
+    Bitmap {
+        width,
+        height,
+        pixels: pixels.collect(),
+    }
+}
+
+#[test]
+fn a_file_of_the_right_size_is_taken_as_it_is() {
+    let picture = bitmap(48, 48, |x, y| [x as u8, y as u8, 7, 255]);
+    assert_eq!(picture.fitted(48), picture.pixels);
+}
+
+#[test]
+fn one_color_is_that_color_up_to_the_edge() {
+    let color = [200, 100, 50, 255];
+    for from in [1, 16, 47, 48, 64, 95, 96, 256, 1000] {
+        let pixels = bitmap(from, from, |_, _| color).fitted(48);
+        assert_eq!(pixels.len(), 48 * 48);
+        assert!(pixels.iter().all(|&pixel| pixel == color), "{from}");
+    }
+}
+
+#[test]
+fn a_file_that_is_not_square_is_in_the_middle() {
+    let color = [200, 100, 50, 255];
+    for (width, height) in [(40, 20), (20, 40), (400, 200), (10, 20)] {
+        let wide = width > height;
+        let pixels = bitmap(width, height, |_, _| color).fitted(40);
+        for (index, &pixel) in pixels.iter().enumerate() {
+            let across = if wide { index / 40 } else { index % 40 };
+            // Between them the edge is mixed when it was enlarged.
+            if (11..29).contains(&across) {
+                assert_eq!(pixel, color, "{width} x {height}, {index}");
+            } else if !(9..31).contains(&across) {
+                assert_eq!(pixel, [0; 4], "{width} x {height}, {index}");
+            }
+        }
+    }
+}
+
+/// White on nothing: a dark edge would show as a color below its alpha.
+#[test]
+fn edges_are_not_darkened() {
+    for from in [20, 48, 77, 300] {
+        let half = from / 2;
+        let picture = bitmap(from, from, |x, _| if x < half { [255; 4] } else { [0; 4] });
+        for side in [24, 48, 77] {
+            for [red, green, blue, alpha] in picture.fitted(side) {
+                assert_eq!([red, green, blue], [alpha; 3], "{from} to {side}");
+            }
+        }
+    }
+}
+
+#[test]
+fn no_color_is_stronger_than_its_alpha() {
+    let picture = bitmap(101, 101, |x, y| {
+        let alpha = (x * y % 256) as u8;
+        [alpha, alpha / 2, alpha / 3, alpha]
+    });
+    for side in [24, 50, 77, 154, 300] {
+        for [red, green, blue, alpha] in picture.fitted(side) {
+            assert!(red.max(green).max(blue) <= alpha, "{side}");
+        }
+    }
+}
+
+#[test]
+fn nothing_can_be_fitted() {
+    assert_eq!(bitmap(0, 0, |_, _| [9; 4]).fitted(2), [[0; 4]; 4]);
+    assert!(bitmap(3, 3, |_, _| [9; 4]).fitted(0).is_empty());
+}

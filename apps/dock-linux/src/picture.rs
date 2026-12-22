@@ -9,7 +9,40 @@
 use crate::plate::{Order, covered, distance};
 
 /// Premultiplied, red first in memory.
-type Pixel = [u8; 4];
+pub type Pixel = [u8; 4];
+
+/// A picture as it comes from a file: of any shape, and premultiplied.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Bitmap {
+    pub width: usize,
+    pub height: usize,
+    pub pixels: Vec<Pixel>,
+}
+
+impl Bitmap {
+    /// The whole picture in the middle of a square with `side` pixels on each
+    /// side, as large as it fits.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "comes with the process that draws icons")
+    )]
+    pub fn fitted(&self, side: usize) -> Vec<Pixel> {
+        let longer = self.width.max(self.height);
+        let mut square = vec![[0; 4]; longer * longer];
+        let (left, top) = ((longer - self.width) / 2, (longer - self.height) / 2);
+        if longer > 0 {
+            let lines = square.chunks_exact_mut(longer).skip(top);
+            for (line, from) in lines.zip(self.pixels.chunks_exact(self.width.max(1))) {
+                line[left..][..self.width].copy_from_slice(from);
+            }
+        }
+        let level = Level {
+            side: longer,
+            pixels: square,
+        };
+        level.scaled(side).pixels
+    }
+}
 
 /// A picture in one size, square.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,6 +80,44 @@ impl Level {
             side,
             pixels: (0..side * side).map(pixel).collect(),
         }
+    }
+
+    /// By halves as long as that is large enough, then with bilinear
+    /// filtering. Unlike in `draw`, the edge is the outermost pixel's color:
+    /// one that is enlarged must not fade there.
+    fn scaled(mut self, side: usize) -> Self {
+        if self.side == 0 || side == 0 {
+            let pixels = vec![[0; 4]; side * side];
+            return Self { side, pixels };
+        }
+        while self.side / 2 >= side {
+            self = self.halved();
+        }
+        if self.side == side {
+            return self;
+        }
+        let last = self.side - 1;
+        // Between centers, in 256ths of a pixel of this level.
+        let places: Vec<(usize, usize, u32)> = (0..side)
+            .map(|index| {
+                let at = ((2 * index + 1) * self.side * 128 / side).saturating_sub(128);
+                let at = at.min(last * 256);
+                (at / 256, (at / 256 + 1).min(last), (at % 256) as u32)
+            })
+            .collect();
+        let mut pixels = Vec::with_capacity(side * side);
+        for &(upper, lower, down) in &places {
+            let row = |row: usize| &self.pixels[row * self.side..][..self.side];
+            let (upper, lower) = (row(upper), row(lower));
+            pixels.extend(places.iter().map(|&(left, right, along)| {
+                let between = |row: &[Pixel]| {
+                    let color = |column: usize| u32::from_le_bytes(row[column]);
+                    mixed(color(left), color(right), along)
+                };
+                mixed(between(upper), between(lower), down).to_le_bytes()
+            }));
+        }
+        Self { side, pixels }
     }
 
     /// Empty past the ends, so that edges between two pixels are smooth.
