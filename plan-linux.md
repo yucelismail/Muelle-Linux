@@ -1052,6 +1052,8 @@ Context: spike (b) (§20): design A (tiny-skia + shm) meets the §10.1 frame-tim
 Decision: A is the baseline. Phase 4 optimizes the magnification path (exact-size icon cache, integer blits, plate drawn once as slices) and measures again with the (b) benchmark; if A still uses more than about 25 % of a core at 4K/2× and 144 Hz, only the magnification path moves to B.
 Alternatives: B from the start (lowest client CPU, but whole-pixel positioning, more surfaces, compositor GPU time not measured); A with no threshold.
 Consequences: Phases 1–3 draw with tiny-skia into shm. Phase 4 has a measurement gate. Not tested yet: a real Plasma session, NVIDIA, fractional scale, GPU time.
+
+Note (2026-12-22): the plate of Phase 2 is still drawn on the CPU into shm, but without tiny-skia: it has only rounded boxes and circles, whose coverage is a short formula. tiny-skia comes with the first icons.
 Status: accepted
 
 ### D-11 — Plasma panel: taken by default, never persistently (2026-12-18, Linux port)
@@ -1397,7 +1399,7 @@ Known limits: a panel that opens later is seen only when the output changes. Swa
 
 - **Signals.** The value in `SettingChanged` is not used: the portal joins several backends and passes on the signal of one whose value another one overrides. It only means "read again"; signals that arrive together become one reading, or a few. Signals sent to the dock alone, which any program can do, are ignored unless they come from the bus itself.
 - **Icon theme.** Not a standard key: `org.kde.kdeglobals.Icons` `Theme`, else `org.gnome.desktop.interface` `icon-theme`, else `hicolor`. A name longer than 255 bytes, more than a folder can have, counts as none.
-- **Portal.** Only the first reading may start it. An answer is waited for 5 s, on the D-Bus thread; the first drawing never waits. If the portal ends, the last theme stays; if it comes back, it is read again. If the bus ends, so does the D-Bus thread; the one of `async-io` stays, asleep.
+- **Portal.** Only the first reading may start it. An answer is waited for 5 s, on the D-Bus thread; the first drawing waits at most 50 ms (see "The plate"). If the portal ends, the last theme stays; if it comes back, it is read again. If the bus ends, so does the D-Bus thread; the one of `async-io` stays, asleep.
 - **Threads.** `zbus` connects to a socket on a thread of the `blocking` crate, which then stays and wakes up twice a second. The dock connects itself and passes the socket on, which avoids that thread. Later services must not bring it back; the check at rest in `test-theme.sh` would show it.
 
 `scripts/linux/test-theme.sh` checks the color on the screen, one drawing per change, and no wake-ups at rest, with a stand-in portal (`crates/muelle-desktop/examples/fake-portal.rs`). Up to 5 s after a reading there is one more wake-up, from its time limit.
@@ -1415,9 +1417,39 @@ The gate of D-05: `measure.sh --full` (5 starts, 5 x 30 s of rest), two release 
 
 After 100 changes between light and dark: 2.56 MiB private, 14 open files, still 0 wake-ups; the buffers grow once from 0.13 to 0.26 MiB, for a second one.
 
-Known limit: on a light desktop the first frame was still dark in 31 of 40 starts, and the light one followed 1 to 2 ms later. A short wait that does not block is planned with the materials.
+On a light desktop the first frame was still dark in 31 of 40 starts, and the light one followed 1 to 2 ms later. Solved with the plate, below.
 
 Read once from the real portal of a GNOME session, with the right values. Not tested: a real Plasma session, including whether its portal reports a changed icon theme.
+
+#### The plate (2026-12-22)
+
+The dock now has its plate: the four materials, light and dark, with rim, shadow, dividers and room for the dots of open apps. `apps/dock-linux/src/palette.rs` holds the numbers of `Theme::new` on Windows, `plate.rs` draws them, and `muelle-wayland` only hands out the buffer.
+
+- **Glass or solid.** Glass is drawn only where the compositor blurs what is behind it; otherwise every theme is opaque, not only `Auto` as on Windows. High contrast is always opaque; Windows has no such rule for its dock.
+- **Blur.** `ext-background-effect-v1` where it is offered, else `org_kde_kwin_blur`, else none. Both are followed while the dock runs. The region is made of whole logical pixels inside the round outline and goes out in the same commit as the buffer.
+- **Drawing.** All layers come first and are cut at the outline once, together with the shadow, which is left out under the glass: a Windows shadow lies on the desktop that the blur covers, but here it would darken the glass. Corners, rings and shadow are kept as a quarter per size and scale; the length does not matter, so magnification will not make them anew.
+- **First frame.** It waits for the first word from the portal, a theme or that there is none, for at most 50 ms, and not at all without a bus. On a light desktop 40 of 40 first frames are light, with one drawing each. A portal that needs longer, for example because it is only starting, still causes a change of color.
+- **Room for the dots.** 9 px at the screen's edge while `show_indicators` is on. The default thickness stays 66; compact density gets 3 px more. This room does not shrink with the icons. The dots themselves show once the dock knows what runs (Phase 3).
+- **`dock_shimmer`** is not read: the Linux dock has no moving highlight yet.
+
+| Checked | How |
+|---|---|
+| Colors, masks, one cut, both pixel orders | Unit tests, and 22 pictures over light and dark squares in `apps/dock-linux/tests/plates` (`MUELLE_BLESS=1` writes them anew) |
+| Place, round corners, shadow, divider at 1x, 1.25x and 2x, `ABGR8888` and `ARGB8888`; first frame; rest | `scripts/linux/test-glass.sh` in headless Sway, which has no blur |
+| Blur, no halo at the corners at 1x and 1.25x, effect off and on, high contrast | By hand in a virtual KWin 6.6.7 with the older protocol |
+
+`measure.sh --bus`, release builds before and after, on the computer of the tables above:
+
+| | Before | After | Limit |
+|---|---|---|---|
+| Private memory, without shm | 2.54 MiB | 2.64 MiB | +1 MB |
+| CPU and wake-ups in 30 s of rest | 0, 0 | 0, 0 | 0 |
+| First frame, 2 x 15 starts | 11-12 ms | 11-12 ms | +10 ms |
+| Program | 2.48 MiB | 2.54 MiB | |
+
+A plate of 3600x132 pixels, about the width of a 4K screen at 2x, takes 1.1 to 1.25 ms with masks at hand (limit 1.5 ms) and about 5 ms the first time; one of 1900 on the side about 0.9 ms.
+
+Not tested: `ext-background-effect-v1`, which no compositor here offers; a real Plasma session; GNOME, which has no layer shell. The shadow takes the Windows blur radius of 22 as two standard deviations, which is a guess: it has not been compared with a Windows screen.
 
 #### Labels outside the dock's surface (2026-12-22)
 
