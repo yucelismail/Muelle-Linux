@@ -1362,6 +1362,22 @@ Baseline of the first surface (2026-12-22): one plain 66x66 bar at scale 1, `ARG
 
 The reserved space is the dock's thickness plus the gap to windows; Sway 1.11 and KWin 6.6 both add the margin to the edge themselves. Space is reserved even when the settings hide the dock, because hiding comes with Phase 4.
 
+#### Labels outside the dock's surface (2026-12-22)
+
+Program: `spikes/linux`, binary `h-label`, run by `spikes/linux/h-label-test.sh`: a dock of 400x100 with a label of 120x32 that is a `wl_subsurface` above it, outside the dock's own surface, both drawn at the fractional scale through `wp_viewporter`. The label is made of black and white lines of one buffer pixel, so resampling would show as gray. Headless Sway 1.11 (pixman; at 1.25x also GLES2), virtual KWin 6.6.7, Hyprland 0.53.3 nested in a virtual KWin; scales 1, 1.25 and 1.5; four positions, three of which are not on whole pixels at 1.25x.
+
+| Question | Sway | KWin | Hyprland |
+|---|---|---|---|
+| The label is on screen in full | yes | yes | yes |
+| Its lines stay sharp at every position and scale | yes | yes | yes |
+| The dock stays where it is | yes | yes | yes |
+| Empty input region: the click goes to the surface below | yes | yes | yes |
+| Full input region, for comparison: the label gets the click | yes | yes | yes |
+
+So the dock's surface needs no empty space for labels: they become subsurfaces with an empty input region in the PR that draws text. The compositor puts a label on whole pixels, so its distance to the icon may differ by one device pixel. Not tested: real displays, a label that reaches past the output, moving labels, a label width whose buffer size has to be rounded.
+
+Two traps for later tests. KWin's `--virtual --scale N` has no effect with a fresh configuration: it writes the new output down with scale 1, so the script changes that file and starts KWin again. Nested Hyprland gets no buffers from NVIDIA's driver and shows nothing; the script hides that card from both compositors.
+
 ---
 
 ## 21. Glossary

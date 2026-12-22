@@ -33,6 +33,10 @@ path = "src/bin/e_edge.rs"
 name = "g-text"
 path = "src/bin/g_text.rs"
 
+[[bin]]
+name = "h-label"
+path = "src/bin/h_label.rs"
+
 # Every spike is a Linux experiment; on other systems the package builds
 # programs that only print "Linux only" (the mirror of spikes/, §7.3).
 [target.'cfg(target_os = "linux")'.dependencies]
