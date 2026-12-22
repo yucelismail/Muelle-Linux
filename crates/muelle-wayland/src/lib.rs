@@ -6,7 +6,11 @@
 
 mod blur;
 mod canvas;
+// The shell does not follow the pointer yet.
+#[cfg_attr(not(test), allow(dead_code))]
 mod geometry;
+#[cfg_attr(not(test), allow(dead_code))]
+mod hover;
 mod pixels;
 mod retry;
 mod scale;

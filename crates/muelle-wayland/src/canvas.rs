@@ -86,8 +86,8 @@ pub(crate) fn items(geometry: &Geometry, bar: Area, scale: Scale) -> Vec<(Item, 
             height: rect.height.round().max(1.0) as u32,
         }
     };
-    let slots = geometry.slots().iter();
-    slots.map(|&(item, rect)| (item, place(rect))).collect()
+    let slots = geometry.slots();
+    slots.map(|(item, rect)| (item, place(rect))).collect()
 }
 
 #[cfg(test)]

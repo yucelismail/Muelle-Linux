@@ -4,11 +4,12 @@
 use muelle_core::{
     frame::DockEdge,
     layout::{ItemKind, Layout, Metrics, Rect, layout},
-    magnify::Magnifier,
+    magnify::{Magnified, Magnifier, magnify},
 };
 
 use crate::{
     canvas::{Area, Item},
+    hover::{ENTER_HALO, LEAVE_HALO, Pose, Reach},
     scale::Scale,
 };
 
@@ -48,8 +49,12 @@ pub(crate) struct Geometry {
     thickness: u32,
     edge_gap: u32,
     window_gap: u32,
-    /// In the coordinates of `muelle_core::frame`, from the bar's corner.
-    slots: Vec<(Item, Rect)>,
+    items: Vec<Item>,
+    /// The bar at rest, in the coordinates of `muelle_core::frame`.
+    layout: Layout,
+    magnifier: Magnifier,
+    /// Side of an icon at rest.
+    icon: f32,
 }
 
 impl Geometry {
@@ -60,7 +65,8 @@ impl Geometry {
         let bar = laid_out(placement, &metrics);
         let length = whole(bar.width).clamp(1, span.max(1));
         let thickness = whole(bar.height).max(1);
-        let side_growth = up(growth(placement, &metrics) / 2.0);
+        let magnifier = magnifier(placement, &metrics);
+        let side_growth = up(magnifier.max_growth() / 2.0);
         let rise = up(metrics.icon * (placement.max_scale - 1.0));
         let bounce = up(metrics.icon * BOUNCE_HEIGHT);
         // No room for labels: they are surfaces of their own (plan-linux.md
@@ -80,12 +86,10 @@ impl Geometry {
             thickness,
             edge_gap: placement.edge_gap,
             window_gap: placement.window_gap,
-            slots: placement
-                .items
-                .iter()
-                .zip(&bar.slots)
-                .map(|(&item, slot)| (item, slot.rect))
-                .collect(),
+            items: placement.items.clone(),
+            layout: bar,
+            magnifier,
+            icon: metrics.icon,
         }
     }
 
@@ -93,8 +97,71 @@ impl Geometry {
         self.edge
     }
 
-    pub fn slots(&self) -> &[(Item, Rect)] {
-        &self.slots
+    /// The items and where they are on the bar at rest.
+    pub fn slots(&self) -> impl Iterator<Item = (Item, Rect)> {
+        let slots = self.items.iter().zip(&self.layout.slots);
+        slots.map(|(&item, slot)| (item, slot.rect))
+    }
+
+    /// Whether anything grows under the pointer.
+    pub fn magnifies(&self) -> bool {
+        self.magnifier.max_scale > 1.0 && !self.items.is_empty()
+    }
+
+    pub fn magnified(&self, pose: Pose) -> Magnified {
+        magnify(&self.layout, pose.cursor, pose.amount, &self.magnifier)
+    }
+
+    /// How much longer the bar is at each end than at rest.
+    pub fn stretch(&self, magnified: &Magnified) -> (f32, f32) {
+        (-magnified.left, magnified.right - self.layout.width)
+    }
+
+    /// Of an icon: its side at rest and at its largest.
+    pub fn icon_sides(&self) -> (f32, f32) {
+        (self.icon, self.icon * self.magnifier.max_scale.max(1.0))
+    }
+
+    pub fn reach(&self) -> Reach {
+        let (rest, largest) = self.icon_sides();
+        Reach {
+            length: self.length as f32,
+            side: self.magnifier.max_growth() / 2.0,
+            rise: largest - rest,
+        }
+    }
+
+    /// Where the dock takes the pointer in a surface of `size`; everywhere
+    /// else it goes to what is below. Always as far as the screen's edge:
+    /// the pointer may be thrown there.
+    pub fn input_area(&self, size: (u32, u32), hovering: bool) -> Area {
+        let Reach { side, rise, .. } = self.reach();
+        let (ends, inward) = if hovering {
+            (up(side + LEAVE_HALO), up(rise + LEAVE_HALO))
+        } else {
+            (up(ENTER_HALO), up(ENTER_HALO))
+        };
+        let bar = self.bar(size);
+        let (start, far) = oriented(self.edge, bar.x, bar.y);
+        let (length, thickness) = oriented(self.edge, bar.width, bar.height);
+        let (along, across) = oriented(self.edge, size.0, size.1);
+        let from = start.saturating_sub(ends);
+        let to = start.saturating_add(length).saturating_add(ends).min(along);
+        let (top, bottom) = match self.edge {
+            DockEdge::Left => {
+                let end = far.saturating_add(thickness).saturating_add(inward);
+                (0, end.min(across))
+            }
+            DockEdge::Bottom | DockEdge::Right => (far.saturating_sub(inward), across),
+        };
+        let (x, y) = oriented(self.edge, from, top);
+        let (width, height) = oriented(self.edge, to - from, bottom - top);
+        Area {
+            x,
+            y,
+            width,
+            height,
+        }
     }
 
     /// The surface reaches the screen edge, so the gap to it is part of what
@@ -166,7 +233,7 @@ fn fitting(placement: &Placement, span: u32) -> Metrics {
     let metrics = placement.metrics;
     let bar = laid_out(placement, &metrics);
     let spread = if placement.edge.is_vertical() {
-        growth(placement, &metrics)
+        magnifier(placement, &metrics).max_growth()
     } else {
         0.0
     };
@@ -182,13 +249,11 @@ fn fitting(placement: &Placement, span: u32) -> Metrics {
     }
 }
 
-/// How much longer the bar gets under the pointer.
-fn growth(placement: &Placement, metrics: &Metrics) -> f32 {
+const fn magnifier(placement: &Placement, metrics: &Metrics) -> Magnifier {
     Magnifier {
         range: RANGE_IN_ICONS * (metrics.icon + metrics.gap),
         max_scale: placement.max_scale,
     }
-    .max_growth()
 }
 
 /// The surface's length: the bar and `room` at both ends, as far as the span
@@ -350,7 +415,7 @@ mod tests {
         mixed.items[1] = Item::Separator;
         let geometry = Geometry::new(&mixed, None, at(1.0));
         assert_eq!(geometry.length, 153);
-        let items: Vec<Item> = geometry.slots().iter().map(|slot| slot.0).collect();
+        let items: Vec<Item> = geometry.slots().map(|slot| slot.0).collect();
         assert_eq!(items, mixed.items);
     }
 
@@ -378,6 +443,82 @@ mod tests {
     }
 
     #[test]
+    fn the_pointer_is_taken_as_far_as_the_edge_of_the_screen() {
+        let geometry = |edge| Geometry::new(&placement(edge, 12), Some(1920), at(1.0));
+        let area = |x, y, width, height| Area {
+            x,
+            y,
+            width,
+            height,
+        };
+        // The bar is 726x66 at 99,53 of 924x127.
+        let bottom = geometry(DockEdge::Bottom);
+        let rest = area(94, 48, 736, 79);
+        assert_eq!(bottom.input_area(bottom.size, false), rest);
+        // 55 of growth and 15 at the ends; 29 of growth and 15 above.
+        let hovering = area(29, 9, 866, 118);
+        assert_eq!(bottom.input_area(bottom.size, true), hovering);
+        let left = geometry(DockEdge::Left);
+        assert_eq!(left.input_area(left.size, false), area(0, 94, 79, 736));
+        let right = geometry(DockEdge::Right);
+        assert_eq!(right.input_area(right.size, false), area(48, 94, 79, 736));
+        // As much of it as there is.
+        assert_eq!(bottom.input_area((500, 50), true), area(0, 0, 500, 50));
+        assert_eq!(bottom.input_area((0, 0), true), area(0, 0, 0, 0));
+    }
+
+    /// Only a dock at the bottom may be longer than its surface, since it
+    /// keeps no room to spread.
+    #[test]
+    fn what_grows_stays_on_the_surface() {
+        let docks = [(12, 1920), (40, 1920), (1, 1920), (12, 760), (12, 300)];
+        for edge in [DockEdge::Bottom, DockEdge::Left] {
+            for (icons, span) in docks {
+                let geometry = Geometry::new(&placement(edge, icons), Some(span), at(1.0));
+                let (along, across) = oriented(edge, geometry.size.0, geometry.size.1);
+                let bar = geometry.bar(geometry.size);
+                let (start, _) = oriented(edge, bar.x, bar.y);
+                let room = start as f32 + 0.5;
+                for step in 0..=20 {
+                    let pose = Pose {
+                        cursor: geometry.length as f32 * step as f32 / 20.0,
+                        amount: 1.0,
+                    };
+                    let case = format!("{icons} icons in {span}, {edge:?}, {pose:?}");
+                    let magnified = geometry.magnified(pose);
+                    let (before, after) = geometry.stretch(&magnified);
+                    let fits = before <= room && after <= room;
+                    let full = edge == DockEdge::Bottom && along == span;
+                    assert!(fits || full, "{case}: {before} {after} in {room}");
+                    for rect in &magnified.rects {
+                        // Above the bar there is always room.
+                        let above = across - geometry.edge_gap - geometry.thickness;
+                        assert!(-rect.y <= above as f32, "{case}: {rect:?}");
+                        assert!(rect.x >= magnified.left, "{case}: {rect:?}");
+                        assert!(rect.x + rect.width <= magnified.right, "{case}: {rect:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn nothing_moves_at_rest_or_without_magnification() {
+        let mut still = placement(DockEdge::Bottom, 12);
+        let geometry = Geometry::new(&still, None, at(1.0));
+        assert!(geometry.magnifies());
+        let rest = geometry.magnified(Pose::REST);
+        assert_eq!(geometry.stretch(&rest), (0.0, 0.0));
+        let slots: Vec<Rect> = geometry.slots().map(|slot| slot.1).collect();
+        assert_eq!(rest.rects, slots);
+        still.max_scale = 1.0;
+        assert!(!Geometry::new(&still, None, at(1.0)).magnifies());
+        still.max_scale = 1.6;
+        still.items.clear();
+        assert!(!Geometry::new(&still, None, at(1.0)).magnifies());
+    }
+
+    #[test]
     fn absurd_settings_do_not_overflow() {
         let scale = Scale::from_120ths(150).unwrap_or(Scale::ONE);
         for edge in [DockEdge::Bottom, DockEdge::Left, DockEdge::Right] {
@@ -390,6 +531,7 @@ mod tests {
                 assert_eq!(geometry.exclusive_zone(), i32::MAX);
                 assert_eq!(scale.buffer(geometry.size), None);
                 geometry.bar(geometry.size);
+                geometry.input_area(geometry.size, true);
             }
         }
     }
