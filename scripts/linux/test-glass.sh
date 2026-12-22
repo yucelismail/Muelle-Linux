@@ -34,6 +34,21 @@ PLAIN=()
 W=1280 H=720 BACK=7090b0
 SCHEME="org.freedesktop.appearance color-scheme u"
 
+# One color for the whole output. Not as `solid_color`: that is one pixel to
+# swaybg, which Sway 1.9 blurs into its own gray at a fractional scale.
+background() {
+  python3 - "$WORK/back.png" "$BACK" <<'PY'
+import struct, sys, zlib
+def chunk(kind, data):
+    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+size, color = 64, bytes.fromhex(sys.argv[2])
+with open(sys.argv[1], "wb") as file:
+    file.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 2, 0, 0, 0)))
+    file.write(chunk(b"IDAT", zlib.compress((b"\0" + color * size) * size)) + chunk(b"IEND", b""))
+PY
+  ipc output "$FIRST" bg "$WORK/back.png" tile >/dev/null
+}
+
 # Reads the picture of the output. The bar of two icons with a divider
 # between them is 153x66, 8 px above the edge. Prints "fine" or what is wrong.
 plate() { # scale, color of the plate, whether the divider is lighter or darker
@@ -88,7 +103,7 @@ PY
 case_pixels() {
   local scale case format before look
   DOCK_ENV=()
-  ipc output "$FIRST" bg "#$BACK" solid_color >/dev/null
+  background
   start_dock '{}'
   expect 1 shown
   local scales=(1 1.25 2)
@@ -169,7 +184,7 @@ fastest() {
 
 case_starts() {
   local start silent
-  ipc output "$FIRST" bg "#$BACK" solid_color >/dev/null
+  background
   start_bus "$WORK"
   DOCK_ENV=(DBUS_SESSION_BUS_ADDRESS="$BUS" WAYLAND_DEBUG=client)
 
