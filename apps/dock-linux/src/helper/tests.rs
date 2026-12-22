@@ -1,0 +1,97 @@
+use std::{fs, os::unix::process::ExitStatusExt, path::Path};
+
+use super::*;
+
+const SOON: Duration = Duration::from_secs(20);
+
+fn shell(script: &str) -> Command {
+    let mut command = Command::new("/bin/sh");
+    command.arg("-c").arg(script);
+    command
+}
+
+fn run(script: &str, expected: usize) -> Result<(Vec<u8>, ExitStatus), Failure> {
+    collect(shell(script), expected, SOON, &AtomicBool::new(false))
+}
+
+#[test]
+fn all_of_the_output_is_taken() {
+    assert!(matches!(run("printf abcd", 4), Ok((bytes, _)) if bytes == b"abcd"));
+    // More than a pipe holds.
+    let long = run("/usr/bin/head -c 300000 /dev/zero", 300_000);
+    assert!(matches!(long, Ok((bytes, _)) if bytes.len() == 300_000));
+}
+
+#[test]
+fn more_output_than_expected_is_a_failure() {
+    for script in ["printf abcde", "exec /usr/bin/yes"] {
+        assert!(matches!(run(script, 4), Err(Failure::Output)), "{script}");
+    }
+}
+
+#[test]
+fn how_it_ended_is_told() {
+    assert!(matches!(run("printf ab; exit 9", 4), Ok((bytes, status))
+        if bytes == b"ab" && status.code() == Some(9)));
+    assert!(matches!(run("kill -9 $$", 4), Ok((_, status)) if status.signal() == Some(9)));
+    let missing = Command::new("/nonexistent/program");
+    let result = collect(missing, 4, SOON, &AtomicBool::new(false));
+    assert!(matches!(result, Err(Failure::Process(_))));
+}
+
+/// Whether it writes nothing, all of it or closes its output first.
+#[test]
+fn one_that_does_not_end_is_ended() {
+    for script in [
+        "exec /usr/bin/sleep 60",
+        "printf abcd; exec /usr/bin/sleep 60",
+        "exec >&-; exec /usr/bin/sleep 60",
+    ] {
+        let start = Instant::now();
+        let never = AtomicBool::new(false);
+        let result = collect(shell(script), 4, Duration::from_millis(250), &never);
+        assert!(matches!(result, Err(Failure::Late)), "{script}");
+        assert!(start.elapsed() >= Duration::from_millis(250));
+        assert!(start.elapsed() < SOON / 2);
+    }
+}
+
+#[test]
+fn a_request_to_stop_is_seen_while_waiting() {
+    let stop = AtomicBool::new(false);
+    thread::scope(|scope| {
+        let waiting = scope.spawn(|| collect(shell("exec /usr/bin/sleep 60"), 4, SOON, &stop));
+        thread::sleep(Duration::from_millis(50));
+        let asked = Instant::now();
+        stop.store(true, Ordering::Relaxed);
+        assert!(matches!(waiting.join(), Ok(Err(Failure::Stopped))));
+        assert!(asked.elapsed() < SOON / 2);
+    });
+}
+
+/// By then it has been waited for, so not even a zombie has its ID.
+#[test]
+fn nothing_is_left_of_it() -> io::Result<()> {
+    let note = std::env::temp_dir().join(format!("muelle-process-{}", std::process::id()));
+    let script = format!("echo $$ >'{}'; exec /usr/bin/sleep 60", note.display());
+    let never = AtomicBool::new(false);
+    let result = collect(shell(&script), 4, Duration::from_secs(2), &never);
+    let id = fs::read_to_string(&note)?;
+    fs::remove_file(&note)?;
+    assert!(matches!(result, Err(Failure::Late)));
+    assert!(!Path::new("/proc").join(id.trim()).exists());
+    Ok(())
+}
+
+#[test]
+fn it_has_no_input() {
+    assert!(matches!(run("cat", 2), Ok((bytes, _)) if bytes.is_empty()));
+}
+
+#[test]
+fn nothing_of_the_environment_is_handed_on() {
+    let result = collect(bare("/usr/bin/env"), 0, SOON, &AtomicBool::new(false));
+    assert!(matches!(result, Ok((bytes, _)) if bytes.is_empty()));
+    let result = collect(bare("/usr/bin/pwd"), 2, SOON, &AtomicBool::new(false));
+    assert!(matches!(result, Ok((bytes, _)) if bytes == b"/\n"));
+}

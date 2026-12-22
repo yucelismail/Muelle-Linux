@@ -4,6 +4,8 @@
 #[cfg(target_os = "linux")]
 mod app;
 #[cfg(target_os = "linux")]
+mod helper;
+#[cfg(target_os = "linux")]
 mod icon;
 #[cfg(target_os = "linux")]
 mod label;
@@ -26,8 +28,10 @@ fn main() -> std::process::ExitCode {
 
     let mut arguments = std::env::args_os().skip(1);
     let first = arguments.next();
-    let draws = first.as_deref() == Some(icon::process::ARGUMENT.as_ref());
-    if first.is_some() && !draws {
+    let is = |argument: &str| first.as_deref() == Some(argument.as_ref());
+    let draws_icon = is(icon::process::ARGUMENT);
+    let draws_labels = is(label::process::ARGUMENT);
+    if first.is_some() && !draws_icon && !draws_labels {
         say("usage: muelle-linux");
         return ExitCode::from(2);
     }
@@ -37,8 +41,11 @@ fn main() -> std::process::ExitCode {
         say("muelle-linux: refusing to run as root; start it as your own user");
         return ExitCode::FAILURE;
     }
-    if draws {
+    if draws_icon {
         return icon::process::draw(arguments);
+    }
+    if draws_labels {
+        return label::process::draw(arguments);
     }
     // Before the first log line: it starts a thread, and a signal that some
     // thread does not block would end the process there, without cleanup.
