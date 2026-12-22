@@ -25,7 +25,7 @@ source spikes/linux/isolate.sh
 # shellcheck source=scripts/linux/sway.sh
 source scripts/linux/sway.sh
 
-BIN=$(realpath "${BIN:-${CARGO_TARGET_DIR:-target}/debug/muelle-linux}")
+BIN=$(realpath -m -- "${BIN:-${CARGO_TARGET_DIR:-target}/debug/muelle-linux}")
 IDLE=${IDLE:-5}
 [[ -x $BIN ]] || {
   echo "no program at $BIN; run: cargo build -p muelle-linux" >&2
@@ -39,10 +39,14 @@ for tool in sway swaymsg grim python3; do
 done
 
 WORK=$(mktemp -d)
+# `env` would take a path with a "=" in it for one more variable.
+ln -s "$BIN" "$WORK/muelle-linux"
+BIN=$WORK/muelle-linux
+LOG=$WORK/home/muelle/muelle.log
 cleanup_work() {
   if [[ -n ${LOGS:-} ]]; then
     mkdir -p "$LOGS"
-    cp "$WORK"/*.log "$LOG" "$LOGS"/ 2>/dev/null || true
+    cp --remove-destination "$WORK"/*.log "$LOG" "$LOGS"/ 2>/dev/null || true
   fi
   rm -rf "$WORK"
 }
@@ -51,7 +55,6 @@ isolate_init "$WORK/rt"
 mkdir -p "$WORK/home/muelle"
 OWN_HOME=(env HOME="$WORK/home" XDG_CONFIG_HOME="$WORK/home" XDG_CACHE_HOME="$WORK/home"
   XDG_DATA_HOME="$WORK/home" XDG_STATE_HOME="$WORK/home")
-LOG=$WORK/home/muelle/muelle.log
 # The size start_sway gives every output.
 W=1280 H=720
 # The bar without pins at the default sizes: one icon of 48 and twice 9 of
@@ -275,10 +278,12 @@ begin "a desktop without layer-shell: a clear message, exit code 1"
 # Sway cannot hide the protocol, so this is a stand-in for the compositor: it
 # lists two globals, answers the sync and nothing else.
 cat >"$WORK/bare.py" <<'PY'
-import socket, struct, sys
+import os, socket, struct, sys
 server = socket.socket(socket.AF_UNIX)
-server.bind(sys.argv[1])
+# Under its final name only once it listens.
+server.bind(sys.argv[1] + ".new")
 server.listen()
+os.rename(sys.argv[1] + ".new", sys.argv[1])
 client = server.accept()[0]
 def send(target, body):
     client.sendall(struct.pack("=II", target, (len(body) + 8) << 16) + body)

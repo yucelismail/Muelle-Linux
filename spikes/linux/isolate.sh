@@ -13,7 +13,8 @@
 # systemd then get the wrong display or none.
 #
 # How: the compositor and its clients get a private XDG_RUNTIME_DIR and no
-# DBUS_SESSION_BUS_ADDRESS. `systemctl --user` finds the user manager only
+# DBUS_SESSION_BUS_ADDRESS. WAYLAND_SOCKET goes too: an open connection there
+# would win over any WAYLAND_DISPLAY. `systemctl --user` finds the user manager only
 # through $XDG_RUNTIME_DIR (systemd/private, bus), and D-Bus falls back to
 # $XDG_RUNTIME_DIR/bus, so both paths fail and the session stays as it was.
 # `dbus-run-session` alone is not enough: it replaces the session bus but
@@ -38,7 +39,8 @@ ISO_RUNTIME=
 ISO_PIDS=()
 
 isolated() {
-  env -u DBUS_SESSION_BUS_ADDRESS -u DISPLAY -u WAYLAND_DISPLAY -u SWAYSOCK \
+  env -u DBUS_SESSION_BUS_ADDRESS -u DISPLAY -u WAYLAND_DISPLAY \
+    -u WAYLAND_SOCKET -u SWAYSOCK \
     -u HYPRLAND_INSTANCE_SIGNATURE \
     XDG_RUNTIME_DIR="$ISO_RUNTIME" HYPRLAND_NO_SD_VARS=1 "$@"
 }
@@ -49,7 +51,8 @@ isolated() {
 isolated_bg() {
   (
     trap - EXIT INT TERM HUP
-    exec env -u DBUS_SESSION_BUS_ADDRESS -u DISPLAY -u WAYLAND_DISPLAY -u SWAYSOCK \
+    exec env -u DBUS_SESSION_BUS_ADDRESS -u DISPLAY -u WAYLAND_DISPLAY \
+    -u WAYLAND_SOCKET -u SWAYSOCK \
       -u HYPRLAND_INSTANCE_SIGNATURE \
       XDG_RUNTIME_DIR="$ISO_RUNTIME" HYPRLAND_NO_SD_VARS=1 "$@"
   ) &
@@ -72,7 +75,13 @@ isolated_pids() {
 # left behind: a Hyprland that aborts at start leaves a forked child that
 # belongs to init and blocks TERM.
 isolate_stop() {
-  local pid
+  local pid running=()
+  # Only children of this shell: the number of one that ended long ago may
+  # belong to another program by now.
+  for pid in "${ISO_PIDS[@]}"; do
+    if grep -qx "PPid:[[:space:]]*$$" "/proc/$pid/status" 2>/dev/null; then running+=("$pid"); fi
+  done
+  ISO_PIDS=("${running[@]}")
   for pid in "${ISO_PIDS[@]}"; do kill "$pid" 2>/dev/null || true; done
   for _ in $(seq 20); do
     local alive=0

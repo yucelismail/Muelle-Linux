@@ -101,7 +101,7 @@ fn drain(writer: &SyncSender<Message>) -> bool {
 
 /// One line of bounded length. Text from outside, such as a window title,
 /// must not start a new record or send escape sequences to a terminal.
-fn clean(text: &str) -> String {
+pub fn clean(text: &str) -> String {
     text[..text.floor_char_boundary(LINE_LIMIT)].replace(char::is_control, " ")
 }
 

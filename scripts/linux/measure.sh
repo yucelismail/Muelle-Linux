@@ -47,10 +47,10 @@ case ${1:-} in
     exit 2
     ;;
 esac
-BIN=$(realpath "${BIN:-${CARGO_TARGET_DIR:-target}/release/muelle-linux}")
+BIN=$(realpath -m -- "${BIN:-${CARGO_TARGET_DIR:-target}/release/muelle-linux}")
 RUNS=${RUNS:-5} WARM=${WARM:-10} REST=${REST:-30}
-[[ $RUNS =~ ^[1-9][0-9]*$ && $REST =~ ^[1-9][0-9]*$ ]] || {
-  echo "RUNS and REST must be whole numbers above 0" >&2
+[[ $RUNS =~ ^[1-9][0-9]*$ && $REST =~ ^[1-9][0-9]*$ && $WARM =~ ^[0-9]+$ ]] || {
+  echo "RUNS and REST must be whole numbers above 0, WARM a whole number" >&2
   exit 2
 }
 [[ -x $BIN ]] || {
@@ -59,6 +59,9 @@ RUNS=${RUNS:-5} WARM=${WARM:-10} REST=${REST:-30}
 }
 
 WORK=$(mktemp -d)
+# `env` would take a path with a "=" in it for one more variable.
+ln -s "$BIN" "$WORK/muelle-linux"
+BIN=$WORK/muelle-linux
 cleanup_work() { rm -rf "$WORK"; }
 ISO_CLEANUP=cleanup_work
 isolate_init "$WORK/rt"

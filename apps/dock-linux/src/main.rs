@@ -50,7 +50,7 @@ fn main() -> std::process::ExitCode {
             // The reason must reach whoever started the dock by hand, also
             // when stderr is a pipe or a file; the log itself then skips it.
             if !log::echoes() {
-                say(&format!("muelle: {text}"));
+                say(&format!("muelle: {}", log::clean(&text)));
             }
             ExitCode::FAILURE
         }

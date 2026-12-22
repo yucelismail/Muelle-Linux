@@ -354,8 +354,13 @@ impl Shell {
     }
 }
 
+/// Far above any real dock. A wrong size must end in an error, not in filling
+/// the memory.
+const MAX_SIDE: i32 = 16_384;
+const MAX_BYTES: i32 = 64 * 1024 * 1024;
+
 /// The configured size, where 0 leaves the choice to the client. `None` when
-/// it does not fit the protocol's buffer sizes.
+/// it is past the limits.
 fn buffer_size(configured: (u32, u32), requested: (u32, u32)) -> Option<(i32, i32)> {
     let pick = |configured, requested| {
         if configured == 0 {
@@ -366,8 +371,8 @@ fn buffer_size(configured: (u32, u32), requested: (u32, u32)) -> Option<(i32, i3
     };
     let width = i32::try_from(pick(configured.0, requested.0)).ok()?;
     let height = i32::try_from(pick(configured.1, requested.1)).ok()?;
-    width.checked_mul(4)?.checked_mul(height)?;
-    Some((width, height))
+    let bytes = width.checked_mul(4)?.checked_mul(height)?;
+    (width.max(height) <= MAX_SIDE && bytes <= MAX_BYTES).then_some((width, height))
 }
 
 impl LayerShellHandler for Shell {
@@ -537,7 +542,16 @@ mod tests {
     }
 
     #[test]
-    fn a_size_past_the_protocol_limits_is_refused() {
+    fn a_size_past_the_limits_is_refused() {
+        assert_eq!(
+            buffer_size((MAX_SIDE as u32, 1), (1, 1)),
+            Some((MAX_SIDE, 1))
+        );
+        assert_eq!(buffer_size((MAX_SIDE as u32 + 1, 1), (1, 1)), None);
+        // Fits the protocol, but takes 2 GiB.
+        assert_eq!(buffer_size((23_170, 23_170), (1, 1)), None);
+        assert_eq!(buffer_size((4096, 4096), (1, 1)), Some((4096, 4096)));
+        assert_eq!(buffer_size((4096, 4097), (1, 1)), None);
         assert_eq!(buffer_size((u32::MAX, 1), (1, 1)), None);
         assert_eq!(buffer_size((40_000, 40_000), (1, 1)), None);
     }
