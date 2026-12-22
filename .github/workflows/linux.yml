@@ -20,7 +20,8 @@ jobs:
       # The settings app (Tauri) is compiled on Linux, so its GTK and
       # WebKitGTK system libraries must be present for the -sys crates.
       # The text spike (spikes/linux) links fontconfig. The headless tests
-      # run Sway and read its screen with grim.
+      # run Sway and read its screen with grim; those of the theme start a
+      # bus of their own with dbus-daemon.
       - name: Install Linux system libraries
         run: |
           sudo apt-get update
@@ -28,12 +29,17 @@ jobs:
             pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev \
             libjavascriptcoregtk-4.1-dev libayatana-appindicator3-dev \
             librsvg2-dev libxdo-dev libssl-dev libdbus-1-dev \
-            libfontconfig-dev sway grim
+            libfontconfig-dev sway grim dbus-daemon
 
       - run: cargo fmt -p muelle-core -p muelle-config -p muelle-weather -p muelle-xdg -p muelle-wayland -p muelle-desktop -p muelle-linux --check
       - run: cargo clippy -p muelle-core -p muelle-config -p muelle-weather -p muelle-xdg -p muelle-wayland -p muelle-desktop -p muelle-linux --all-targets -- -D warnings
+      # The dock without D-Bus, which measures what D-Bus costs.
+      - run: cargo clippy -p muelle-linux --no-default-features --all-targets -- -D warnings
       - run: cargo test --workspace
+      - run: cargo test -p muelle-linux --no-default-features
       - run: cargo check --workspace --all-targets
       - run: cargo build -p muelle-linux
+      - run: cargo build -p muelle-desktop --example fake-portal
       - run: scripts/linux/test-headless.sh
       - run: scripts/linux/test-geometry.sh
+      - run: scripts/linux/test-theme.sh

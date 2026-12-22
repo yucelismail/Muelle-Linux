@@ -10,6 +10,10 @@
 #   scripts/linux/measure.sh          # about a minute: 5 starts, 1 rest
 #   scripts/linux/measure.sh --full   # about 4 minutes: 5 rests, for the end
 #                                     # of a phase
+#   scripts/linux/measure.sh --bus ...   # with a session bus of its own and a
+#                                     # settings portal on it (bus.sh says how
+#                                     # to build that); without it there is no
+#                                     # bus
 #
 # Leave the computer alone meanwhile. The values are medians. Everything but
 # the start-up is taken only from the starts that also rested.
@@ -25,11 +29,13 @@
 #   callback of its first frame, which the dock writes to its log.
 #
 # Environment: BIN (the program), CONFIG (a config.json to use), RUNS (5),
-# WARM (seconds before the rest is measured, 10), REST (seconds of rest, 30).
+# WARM (seconds before the rest is measured, 10), REST (seconds of rest, 30),
+# CHANGES (how often the desktop switches between light and dark before the
+# rest, 0; needs --bus), PORTAL (see bus.sh).
 set -euo pipefail
 
 # Relative paths are the caller's, not the repository's.
-for name in BIN CONFIG CARGO_TARGET_DIR; do
+for name in BIN CONFIG PORTAL CARGO_TARGET_DIR; do
   [[ -z ${!name:-} ]] || printf -v "$name" %s "$(realpath -m -- "${!name}")"
 done
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
@@ -37,20 +43,28 @@ cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 source spikes/linux/isolate.sh
 # shellcheck source=scripts/linux/sway.sh
 source scripts/linux/sway.sh
+# shellcheck source=scripts/linux/bus.sh
+source scripts/linux/bus.sh
 
-FULL=0
-case ${1:-} in
-  '') ;;
-  --full) FULL=1 ;;
-  *)
-    echo "usage: scripts/linux/measure.sh [--full]" >&2
-    exit 2
-    ;;
-esac
+FULL=0 WITH_BUS=0
+for option in "$@"; do
+  case $option in
+    --full) FULL=1 ;;
+    --bus) WITH_BUS=1 ;;
+    *)
+      echo "usage: scripts/linux/measure.sh [--full] [--bus]" >&2
+      exit 2
+      ;;
+  esac
+done
 BIN=$(realpath -m -- "${BIN:-${CARGO_TARGET_DIR:-target}/release/muelle-linux}")
-RUNS=${RUNS:-5} WARM=${WARM:-10} REST=${REST:-30}
+RUNS=${RUNS:-5} WARM=${WARM:-10} REST=${REST:-30} CHANGES=${CHANGES:-0}
 [[ $RUNS =~ ^[1-9][0-9]*$ && $REST =~ ^[1-9][0-9]*$ && $WARM =~ ^[0-9]+$ ]] || {
   echo "RUNS and REST must be whole numbers above 0, WARM a whole number" >&2
+  exit 2
+}
+[[ $CHANGES =~ ^[0-9]+$ && ($CHANGES == 0 || $WITH_BUS == 1) ]] || {
+  echo "CHANGES must be a whole number, and needs --bus" >&2
   exit 2
 }
 [[ -x $BIN ]] || {
@@ -75,6 +89,13 @@ LOG=$WORK/home/muelle/muelle.log
 sync
 start_sway "$WORK" "${OWN_HOME[@]}" "${HEADLESS[@]}"
 
+DOCK_ENV=()
+if [[ $WITH_BUS == 1 ]]; then
+  start_bus "$WORK"
+  start_portal "$WORK"
+  DOCK_ENV=(DBUS_SESSION_BUS_ADDRESS="$BUS")
+fi
+
 shown() { grep -q "dock shown" "$LOG" 2>/dev/null; }
 
 # Runs and nanoseconds of all threads so far.
@@ -83,7 +104,8 @@ schedule() { cat "/proc/$DOCK"/task/*/schedstat | awk '{runs += $3; ns += $1} EN
 for run in $(seq "$RUNS"); do
   rm -f "$LOG"
   started=$(date '+%F %T.%3N')
-  isolated_bg env "${OWN_HOME[@]}" WAYLAND_DISPLAY="$DISPLAY_SOCKET" "$BIN" 2>>"$WORK/errors"
+  isolated_bg env "${OWN_HOME[@]}" "${DOCK_ENV[@]}" \
+    WAYLAND_DISPLAY="$DISPLAY_SOCKET" "$BIN" 2>>"$WORK/errors"
   DOCK=$ISO_LAST
   eventually shown || {
     echo "the dock did not appear:" >&2
@@ -92,7 +114,12 @@ for run in $(seq "$RUNS"); do
   }
   rest=0
   if [[ $FULL == 1 || $run == "$RUNS" ]]; then rest=$REST; fi
-  if [[ $rest != 0 ]]; then sleep "$WARM"; fi
+  if [[ $rest != 0 ]]; then
+    for change in $(seq "$CHANGES"); do
+      portal set org.freedesktop.appearance color-scheme u $((change % 2 + 1)) >/dev/null
+    done
+    sleep "$WARM"
+  fi
   before=$(schedule)
   [[ $before != "0 0" ]] || {
     echo "this kernel does not count run times (/proc/<pid>/schedstat)" >&2
@@ -113,7 +140,9 @@ done
 
 power=$(powerprofilesctl get 2>/dev/null || echo unknown)
 governor=$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null || echo unknown)
-echo "$(sway --version), headless, pixman; power profile $power, governor $governor"
+bus="no bus"
+if [[ $WITH_BUS == 1 ]]; then bus="bus and portal, $CHANGES changes of the theme"; fi
+echo "$(sway --version), headless, pixman; $bus; power profile $power, governor $governor"
 python3 - "$WORK" "$RUNS" "$(stat -Lc %s "$BIN")" <<'PY'
 import datetime, re, statistics, sys
 

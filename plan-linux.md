@@ -524,9 +524,11 @@ windock/
 │  ├─ measure.sh                     # the measure.ps1 equivalent (section 10.3)
 │  ├─ sway.sh                        # sourced by the others: a Sway of their own
 │  ├─ harness.sh                     # sourced by the tests: start the dock, read the screen
+│  ├─ bus.sh · bus.conf              # sourced by the others: a session bus and a stand-in portal
 │  ├─ restore-desktop.sh             # lifeline: restore the Plasma panel and anything Muelle changed
 │  ├─ test-headless.sh               # run protocol tests inside a headless compositor
-│  └─ test-geometry.sh               # the same for sizes, scales and pixel formats
+│  ├─ test-geometry.sh               # the same for sizes, scales and pixel formats
+│  └─ test-theme.sh                  # the same for the desktop's light and dark
 ├─ spikes/linux/                     # NEW: Phase 0 prototypes (or a separate `spikes-linux` crate)
 └─ .github/workflows/
    ├─ ci.yml                         # + ubuntu job (or ci-linux.yml): fmt, clippy, tests, headless tests
@@ -625,6 +627,7 @@ Tier column: **K** = KDE, **W** = wlroots family, **C** = COSMIC, **G** = GNOME 
 cargo build --release -p muelle-linux
 scripts/linux/measure.sh        # 5 starts; waits 10 s, samples 30 s of rest once; prints the 10.1 table
 scripts/linux/measure.sh --full # the same with 5 samples of rest, for the end of a phase
+scripts/linux/measure.sh --bus  # with a session bus and a settings portal of its own
 ```
 
 Useful tools:
@@ -1076,6 +1079,7 @@ Context: spikes (a), (b) and (e) ran on `calloop`; (b) used one thread, and (e) 
 Decision: accepted, with a condition on `zbus`. Its first use (Phase 2, the portal theme) is measured with and without it: PSS, Private_Dirty, threads and wake-ups at rest. If the dock then misses a target of §10.1 because of it, this decision is reopened before more D-Bus services are added.
 Alternatives: `zbus` inside the UI loop; libdbus or sd-bus bindings (a C library, less code of our own in the process).
 Consequences: one measurement gate in Phase 2.
+Result (2026-12-22): confirmed. With `zbus` the dock uses 1.5 MiB more private memory, two more threads (its own and the one of `async-io`), five more open files and a program 1.38 MiB larger; no CPU time and no wake-ups at rest (§20). The program is the tight one: 1.45 of the 1.5 MB that were set as its limit. Measured again with the complete dock at the end of Phase 2.
 Status: accepted
 
 ### D-06 — One workspace, binary `muelle-linux` (2026-12-18, Linux port)
@@ -1385,6 +1389,34 @@ Sway by `scripts/linux/test-geometry.sh` (also 2x, whole scales, `ARGB8888`, 40 
 `measure.sh` as for the baseline above: first frame 10 ms, private memory 1.07 MiB, PSS 1.08 MiB, 0 ms of CPU and 0 wake-ups at rest, program 1.10 MiB.
 
 Known limits: a panel that opens later is seen only when the output changes. Sway places the dock before panels on lower layers and centers it on the whole edge, so a very long side dock can reach a few pixels over a panel at one end. On an output whose size the scale does not divide (1280 px at 1.5x) the captured picture was blurred by a fraction of a pixel; whether by Sway or by grim is not known.
+
+#### The desktop's theme (2026-12-22)
+
+`muelle-desktop` reads light or dark, accent, contrast and the icon theme from the settings portal with one `ReadAll`, and again after each change. The bar is light or dark; the other three are only logged until something uses them. The appearance chosen in the settings wins. Without a preference, a portal or a bus the dock is dark, as on Windows.
+
+- **Signals.** The value in `SettingChanged` is not used: the portal joins several backends and passes on the signal of one whose value another one overrides. It only means "read again"; many signals become one reading.
+- **Icon theme.** Not a standard key: `org.kde.kdeglobals.Icons` `Theme`, else `org.gnome.desktop.interface` `icon-theme`, else `hicolor`.
+- **Portal.** Only the first reading may start it. An answer is waited for 5 s, on the D-Bus thread; the first drawing never waits. If the portal ends, the last theme stays; if it comes back, it is read again. If the bus ends, so does the thread.
+- **Threads.** `zbus` connects to a socket on a thread of the `blocking` crate, which then stays and wakes up twice a second. The dock connects itself and passes the socket on, which avoids that thread. Later services must not bring it back; the check at rest in `test-theme.sh` would show it.
+
+`scripts/linux/test-theme.sh` checks the color on the screen, one drawing per change, and no wake-ups at rest, with a stand-in portal (`crates/muelle-desktop/examples/fake-portal.rs`). Up to 5 s after a reading there is one more wake-up, from its time limit.
+
+The gate of D-05: `measure.sh --full` (5 starts, 5 x 30 s of rest), two release builds of the same tree, on the computer of the tables above. The runs were side by side, each with its own copy of the program; the first frame was measured again one after the other (2 x 15 starts).
+
+| | Without `zbus` | With it, no bus | With it, bus and portal | Difference | Limit |
+|---|---|---|---|---|---|
+| Private memory | 1.09 MiB | 1.66 MiB | 2.60 MiB | +1.51 MiB | +3 MB |
+| Threads | 2 | 2 | 4 | +2 | +2 |
+| CPU and wake-ups in 30 s of rest | 0, 0 | 0, 0 | 0, 0 | 0 | 0 |
+| Program | 1.10 MiB | 2.48 MiB | 2.48 MiB | +1.38 MiB (1.45 MB) | +1.5 MB |
+| Open files | 10 | 9 | 15 | +5 | 64 in all |
+| First frame | 11 ms | 10-11 ms | 10-11 ms | none | < 250 ms |
+
+After 100 changes between light and dark: 2.56 MiB private, 15 open files, still 0 wake-ups; the buffers grow once from 0.13 to 0.26 MiB, for a second one.
+
+Known limit: on a light desktop the first frame was still dark in 31 of 40 starts, and the light one followed 1 to 2 ms later. A short wait that does not block is planned with the materials.
+
+Read once from the real portal of a GNOME session, with the right values. Not tested: a real Plasma session, including whether its portal reports a changed icon theme.
 
 #### Labels outside the dock's surface (2026-12-22)
 

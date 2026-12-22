@@ -10,7 +10,7 @@
 # folder), LOGS (a folder that keeps the logs).
 
 # Relative paths are the caller's, not the repository's.
-for name in BIN LOGS CARGO_TARGET_DIR; do
+for name in BIN LOGS PORTAL CARGO_TARGET_DIR; do
   [[ -z ${!name:-} ]] || printf -v "$name" %s "$(realpath -m -- "${!name}")"
 done
 cd "$(dirname "${BASH_SOURCE[0]}")/../.." || exit
@@ -18,6 +18,8 @@ cd "$(dirname "${BASH_SOURCE[0]}")/../.." || exit
 source spikes/linux/isolate.sh
 # shellcheck source=scripts/linux/sway.sh
 source scripts/linux/sway.sh
+# shellcheck source=scripts/linux/bus.sh
+source scripts/linux/bus.sh
 
 BIN=$(realpath -m -- "${BIN:-${CARGO_TARGET_DIR:-target}/debug/muelle-linux}")
 [[ -x $BIN ]] || {
@@ -48,6 +50,8 @@ isolate_init "$WORK/rt"
 mkdir -p "$WORK/home/muelle"
 OWN_HOME=(env HOME="$WORK/home" XDG_CONFIG_HOME="$WORK/home" XDG_CACHE_HOME="$WORK/home"
   XDG_DATA_HOME="$WORK/home" XDG_STATE_HOME="$WORK/home")
+# What the dock gets on top of that, such as the address of a bus.
+DOCK_ENV=()
 CASE='' CASES=0
 
 fail() {
@@ -83,7 +87,8 @@ shown() { grep -c "dock shown" "$LOG" 2>/dev/null || true; }
 start_dock() { # settings
   settings "$1"
   rm -f "$LOG"
-  isolated_bg "${OWN_HOME[@]}" WAYLAND_DISPLAY="$DISPLAY_SOCKET" "$BIN" 2>>"$WORK/dock.log"
+  isolated_bg "${OWN_HOME[@]}" "${DOCK_ENV[@]}" WAYLAND_DISPLAY="$DISPLAY_SOCKET" \
+    "$BIN" 2>>"$WORK/dock.log"
   DOCK=$ISO_LAST
 }
 
@@ -114,6 +119,7 @@ print(" ".join(sorted(o["name"] for o in json.load(sys.stdin) if o["active"])))'
 # The bar on an output, read from its pixels: WIDTHxHEIGHT+X+Y, or none. The
 # whole box must have the bar's color, and everything outside it one other:
 # a third one is a blurred edge. With PANEL set there may be more of them.
+# COLOR is the bar's color, by default the dark one.
 bar() { # output
   isolated env WAYLAND_DISPLAY="$DISPLAY_SOCKET" grim -t ppm -o "$1" "$WORK/screen.ppm" 2>/dev/null || {
     echo "no picture"
@@ -124,7 +130,7 @@ import os, re, sys
 data = open(sys.argv[1], "rb").read()
 header = re.match(rb"P6\s+(\d+)\s+(\d+)\s+255\s", data)
 width, height = int(header[1]), int(header[2])
-pixels, color = data[header.end():], bytes.fromhex("1c1c22")
+pixels, color = data[header.end():], bytes.fromhex(os.environ.get("COLOR", "1c1c22"))
 rows = []
 for y in range(height):
     row = pixels[y * width * 3:(y + 1) * width * 3]
