@@ -3,10 +3,7 @@
 use anyhow::{Context, Result, anyhow};
 use calloop::{EventLoop, signals::Signals};
 use muelle_config::{Config, DockPosition};
-use muelle_core::{
-    frame::DockEdge,
-    layout::{ItemKind, Metrics, layout},
-};
+use muelle_core::{frame::DockEdge, layout::Metrics};
 use muelle_wayland::{Options, Placement, Shell};
 
 use crate::log;
@@ -57,20 +54,23 @@ fn settings() -> Config {
 /// Space is reserved even when the settings hide the dock: hiding comes with
 /// Phase 4 (plan-linux.md §11), and until then the dock is always there.
 fn placement(config: &Config, output: Option<&str>) -> Placement {
-    let metrics = Metrics {
-        icon: config.effective_icon_size() as f32,
-        ..Metrics::DEFAULT
-    };
-    // An empty dock keeps the room of one icon, so that there is one to see.
-    let bar = layout(&vec![ItemKind::Icon; config.pinned.len().max(1)], &metrics);
+    let (gap, padding) = config.dock_density.spacing();
     Placement {
         edge: match config.dock_position_for(output) {
             DockPosition::Bottom => DockEdge::Bottom,
             DockPosition::Left => DockEdge::Left,
             DockPosition::Right => DockEdge::Right,
         },
-        length: bar.width.round() as u32,
-        thickness: bar.height.round() as u32,
+        // An empty dock keeps the room of one icon, so that there is one to
+        // see.
+        icons: config.pinned.len().max(1),
+        metrics: Metrics {
+            icon: config.effective_icon_size() as f32,
+            gap,
+            padding,
+            ..Metrics::DEFAULT
+        },
+        max_scale: config.max_scale(),
         edge_gap: config.dock_edge_gap,
         window_gap: config.dock_window_gap,
     }
@@ -78,6 +78,8 @@ fn placement(config: &Config, output: Option<&str>) -> Placement {
 
 #[cfg(test)]
 mod tests {
+    use muelle_config::DockDensity;
+
     use super::*;
 
     #[test]
@@ -87,12 +89,28 @@ mod tests {
             ..Config::default()
         };
         let three = placement(&config, None);
-        assert_eq!((three.length, three.thickness), (186, 66));
+        assert_eq!((three.icons, three.metrics), (3, Metrics::DEFAULT));
         assert_eq!((three.edge_gap, three.window_gap), (8, 8));
+        assert_eq!(three.max_scale, 77.0 / 48.0);
         config.pinned.clear();
-        assert_eq!(placement(&config, None).length, 66);
-        config.icon_size = 64;
-        assert_eq!(placement(&config, None).thickness, 82);
+        assert_eq!(placement(&config, None).icons, 1);
+    }
+
+    #[test]
+    fn sizes_come_from_the_settings() {
+        let config = Config {
+            icon_size: 64,
+            magnification: false,
+            dock_density: DockDensity::Compact,
+            ..Config::default()
+        };
+        let placement = placement(&config, None);
+        assert_eq!(placement.metrics.icon, 64.0);
+        assert_eq!(
+            (placement.metrics.gap, placement.metrics.padding),
+            (8.0, 6.0)
+        );
+        assert_eq!(placement.max_scale, 1.0);
     }
 
     #[test]
