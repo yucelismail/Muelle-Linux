@@ -16,7 +16,7 @@ use std::{
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     process::{
-        DumpableBehavior, Resource, Rlimit, Signal, set_dumpable_behavior,
+        DumpableBehavior, Resource, Rlimit, Signal, getrlimit, set_dumpable_behavior,
         set_parent_process_death_signal, setrlimit,
     },
 };
@@ -89,10 +89,22 @@ fn side(argument: &OsStr) -> Option<usize> {
 fn confine() -> rustix::io::Result<()> {
     // Not to be left behind by a dock that was killed.
     set_parent_process_death_signal(Some(Signal::KILL))?;
+    // One that was killed before this line: nobody reads the output then.
+    let stdout = io::stdout();
+    let mut output = [PollFd::new(&stdout, PollFlags::empty())];
+    poll(&mut output, Some(&Timespec::default()))?;
+    if output[0].revents().contains(PollFlags::ERR) {
+        return Err(rustix::io::Errno::PIPE);
+    }
     // No core dump of a crash, and no other program of the user looks inside.
     set_dumpable_behavior(DumpableBehavior::NotDumpable)?;
     for (resource, most) in [(Resource::As, MEMORY), (Resource::Cpu, CPU_SECONDS)] {
-        let most = Some(most);
+        // A lower one that is there already cannot be raised.
+        let most = Some(
+            getrlimit(resource)
+                .maximum
+                .map_or(most, |now| now.min(most)),
+        );
         let limit = Rlimit {
             current: most,
             maximum: most,
@@ -116,6 +128,7 @@ pub enum Failure {
     Ended(ExitStatus),
     #[error("drawing it gave something else than pixels")]
     Output,
+    /// Says nothing about the file either.
     #[error("the process that draws: {0}")]
     Process(#[from] io::Error),
 }
@@ -126,6 +139,12 @@ pub fn request(
     (rest, largest): (usize, usize),
     stop: &AtomicBool,
 ) -> Result<Pair, Failure> {
+    if [rest, largest]
+        .iter()
+        .any(|side| !(1..=LARGEST).contains(side))
+    {
+        return Err(io::Error::from(io::ErrorKind::InvalidInput).into());
+    }
     // Also right after an update has replaced the file of the program.
     let mut command = Command::new("/proc/self/exe");
     command

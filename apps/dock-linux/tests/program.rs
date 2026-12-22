@@ -280,6 +280,39 @@ mod linux {
         Ok(())
     }
 
+    /// Limits that are lower already cannot be raised, and need not be.
+    #[test]
+    fn an_icon_is_drawn_under_lower_limits() -> TestResult {
+        let folder = Folder::new("lower")?;
+        let drawing = drawing(&folder, &svg(RECT), ["96", "154"])?;
+        let status = Command::new("/bin/sh")
+            .args([
+                "-c",
+                r#"ulimit -t 1 && ulimit -v 262144 && exec "$@""#,
+                "sh",
+            ])
+            .arg(drawing.get_program())
+            .args(drawing.get_args())
+            .stdout(Stdio::null())
+            .status()?;
+        assert!(status.success(), "{status}");
+        Ok(())
+    }
+
+    /// As when the dock was killed before the process could ask to end with it.
+    #[test]
+    fn nothing_is_drawn_for_nobody() -> TestResult {
+        let folder = Folder::new("nobody")?;
+        let endless = r#"<filter id="f" x="-9" y="-9" width="20" height="20"><feTurbulence numOctaves="9999999" baseFrequency=".1"/></filter><rect width="16" height="16" filter="url(#f)"/>"#;
+        let (reader, writer) = std::io::pipe()?;
+        drop(reader);
+        let status = drawing(&folder, &svg(endless), ["96", "154"])?
+            .stdout(writer)
+            .status()?;
+        assert_eq!(status.code(), Some(1), "{status}");
+        Ok(())
+    }
+
     #[test]
     fn the_process_that_draws_ends_with_its_parent() -> TestResult {
         let folder = Folder::new("orphan")?;
@@ -294,8 +327,21 @@ mod linux {
         let mut id = String::new();
         BufReader::new(parent.stderr.take().ok_or("no stderr")?).read_line(&mut id)?;
         let stat = format!("/proc/{}/stat", id.trim());
-        // It waits for room in the pipe, so by now it has been confined.
-        thread::sleep(Duration::from_millis(500));
+        // It then waits for room in the pipe.
+        let limits = format!("/proc/{}/limits", id.trim());
+        let confined = || {
+            fs::read_to_string(&limits).is_ok_and(|text| {
+                let mut lines = text.lines();
+                lines.any(|line| line.starts_with("Max cpu time") && line.contains(" 2 "))
+            })
+        };
+        for _ in 0..500 {
+            if confined() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(confined());
         let running = || fs::read_to_string(&stat).is_ok_and(|text| !text.contains(") Z "));
         assert!(running());
         parent.kill()?;

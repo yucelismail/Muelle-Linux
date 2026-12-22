@@ -99,6 +99,15 @@ fn it_has_an_empty_environment_and_no_input() {
     assert!(matches!(run(script, 2), Ok(bytes) if bytes == b"/\n"));
 }
 
+/// Before there is room made for the pixels, or a process.
+#[test]
+fn sides_no_icon_has_are_not_asked_for() {
+    for sides in [(0, 48), (48, LARGEST + 1), (usize::MAX, usize::MAX)] {
+        let result = request(Path::new("/"), sides, &AtomicBool::new(false));
+        assert!(matches!(result, Err(Failure::Process(_))), "{sides:?}");
+    }
+}
+
 #[test]
 fn only_sides_of_icons_are_accepted() {
     for (text, expected) in [

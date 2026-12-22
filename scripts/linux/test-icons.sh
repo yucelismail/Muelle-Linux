@@ -95,12 +95,12 @@ ready() { grep -c "icons shown" "$LOG" 2>/dev/null || true; }
 
 children() { pgrep -c -P "$DOCK" || true; }
 
-threads() { cat "/proc/$DOCK"/task/*/comm | sort | paste -sd,; }
+no_icon_thread() { ! grep -qsx muelle-icons "/proc/$DOCK"/task/*/comm; }
 
-# Nothing is left of the work: no thread, no process and no open file.
+# Nothing is left of the work: no thread and no process.
 expect_clean() {
   expect 0 children
-  if threads | grep -q muelle-icons; then fail "threads: $(threads)"; fi
+  eventually no_icon_thread || fail "the thread for the icons is still there"
 }
 
 start_sway "$WORK" "${OWN_HOME[@]:1}" "${HEADLESS[@]}"
@@ -160,11 +160,15 @@ begin "killed while an icon is drawn: its process ends too"
 start_dock "$(pins heavy)"
 expect 1 children
 child=$(pgrep -P "$DOCK")
+# shellcheck disable=SC2329 # called by eventually
+confined() { grep -q '^Max cpu time  *2 ' "/proc/$child/limits"; }
+eventually confined || fail "its process has no limits"
 kill -9 "$DOCK"
 wait "$DOCK" 2>/dev/null || true
-# shellcheck disable=SC2329 # called by eventually
 child_has_ended() { ! grep -q '^State:[[:space:]]*[^Z]' "/proc/$child/status" 2>/dev/null; }
-eventually child_has_ended || fail "its process is still there"
+# Long before its two seconds of CPU time are over, which also end it.
+sleep 0.5
+child_has_ended || fail "its process is still there"
 
 begin "two outputs with 1x and 2x at once"
 ipc create_output >/dev/null

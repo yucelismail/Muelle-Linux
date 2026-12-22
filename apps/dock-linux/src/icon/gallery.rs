@@ -21,7 +21,8 @@ use muelle_xdg::{IconDirs, IconLookup};
 use super::process::{Failure, Pair};
 use crate::picture::Picture;
 
-/// Sizes that are kept, one for each scale in use.
+/// Sizes that are kept, one for each scale in use; more only while docks are
+/// drawn with all of them.
 const KEPT: usize = 4;
 /// How long the first drawing waits for pictures: one with gray boxes
 /// that change at once would flicker.
@@ -163,9 +164,13 @@ impl Gallery {
             set.round = self.round;
             return;
         }
-        if self.sets.len() == KEPT {
-            let oldest = (0..KEPT).min_by_key(|&index| self.sets[index].round);
-            let gone = self.sets.remove(oldest.unwrap_or(0));
+        let sets = self.sets.iter().enumerate();
+        let oldest = sets.min_by_key(|(_, set)| set.round);
+        // One that is in use would be asked for again, and push out the next.
+        if self.sets.len() >= KEPT
+            && let Some((index, _)) = oldest.filter(|(_, set)| set.round < self.round)
+        {
+            let gone = self.sets.remove(index);
             if self
                 .running
                 .as_ref()
@@ -377,7 +382,9 @@ impl Work {
             Err(Failure::Stopped) => None,
             Err(error) => {
                 (self.log)(&format!("no icon from {}: {error}", path.display()));
-                self.failed.insert(version);
+                if !matches!(error, Failure::Process(_)) {
+                    self.failed.insert(version);
+                }
                 None
             }
         }

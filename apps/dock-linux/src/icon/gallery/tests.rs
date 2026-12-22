@@ -24,6 +24,8 @@ fn request(path: &Path, sides: Sides, stop: &AtomicBool) -> Result<Pair, Failure
     }
     let gray = match fs::read(path)?.first() {
         None => return Err(Failure::Refused(Refused::Broken)),
+        // Nothing is wrong with the file.
+        Some(b'!') => return Err(io::Error::from(io::ErrorKind::WouldBlock).into()),
         // Until it is stopped.
         Some(b'?') => loop {
             if stop.load(Ordering::Relaxed) {
@@ -218,6 +220,18 @@ fn a_file_that_failed_is_tried_again_only_when_it_has_changed() -> TestResult {
     Ok(())
 }
 
+#[test]
+fn a_process_that_cannot_start_says_nothing_about_the_file() -> TestResult {
+    let icons = Icons::new(&[("hicolor/48/a.png", "!")])?;
+    let mut gallery = icons.gallery(&["a"])?;
+    for sides in [SMALL, LARGE] {
+        gallery.need(sides);
+        assert!(until(&mut gallery, &[sides], Gallery::is_idle));
+    }
+    assert_eq!(icons.count("hicolor/48/a.png"), 2);
+    Ok(())
+}
+
 /// One that was only stopped has not failed.
 #[test]
 fn a_size_that_is_no_longer_used_gives_way() -> TestResult {
@@ -255,6 +269,20 @@ fn only_sizes_in_use_are_kept() -> TestResult {
     gallery.forget_unused();
     assert_eq!(gallery.sets.len(), 1);
     assert_eq!(gallery.sets[0].sides, (9, 18));
+    Ok(())
+}
+
+/// They would otherwise push each other out with every drawing, for ever.
+#[test]
+fn more_sizes_than_are_kept_can_be_in_use_at_once() -> TestResult {
+    let icons = Icons::new(&[("hicolor/48/a.png", "A")])?;
+    let mut gallery = icons.gallery(&["a"])?;
+    let docks: Vec<Sides> = (1..=KEPT + 2).map(|side| (side, side * 2)).collect();
+    for &sides in &docks {
+        gallery.need(sides);
+    }
+    assert!(until(&mut gallery, &docks, Gallery::is_idle));
+    assert_eq!(icons.count("hicolor/48/a.png"), docks.len());
     Ok(())
 }
 
