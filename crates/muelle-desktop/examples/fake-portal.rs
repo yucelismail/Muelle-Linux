@@ -11,6 +11,10 @@
 //! - `hold`: `ReadAll` takes its answer, but does not send it.
 //! - `release`: sends what was held.
 //! - `reads`: answers with the number of `ReadAll` calls so far.
+//! - `starters`: how many of them would have started a portal that was not
+//!   there.
+//! - `forge NAME`: tells the program with this unique name alone that the
+//!   portal has ended, as only the bus itself should.
 //! - `quit`, or the end of stdin: ends.
 //!
 //! An argument is the bus name to take instead of the portal's.
@@ -38,6 +42,7 @@ mod linux {
     use muelle_desktop::Settings;
     use zbus::{
         block_on, interface,
+        message::{Flags, Header},
         zvariant::{OwnedValue, Value},
     };
 
@@ -47,6 +52,7 @@ mod linux {
     struct State {
         settings: Settings,
         reads: usize,
+        starters: usize,
         held: bool,
         waiting: Vec<Waker>,
     }
@@ -62,10 +68,16 @@ mod linux {
 
     #[interface(name = "org.freedesktop.portal.Settings")]
     impl Portal {
-        async fn read_all(&self, namespaces: Vec<String>) -> Settings {
+        async fn read_all(
+            &self,
+            namespaces: Vec<String>,
+            #[zbus(header)] header: Header<'_>,
+        ) -> Settings {
+            let starts = !header.primary().flags().contains(Flags::NoAutoStart);
             let answer = {
                 let mut state = self.state();
                 state.reads += 1;
+                state.starters += usize::from(starts);
                 let asked = |name: &String| namespaces.contains(name);
                 let found = state.settings.iter().filter(|(name, _)| asked(name));
                 found
@@ -136,6 +148,20 @@ mod linux {
                 ["reads"] => {
                     let reads = portal.state().reads;
                     answer(&reads.to_string())?;
+                }
+                ["starters"] => {
+                    let starters = portal.state().starters;
+                    answer(&starters.to_string())?;
+                }
+                ["forge", target] => {
+                    block_on(connection.emit_signal(
+                        Some(*target),
+                        "/org/freedesktop/DBus",
+                        "org.freedesktop.DBus",
+                        "NameOwnerChanged",
+                        &("org.freedesktop.portal.Desktop", ":1.0", ""),
+                    ))?;
+                    answer("done")?;
                 }
                 ["quit"] => break,
                 _ => return Err(format!("unknown command: {line}").into()),

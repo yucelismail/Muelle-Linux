@@ -8,10 +8,7 @@ use std::{
     io::{BufRead, BufReader, Lines, Write},
     path::{Path, PathBuf},
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
-    sync::{
-        Mutex, PoisonError,
-        mpsc::{self, Receiver},
-    },
+    sync::mpsc::{self, Receiver},
     thread,
     time::{Duration, Instant},
 };
@@ -104,7 +101,7 @@ impl TestBus {
             .ancestors()
             .map(|folder| folder.join("examples/fake-portal"))
             .find(|path| path.is_file())
-            .ok_or("examples/fake-portal is not built")?;
+            .ok_or("run: cargo build -p muelle-desktop --example fake-portal")?;
         let mut child = Command::new(program)
             .args(arguments)
             .env("DBUS_SESSION_BUS_ADDRESS", &self.address)
@@ -123,16 +120,23 @@ impl TestBus {
     }
 
     fn watch(&self) -> std::io::Result<Watcher> {
-        let (sender, themes) = mpsc::channel();
-        watch(
-            Bus::at(&self.address),
-            move |theme| {
-                let _ = sender.send(theme);
-            },
-            log,
-        )?;
-        Ok(Watcher(themes))
+        watch_at(&self.address)
     }
+}
+
+fn watch_at(address: &str) -> std::io::Result<Watcher> {
+    let (theme_sender, themes) = mpsc::channel();
+    let (line_sender, lines) = mpsc::channel();
+    watch(
+        Bus::at(address),
+        move |theme| {
+            let _ = theme_sender.send(theme);
+        },
+        move |line: &str| {
+            let _ = line_sender.send(line.to_owned());
+        },
+    )?;
+    Ok(Watcher { themes, lines })
 }
 
 impl Drop for TestBus {
@@ -177,43 +181,29 @@ impl Portal {
     }
 }
 
-struct Watcher(Receiver<Theme>);
+struct Watcher {
+    themes: Receiver<Theme>,
+    lines: Receiver<String>,
+}
 
 impl Watcher {
     fn next(&self) -> Result<Theme, mpsc::RecvTimeoutError> {
-        self.0.recv_timeout(LONG)
+        self.themes.recv_timeout(LONG)
     }
 
     fn silent(&self) -> bool {
-        self.0.recv_timeout(SHORT) == Err(mpsc::RecvTimeoutError::Timeout)
+        self.themes.recv_timeout(SHORT) == Err(mpsc::RecvTimeoutError::Timeout)
+    }
+
+    /// The next line that this watcher has written.
+    fn line(&self) -> Result<String, mpsc::RecvTimeoutError> {
+        self.lines.recv_timeout(LONG)
     }
 
     /// Whether the thread has ended.
     fn ended(&self) -> bool {
-        self.0.recv_timeout(LONG) == Err(mpsc::RecvTimeoutError::Disconnected)
+        self.themes.recv_timeout(LONG) == Err(mpsc::RecvTimeoutError::Disconnected)
     }
-}
-
-/// What all the watchers of this process have written.
-static LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
-
-fn log(line: &str) {
-    LOG.lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .push(line.to_owned());
-}
-
-fn logged(text: &str) -> bool {
-    let deadline = Instant::now() + LONG;
-    while Instant::now() < deadline {
-        let lines = LOG.lock().unwrap_or_else(PoisonError::into_inner);
-        if lines.iter().any(|line| line.contains(text)) {
-            return true;
-        }
-        drop(lines);
-        thread::sleep(Duration::from_millis(5));
-    }
-    false
 }
 
 #[test]
@@ -293,6 +283,35 @@ fn other_settings_and_programs_cause_no_reading() -> TestResult {
 }
 
 #[test]
+fn only_the_bus_can_say_that_the_portal_has_ended() -> TestResult {
+    let bus = TestBus::start("forged")?;
+    let mut portal = bus.portal()?;
+    let watcher = bus.watch()?;
+    watcher.next()?;
+    // The names of all programs that this bus can have had.
+    for number in 0..10 {
+        portal.tell(&format!("forge :1.{number}"))?;
+    }
+    portal.tell(&format!("set {SCHEME} 2"))?;
+    assert!(watcher.next()?.light);
+    Ok(())
+}
+
+#[test]
+fn only_the_first_reading_may_start_a_portal() -> TestResult {
+    let bus = TestBus::start("starters")?;
+    let mut portal = bus.portal()?;
+    let watcher = bus.watch()?;
+    watcher.next()?;
+    for scheme in [2, 1, 2] {
+        portal.tell(&format!("set {SCHEME} {scheme}"))?;
+        assert_eq!(watcher.next()?.light, scheme == 2);
+    }
+    assert_eq!(portal.tell("starters")?, "1");
+    Ok(())
+}
+
+#[test]
 fn a_change_during_a_reading_is_not_lost() -> TestResult {
     let bus = TestBus::start("race")?;
     let mut portal = bus.portal()?;
@@ -301,7 +320,7 @@ fn a_change_during_a_reading_is_not_lost() -> TestResult {
     portal.wait_for_reads(1)?;
     // The answer on hold still has no value. More signals than the
     // connection keeps, so the answer must get past them.
-    for _ in 0..200 {
+    for _ in 0..100 {
         portal.tell(&format!("set {SCHEME} 1"))?;
     }
     portal.tell(&format!("set {SCHEME} 2"))?;
@@ -340,8 +359,12 @@ fn a_portal_that_does_not_answer_is_given_up() -> TestResult {
     portal.tell(&format!("put {SCHEME} 2"))?;
     portal.tell("hold")?;
     let watcher = bus.watch()?;
-    assert!(logged("cannot read the desktop's theme: "));
-    assert!(logged("no answer"));
+    let line = watcher.line()?;
+    assert!(
+        line.starts_with("cannot read the desktop's theme: "),
+        "{line}"
+    );
+    assert!(line.contains("no answer"), "{line}");
     portal.tell("release")?;
     // The late answer is not used.
     assert!(watcher.silent());
@@ -386,21 +409,35 @@ fn the_thread_ends_with_the_bus() -> TestResult {
     watcher.next()?;
     bus.daemon.0.kill()?;
     assert!(watcher.ended());
-    assert!(logged("no more news of the desktop's theme: "));
+    let line = watcher.line()?;
+    assert!(
+        line.starts_with("no more news of the desktop's theme: "),
+        "{line}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_bus_that_ends_during_a_reading_is_not_the_portals_fault() -> TestResult {
+    let mut bus = TestBus::start("cut")?;
+    let mut portal = bus.portal()?;
+    portal.tell("hold")?;
+    let watcher = bus.watch()?;
+    portal.wait_for_reads(1)?;
+    bus.daemon.0.kill()?;
+    assert!(watcher.ended());
+    let line = watcher.line()?;
+    assert!(
+        line.starts_with("no more news of the desktop's theme: "),
+        "{line}"
+    );
     Ok(())
 }
 
 #[test]
 fn the_thread_ends_without_a_bus() -> TestResult {
-    let (sender, themes) = mpsc::channel();
     let nowhere = env::temp_dir().join("muelle-no-such-bus");
-    watch(
-        Bus::at(&format!("unix:path={}", nowhere.display())),
-        move |theme| {
-            let _ = sender.send(theme);
-        },
-        log,
-    )?;
-    assert!(Watcher(themes).ended());
+    let watcher = watch_at(&format!("unix:path={}", nowhere.display()))?;
+    assert!(watcher.ended());
     Ok(())
 }

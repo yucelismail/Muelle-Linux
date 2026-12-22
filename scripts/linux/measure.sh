@@ -7,6 +7,7 @@
 #
 # Usage:
 #   cargo build --release -p muelle-linux
+#   cargo build -p muelle-desktop --example fake-portal   # only for --bus
 #   scripts/linux/measure.sh          # about a minute: 5 starts, 1 rest
 #   scripts/linux/measure.sh --full   # about 4 minutes: 5 rests, for the end
 #                                     # of a phase

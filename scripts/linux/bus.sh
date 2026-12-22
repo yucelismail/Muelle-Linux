@@ -34,13 +34,12 @@ start_portal() { # folder for its files
   PORTAL_FILES=$1/portal
   rm -f "$PORTAL_FILES".{in,out}
   mkfifo "$PORTAL_FILES.in"
-  # Also for reading, or this would wait for the portal to open it.
-  exec {PORTAL_INPUT}<>"$PORTAL_FILES.in"
   # The redirections are the portal's own: in the background bash replaces
-  # stdin.
+  # stdin. Open for writing too, so that its input does not end after one
+  # command and nobody else has to keep it open.
   # shellcheck disable=SC2016 # expanded by that shell
   isolated_bg env DBUS_SESSION_BUS_ADDRESS="$BUS" \
-    sh -c 'exec "$1" <"$2.in" >"$2.out"' sh "$program" "$PORTAL_FILES"
+    sh -c 'exec "$1" <>"$2.in" >"$2.out"' sh "$program" "$PORTAL_FILES"
   # shellcheck disable=SC2034 # used by the scripts that source this file
   PORTAL_PID=$ISO_LAST
   eventually test -s "$PORTAL_FILES.out" || {
@@ -53,7 +52,8 @@ start_portal() { # folder for its files
 portal() { # words of the command
   local before
   before=$(wc -l <"$PORTAL_FILES.out")
-  echo "$*" >&"$PORTAL_INPUT"
+  # Also for reading, or this would wait for a portal that has ended.
+  echo "$*" 1<>"$PORTAL_FILES.in"
   # shellcheck disable=SC2329 # called by eventually
   answered() { (($(wc -l <"$PORTAL_FILES.out") > before)); }
   eventually answered || {

@@ -39,7 +39,13 @@ threads() { cat "/proc/$DOCK"/task/*/comm | sort | paste -sd,; }
 rests() { # limit, command that the dock must not notice
   local limit=$1 before after
   shift
-  sleep 0.5
+  # What was started before may take its time on a busy computer. Something
+  # that never rests is found below.
+  for _ in $(seq 20); do
+    before=$(runs)
+    sleep 0.5
+    [[ $before != "$(runs)" ]] || break
+  done
   before=$(runs)
   [[ $before != "0 0" ]] || fail "the kernel does not count run times (schedstat)"
   "$@"
@@ -103,6 +109,7 @@ sleep 0.3
 expect "$drawn" redrawn
 
 begin "at rest for $IDLE s with a portal: no CPU time and no wake-ups"
+expect async-io,muelle-dbus,muelle-linux,muelle-log threads
 sleep 5
 rests 0 true
 
@@ -143,7 +150,10 @@ expect "$FIRST" outputs
 
 begin "a portal that does not answer: the dock shows all the same"
 portal hold >/dev/null
+reads=$(portal reads)
+more_reads() { (($(portal reads) > reads)); }
 start_dock '{}'
+eventually more_reads || fail "no reading"
 expect 1 shown
 expect "$PLACE" colored "$DARK"
 expect 0 themes
@@ -154,7 +164,6 @@ begin "SIGTERM while the portal does not answer: exit code 0"
 portal hold >/dev/null
 reads=$(portal reads)
 portal set "$SCHEME" 1 >/dev/null
-more_reads() { (($(portal reads) > reads)); }
 eventually more_reads || fail "no reading"
 stop_dock
 portal release >/dev/null
@@ -174,6 +183,7 @@ begin "the bus ends: the dock stays, at rest, and ends with exit code 0"
 kill "$BUS_PID"
 gone() { grep -q "no more news of the desktop's theme" "$LOG"; }
 eventually gone || fail "not in the log"
+expect async-io,muelle-linux,muelle-log threads
 rests 1 true
 expect "$PLACE" colored "$DARK"
 stop_dock

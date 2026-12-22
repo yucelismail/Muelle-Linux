@@ -627,7 +627,8 @@ Tier column: **K** = KDE, **W** = wlroots family, **C** = COSMIC, **G** = GNOME 
 cargo build --release -p muelle-linux
 scripts/linux/measure.sh        # 5 starts; waits 10 s, samples 30 s of rest once; prints the 10.1 table
 scripts/linux/measure.sh --full # the same with 5 samples of rest, for the end of a phase
-scripts/linux/measure.sh --bus  # with a session bus and a settings portal of its own
+scripts/linux/measure.sh --bus  # with a session bus and a settings portal of its own; needs
+                                # cargo build -p muelle-desktop --example fake-portal
 ```
 
 Useful tools:
@@ -1394,9 +1395,9 @@ Known limits: a panel that opens later is seen only when the output changes. Swa
 
 `muelle-desktop` reads light or dark, accent, contrast and the icon theme from the settings portal with one `ReadAll`, and again after each change. The bar is light or dark; the other three are only logged until something uses them. The appearance chosen in the settings wins. Without a preference, a portal or a bus the dock is dark, as on Windows.
 
-- **Signals.** The value in `SettingChanged` is not used: the portal joins several backends and passes on the signal of one whose value another one overrides. It only means "read again"; many signals become one reading.
+- **Signals.** The value in `SettingChanged` is not used: the portal joins several backends and passes on the signal of one whose value another one overrides. It only means "read again"; signals that arrive together become one reading, or a few. Signals sent to the dock alone, which any program can do, are ignored unless they come from the bus itself.
 - **Icon theme.** Not a standard key: `org.kde.kdeglobals.Icons` `Theme`, else `org.gnome.desktop.interface` `icon-theme`, else `hicolor`.
-- **Portal.** Only the first reading may start it. An answer is waited for 5 s, on the D-Bus thread; the first drawing never waits. If the portal ends, the last theme stays; if it comes back, it is read again. If the bus ends, so does the thread.
+- **Portal.** Only the first reading may start it. An answer is waited for 5 s, on the D-Bus thread; the first drawing never waits. If the portal ends, the last theme stays; if it comes back, it is read again. If the bus ends, so does the D-Bus thread; the one of `async-io` stays, asleep.
 - **Threads.** `zbus` connects to a socket on a thread of the `blocking` crate, which then stays and wakes up twice a second. The dock connects itself and passes the socket on, which avoids that thread. Later services must not bring it back; the check at rest in `test-theme.sh` would show it.
 
 `scripts/linux/test-theme.sh` checks the color on the screen, one drawing per change, and no wake-ups at rest, with a stand-in portal (`crates/muelle-desktop/examples/fake-portal.rs`). Up to 5 s after a reading there is one more wake-up, from its time limit.
@@ -1409,10 +1410,10 @@ The gate of D-05: `measure.sh --full` (5 starts, 5 x 30 s of rest), two release 
 | Threads | 2 | 2 | 4 | +2 | +2 |
 | CPU and wake-ups in 30 s of rest | 0, 0 | 0, 0 | 0, 0 | 0 | 0 |
 | Program | 1.10 MiB | 2.48 MiB | 2.48 MiB | +1.38 MiB (1.45 MB) | +1.5 MB |
-| Open files | 10 | 9 | 15 | +5 | 64 in all |
+| Open files | 9 | 9 | 14 | +5 | 64 in all |
 | First frame | 11 ms | 10-11 ms | 10-11 ms | none | < 250 ms |
 
-After 100 changes between light and dark: 2.56 MiB private, 15 open files, still 0 wake-ups; the buffers grow once from 0.13 to 0.26 MiB, for a second one.
+After 100 changes between light and dark: 2.56 MiB private, 14 open files, still 0 wake-ups; the buffers grow once from 0.13 to 0.26 MiB, for a second one.
 
 Known limit: on a light desktop the first frame was still dark in 31 of 40 starts, and the light one followed 1 to 2 ms later. A short wait that does not block is planned with the materials.
 

@@ -40,9 +40,13 @@ const PATIENCE: Duration = Duration::from_secs(5);
 /// # Errors
 ///
 /// When the thread cannot be started.
-pub fn watch(bus: Bus, on_theme: impl Fn(Theme) + Send + 'static, log: fn(&str)) -> io::Result<()> {
+pub fn watch(
+    bus: Bus,
+    on_theme: impl Fn(Theme) + Send + 'static,
+    log: impl Fn(&str) + Send + 'static,
+) -> io::Result<()> {
     let run = move || {
-        if let Err(error) = future::block_on(follow(&bus, on_theme, log)) {
+        if let Err(error) = future::block_on(follow(&bus, on_theme, &log)) {
             log(&format!("no more news of the desktop's theme: {error}"));
         }
     };
@@ -52,7 +56,7 @@ pub fn watch(bus: Bus, on_theme: impl Fn(Theme) + Send + 'static, log: fn(&str))
         .map(drop)
 }
 
-async fn follow(bus: &Bus, on_theme: impl Fn(Theme), log: fn(&str)) -> zbus::Result<()> {
+async fn follow(bus: &Bus, on_theme: impl Fn(Theme), log: impl Fn(&str)) -> zbus::Result<()> {
     let connection = Builder::async_io_unix_stream(bus.connect()?).internal_executor(false);
     let connection = patient(connection.build()).await?;
     let executor = connection.executor().clone();
@@ -68,7 +72,7 @@ async fn follow(bus: &Bus, on_theme: impl Fn(Theme), log: fn(&str)) -> zbus::Res
 async fn read_and_wait(
     connection: &Connection,
     on_theme: impl Fn(Theme),
-    log: fn(&str),
+    log: impl Fn(&str),
 ) -> zbus::Result<()> {
     let mut news = News {
         messages: MessageStream::from(connection),
@@ -110,6 +114,7 @@ async fn read_and_wait(
                     last = Some(theme);
                 }
             }
+            Err(error) if lost(&error) => return Err(error),
             Err(error) => log(&format!("cannot read the desktop's theme: {error}")),
         }
         while !news.stale {
@@ -160,9 +165,15 @@ impl News {
         if header.message_type() != Type::Signal {
             return;
         }
-        match header.member().map(|member| member.as_str()) {
-            Some("SettingChanged") => self.stale = self.running,
-            Some("NameOwnerChanged") => {
+        // Any program can send a signal to this connection alone, past the
+        // rules. The bus writes the sender, so that one is true.
+        let sender = header.sender().map(|sender| sender.as_str());
+        let alone = header.destination().is_some();
+        let interface = header.interface().map(|interface| interface.as_str());
+        let member = header.member().map(|member| member.as_str());
+        match (interface, member) {
+            (Some(INTERFACE), Some("SettingChanged")) if !alone => self.stale = self.running,
+            (Some(BUS), Some("NameOwnerChanged")) if sender == Some(BUS) => {
                 let body = message.body();
                 if let Ok((PORTAL, _, owner)) = body.deserialize::<(&str, &str, &str)>() {
                     self.running = !owner.is_empty();
@@ -198,6 +209,11 @@ impl News {
         })
         .await
     }
+}
+
+/// Whether the bus is gone, and not only an answer late.
+fn lost(error: &zbus::Error) -> bool {
+    matches!(error, zbus::Error::InputOutput(error) if error.kind() != io::ErrorKind::TimedOut)
 }
 
 fn closed() -> zbus::Error {
