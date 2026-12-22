@@ -236,7 +236,9 @@ impl Gallery {
         match news {
             News::Picture(icon, picture) => {
                 if let Some(set) = set.filter(|_| wanted) {
-                    set.pictures[icon] = picture;
+                    // A copy that belongs to this thread. What the other one
+                    // held is then free, and most of it goes back.
+                    set.pictures[icon].clone_from(&picture);
                     return true;
                 }
                 false

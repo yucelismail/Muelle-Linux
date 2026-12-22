@@ -1127,6 +1127,13 @@ Alternatives: always stderr (a dock started by autostart may have it in a file w
 Consequences: format, file names and the 256 KB limit are those of the Windows log, in separate code. Rotation takes a lock on the folder, because two processes rotating at once lost lines.
 Status: accepted
 
+### D-18 — Icons are drawn by a process of their own, without a cache on disk (2026-12-22, Linux port)
+Context: icon files come from any installed program. resvg has no limit of time or memory, and the dock is built with `panic = "abort"`, so one file could end it.
+Decision: (1) SVG and PNG files are drawn by the dock's own program, started again with an argument that is not documented: 512 MiB of address space, 2 s of CPU time, 3 s in all, an empty environment, ended with the dock. Only pixels of exactly the expected size are taken. (2) resvg without text, fonts and compressed files; nothing outside of the file is read. (3) An app that is not installed (`TryExec` and `Exec` are both checked) has no place in the dock; the settings keep it. (4) No cache on disk for now: 12 icons are there after 0.1 s without one. It comes if 12 icons take more than 500 ms or 40 more than 1 s on a computer that is not slowed down, or if the gray boxes disturb in a real session. (5) At rest, with 12 icons at 4K/2x, private memory without the program's own file stays within 3.0 MiB, and all of it within 7 MiB.
+Alternatives: a thread in the dock (less code, but a file can end the dock); a second program for the drawing (less of the program mapped, but two files that must match); the limit of 6 MiB for everything that was planned first (the pages of the program file, about 3.5 MiB, move by half a MiB from start to start, whatever the code does).
+Consequences: 26 new packages, for the Linux dock only, and 1.7 MiB more program. Each icon costs a process of about 4 ms per size in use. Icons and apps that are installed later are seen at the next start, or for icons with the next theme.
+Status: accepted
+
 ---
 
 ## 20. Phase results
@@ -1488,6 +1495,28 @@ Between runs on the same day the p99 went from 1.0 to 1.8 ms and from 3.3 to 4.4
 | Blur follows the bar without a halo, 1x and 1.25x; nothing runs under a pointer that stands; the same picture at rest | virtual KWin 6.6.7, by hand, on single pictures |
 
 Not tested: a real screen, where trembling of the bar's ends would show; a real Plasma session; from the motion to the screen, which needs both. All follow at the end of the phase. The frames are to be measured again with real icons.
+
+#### Icons (2026-12-22)
+
+The dock shows the icons of the pinned apps from the desktop's icon theme (D-18). A thread that is only there while it has work looks the files up and has them drawn, for one pair of sizes (at rest and largest) after the other. The first drawing waits 50 ms at most; what comes later replaces a gray box, or the picture of the old theme or size. XPM files are never found by name. Groups are gray boxes.
+
+Release build, headless Sway 1.11, pixman, on mains power, 12 real icons (8 SVG, some with filters and embedded pictures, and PNG), no cache:
+
+| | Before | With icons | Limit |
+|---|---|---|---|
+| First frame, 1080p/1x | 11 ms | 66 to 74 ms | 150 ms |
+| All 12 icons / 40 different ones | | 69 to 99 / 182 to 191 ms | 500 ms / 1 s |
+| Frame p99, 1080p/1x and 4K/2x/144 Hz | 1.78 and 4.19 ms | 1.06 and 3.14 ms | 4 and 6.9 ms |
+| Private memory at rest, 4K/2x: without the program file / all | | 2.6 / 5.9 to 6.3 MiB | 3.0 / 7 MiB |
+| More while magnified | 1.82 to 1.93 MiB | below 0.1 MiB | 2 MB |
+| CPU time and wake-ups at rest; threads; files | 0, 0 | 0, 0; 2; 10 | 0, 0; 6; 64 |
+| Program | 2.68 MiB | 4.37 MiB | +3 MiB, 8 MiB in all |
+
+The pictures are now part of the memory at rest, which is why magnification no longer adds to it. The process that draws took 3.5 ms (median of 60 SVG files at 96 and 154 px, at most 15 ms) and at most 13.4 MiB.
+
+Known limits: with the CPU held at a quarter of one core, 40 icons need 0.9 s, about half a second of it with gray boxes. On battery the frames at 4K/2x took about twice as long (p99 5.6 to 7.8 ms, the same with a build from before the last change), which is above the limit at times. Not tested: a real Plasma session, a real display, an icon that runs into the limit of memory (that the limit is set is tested).
+
+Two traps. resvg draws what lies outside of the drawing's own area; the dock cuts it off. And a program that was just built, or lies on a tmpfs, has its code counted as `Private_Dirty`, so that field alone says little.
 
 #### Labels outside the dock's surface (2026-12-22)
 

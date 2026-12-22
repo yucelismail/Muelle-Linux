@@ -28,6 +28,9 @@
 #   the compositor (shm) are a row of their own: the kernel counts them as
 #   private to the dock while the compositor has not touched them, and as
 #   shared afterwards, so they move between the rows.
+# - Private memory without the program's own file is what the dock really
+#   takes. The kernel maps more or less of the file ahead and can drop it at
+#   any time, so the total moves by half a MiB from one start to the next.
 # - Wake-ups and CPU time come from schedstat, summed over all threads;
 #   /proc/<pid>/stat counts in steps of 10 ms.
 # - Start-up runs from just before the program is started to the frame
@@ -120,9 +123,10 @@ schedule() { cat "/proc/$DOCK"/task/*/schedstat | awk '{runs += $3; ns += $1} EN
 shown_icons() { grep -q "icons shown" "$LOG" 2>/dev/null; }
 
 held() {
-  LC_ALL=C awk '/^[0-9a-f]+-/ {shm = /\/memfd:|\/dev\/shm\//}
-    /^Private_(Clean|Dirty):/ && !shm {private += $2} /^Rss:/ && shm {rss += $2}
-    END {printf "private %.2f MiB, shm %.2f MiB", private / 1024, rss / 1024}' "/proc/$DOCK/smaps"
+  LC_ALL=C awk -v file="$(readlink "/proc/$DOCK/exe")" '
+    /^[0-9a-f]+-/ {shm = /\/memfd:|\/dev\/shm\//; own = $6 == file}
+    /^Private_(Clean|Dirty):/ && !shm {private += $2; if (!own) data += $2} /^Rss:/ && shm {rss += $2}
+    END {printf "private %.2f MiB (%.2f without the program file), shm %.2f MiB", private / 1024, data / 1024, rss / 1024}' "/proc/$DOCK/smaps"
 }
 
 # Moves a pointer over the dock and prints how long its frames took, by its
