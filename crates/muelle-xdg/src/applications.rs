@@ -35,6 +35,21 @@ pub fn installed(dirs: &BaseDirs, locale: &Locale) -> BTreeMap<String, DesktopEn
     entries
 }
 
+/// The application with this desktop file ID, the same as [`installed`] has
+/// it, but without reading the files of all the others.
+///
+/// The ID is only compared with those of the files that are there and never
+/// becomes part of a path, so one from the settings cannot lead elsewhere.
+#[must_use]
+pub fn find(dirs: &BaseDirs, locale: &Locale, id: &str) -> Option<DesktopEntry> {
+    dirs.data_paths("applications")
+        .flat_map(|root| desktop_files(&root))
+        .filter(|(file_id, _)| file_id == id)
+        .find_map(|(_, path)| DesktopEntry::read(&path, locale).ok())
+        // Hidden: the user deleted it, whatever the next folders have.
+        .filter(|entry| !entry.hidden)
+}
+
 /// The `.desktop` files below `root` and their IDs: the path from `root`, with
 /// `-` between folders.
 fn desktop_files(root: &Path) -> Vec<(String, PathBuf)> {

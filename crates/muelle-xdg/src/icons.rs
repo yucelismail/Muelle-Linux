@@ -19,8 +19,11 @@ use crate::BaseDirs;
 
 /// The theme every other one falls back to.
 pub const FALLBACK_THEME: &str = "hicolor";
-/// In the order the specification prefers them.
-const EXTENSIONS: [&str; 3] = ["png", "svg", "xpm"];
+/// In the order the specification prefers them. It also names XPM, which the
+/// dock cannot draw: a PNG or SVG further down the search is the better find.
+const EXTENSIONS: [&str; 2] = ["png", "svg"];
+/// What an `Icon=` name may wrongly end with.
+const NAME_ENDINGS: [&str; 3] = ["png", "svg", "xpm"];
 /// Real chains are two or three themes long; this only stops a broken one.
 const MAX_THEMES: usize = 16;
 /// The largest `index.theme` in use is about 100 KB.
@@ -96,7 +99,8 @@ impl IconLookup {
 
     /// The file for an `Icon=` value at `size` pixels and `scale`.
     ///
-    /// An absolute path is returned if it is a file. Other values are names;
+    /// An absolute path is returned if it is a file, whatever its format.
+    /// Other values are names, for which only PNG and SVG files are found;
     /// a `.png`, `.svg` or `.xpm` at their end, in any case, is dropped, since
     /// many entries write one although the specification asks them not to.
     /// A size or scale of 0 counts as 1.
@@ -359,7 +363,7 @@ impl Folder {
 }
 
 fn without_extension(icon: &str) -> &str {
-    EXTENSIONS
+    NAME_ENDINGS
         .into_iter()
         .find_map(|extension| {
             let at = icon.len().checked_sub(extension.len() + 1)?;

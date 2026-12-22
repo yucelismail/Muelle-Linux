@@ -252,7 +252,7 @@ fn inherited_themes_then_hicolor_then_pixmaps() -> io::Result<()> {
     s.icon("system/grand/48/b.png")?;
     s.icon("system/other/48/b.png")?;
     s.icon("system/hicolor/48/c.png")?;
-    s.icon("pixmaps/d.xpm")?;
+    s.icon("pixmaps/d.png")?;
     let lookup = s.lookup("child");
     let themes: Vec<&str> = lookup.themes().collect();
     // Depth first, as the specification's lookup recurses into each parent.
@@ -263,7 +263,7 @@ fn inherited_themes_then_hicolor_then_pixmaps() -> io::Result<()> {
         s.find(&lookup, "c", 48, 1),
         found("system/hicolor/48/c.png")
     );
-    assert_eq!(s.find(&lookup, "d", 48, 1), found("pixmaps/d.xpm"));
+    assert_eq!(s.find(&lookup, "d", 48, 1), found("pixmaps/d.png"));
     Ok(())
 }
 
@@ -581,5 +581,41 @@ fn theme_names_with_trailing_parts_are_not_names() -> io::Result<()> {
         assert_eq!(s.lookup(name).themes().count(), 0, "{name}");
     }
     assert_eq!(s.lookup("t").themes().collect::<Vec<_>>(), ["t"]);
+    Ok(())
+}
+
+#[test]
+fn an_xpm_never_hides_a_picture_that_can_be_drawn() -> io::Result<()> {
+    let s = Scratch::new("xpm");
+    s.theme("system", "child", "parent", &["48:Size=48", "16:Size=16"])?;
+    s.theme("system", "parent", "", &["48:Size=48"])?;
+    for name in ["only", "size", "parent", "loose"] {
+        s.icon(&format!("system/child/48/{name}.xpm"))?;
+    }
+    s.icon("pixmaps/only.xpm")?;
+    s.icon("system/child/16/size.svg")?;
+    s.icon("system/parent/48/parent.png")?;
+    s.icon("pixmaps/loose.png")?;
+    let lookup = s.lookup("child");
+    for (name, file) in [
+        ("only", None),
+        ("size", found("system/child/16/size.svg")),
+        ("parent", found("system/parent/48/parent.png")),
+        ("loose", found("pixmaps/loose.png")),
+    ] {
+        // The ending is still dropped from a name.
+        for icon in [
+            name.to_owned(),
+            format!("{name}.xpm"),
+            format!("{name}.XPM"),
+        ] {
+            assert_eq!(s.find(&lookup, &icon, 48, 1), file, "{icon}");
+        }
+    }
+    // A path says which file is meant.
+    let path = s.0.join("pixmaps/only.xpm");
+    assert_eq!(lookup.find(&path.to_string_lossy(), 48, 1), Some(path));
+    let missing = s.0.join("pixmaps/missing.xpm");
+    assert_eq!(lookup.find(&missing.to_string_lossy(), 48, 1), None);
     Ok(())
 }

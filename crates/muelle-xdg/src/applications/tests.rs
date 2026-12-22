@@ -25,14 +25,22 @@ impl Scratch {
         self.write(file, &text)
     }
 
-    /// The ID and name of everything installed.
-    fn installed(&self) -> Vec<(String, String)> {
-        let dirs = BaseDirs {
+    fn dirs(&self) -> BaseDirs {
+        BaseDirs {
             data_home: self.0.join("home"),
             data_dirs: vec![self.0.join("first"), self.0.join("second")],
             ..BaseDirs::new(|_| None, None)
-        };
-        installed(&dirs, &Locale::default())
+        }
+    }
+
+    /// The name of the application with this ID.
+    fn find(&self, id: &str) -> Option<String> {
+        find(&self.dirs(), &Locale::default(), id).map(|entry| entry.name)
+    }
+
+    /// The ID and name of everything installed.
+    fn installed(&self) -> Vec<(String, String)> {
+        installed(&self.dirs(), &Locale::default())
             .into_iter()
             .map(|(id, entry)| (id, entry.name))
             .collect()
@@ -168,5 +176,70 @@ fn a_folder_linked_twice_keeps_its_first_name() -> io::Result<()> {
         std::os::unix::fs::symlink(scratch.0.join("store"), applications.join(name))?;
     }
     assert_eq!(scratch.installed(), pairs(&[("b-a.desktop", "A")]));
+    Ok(())
+}
+
+#[test]
+fn one_application_is_found_as_the_whole_list_has_it() -> io::Result<()> {
+    let scratch = Scratch::new("find");
+    scratch.app("home/applications/a.desktop", "Home", "")?;
+    scratch.app("first/applications/a.desktop", "First", "")?;
+    scratch.app("second/applications/c.desktop", "Second", "NoDisplay=true")?;
+    scratch.app("first/applications/kde/sub/a.desktop", "Deep", "")?;
+    // The same ID twice in one folder, once with a broken file first.
+    scratch.app("first/applications/x/a.desktop", "Inside", "")?;
+    scratch.app("first/applications/x-a.desktop", "Beside", "")?;
+    scratch.write("first/applications/y/a.desktop", "")?;
+    scratch.app("first/applications/y-a.desktop", "Beside", "")?;
+    // Deleted by the user, broken, and broken over a deleted one.
+    scratch.app("home/applications/deleted.desktop", "A", "Hidden=true")?;
+    scratch.app("first/applications/deleted.desktop", "A", "")?;
+    scratch.write("home/applications/broken.desktop", "")?;
+    scratch.app("first/applications/broken.desktop", "First", "")?;
+    scratch.write("home/applications/both.desktop", "")?;
+    scratch.app("first/applications/both.desktop", "A", "Hidden=true")?;
+    scratch.app("second/applications/both.desktop", "A", "")?;
+    let expected = [
+        ("a.desktop", Some("Home")),
+        ("both.desktop", None),
+        ("broken.desktop", Some("First")),
+        ("c.desktop", Some("Second")),
+        ("deleted.desktop", None),
+        ("kde-sub-a.desktop", Some("Deep")),
+        ("x-a.desktop", Some("Inside")),
+        ("y-a.desktop", Some("Beside")),
+    ];
+    for (id, name) in expected {
+        assert_eq!(scratch.find(id).as_deref(), name, "{id}");
+    }
+    let listed: Vec<_> = expected
+        .into_iter()
+        .filter_map(|(id, name)| Some((id, name?)))
+        .collect();
+    assert_eq!(scratch.installed(), pairs(&listed));
+    Ok(())
+}
+
+#[test]
+fn only_a_whole_id_finds_an_application() -> io::Result<()> {
+    let scratch = Scratch::new("find-id");
+    scratch.app("first/applications/kde/a.desktop", "A", "")?;
+    scratch.app("first/a.desktop", "Outside", "")?;
+    assert_eq!(scratch.find("kde-a.desktop").as_deref(), Some("A"));
+    let absolute = scratch.0.join("first/a.desktop");
+    for id in [
+        "",
+        "a.desktop",
+        "kde-a",
+        "KDE-A.desktop",
+        "kde/a.desktop",
+        "../a.desktop",
+        "../applications/kde/a.desktop",
+        "kde-a.desktop.bak",
+        "missing.desktop",
+        &absolute.to_string_lossy(),
+    ] {
+        assert_eq!(scratch.find(id), None, "{id}");
+    }
     Ok(())
 }
