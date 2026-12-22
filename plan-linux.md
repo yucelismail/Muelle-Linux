@@ -523,8 +523,10 @@ windock/
 │  ├─ dev.sh                         # build + run dock and settings from the tree
 │  ├─ measure.sh                     # the measure.ps1 equivalent (section 10.3)
 │  ├─ sway.sh                        # sourced by the others: a Sway of their own
+│  ├─ harness.sh                     # sourced by the tests: start the dock, read the screen
 │  ├─ restore-desktop.sh             # lifeline: restore the Plasma panel and anything Muelle changed
-│  └─ test-headless.sh               # run protocol tests inside a headless compositor
+│  ├─ test-headless.sh               # run protocol tests inside a headless compositor
+│  └─ test-geometry.sh               # the same for sizes, scales and pixel formats
 ├─ spikes/linux/                     # NEW: Phase 0 prototypes (or a separate `spikes-linux` crate)
 └─ .github/workflows/
    ├─ ci.yml                         # + ubuntu job (or ci-linux.yml): fmt, clippy, tests, headless tests
@@ -1361,6 +1363,26 @@ Baseline of the first surface (2026-12-22): one plain 66x66 bar at scale 1, `ARG
 | Program | 1.05 MiB | < 8 MB |
 
 The reserved space is the dock's thickness plus the gap to windows; Sway 1.11 and KWin 6.6 both add the margin to the edge themselves. Space is reserved even when the settings hide the dock, because hiding comes with Phase 4.
+
+#### Size, scale and pixel format (2026-12-22)
+
+The surface now has the room of the Windows dock around the bar: 44 px of shadow and half the growth of magnification at both ends, and inward the larger of 44 px and growth plus bounce. It reaches the screen edge, so the gap to the edge is part of the surface and of the reserved space, which stays 82 px by default. With 12 icons it is 924x127 (1.79 MiB of buffer at 2x). Only the bar takes the pointer.
+
+- **Length.** Only the compositor knows how much of the edge other panels leave, so the surface first spans the edge without a buffer, and gets its real size after the answer. The same is done again when the output's logical size changes, while the old buffer stays on screen. With too many icons they shrink, as on Windows, until 8 px are left at both ends.
+- **Scale.** `wp_viewporter` with `wp_fractional_scale_v1`; without them whole scales. The surface is a multiple of 4 logical pixels at 1.25x and 1.75x, of 2 at 1.5x and of 20 at 1.05x, so the buffer is shown without resampling. New scales and sizes are acted on once per batch of events: one drawing per change.
+- **Pixels.** `ABGR8888` where offered (Sway, Hyprland), else `ARGB8888` (KWin 6.6).
+
+| Checked | Sway 1.11 | KWin 6.6.7 | Hyprland 0.53.3 |
+|---|---|---|---|
+| Bar on the right pixels, sharp, at 1x, 1.25x and 1.5x on all three edges | yes | yes | yes |
+| First frame already at the output's scale | yes | yes | no, one more frame |
+| Clicks beside, above and below the bar go to what is under them | yes | yes | yes |
+
+Sway by `scripts/linux/test-geometry.sh` (also 2x, whole scales, `ARGB8888`, 40 pins, changes while it runs, two outputs, a panel); the clicks, KWin and Hyprland by hand, in the setup of spike (h).
+
+`measure.sh` as for the baseline above: first frame 11 ms, private memory 1.10 MiB, PSS 1.11 MiB, 0 ms of CPU and 0 wake-ups at rest, program 1.09 MiB.
+
+Known limits: a panel that opens later is seen only when the output changes. Sway places the dock before panels on lower layers and centers it on the whole edge, so a very long side dock can reach a few pixels over a panel at one end. On an output whose size the scale does not divide (1280 px at 1.5x) the captured picture was blurred by a fraction of a pixel; whether by Sway or by grim is not known.
 
 #### Labels outside the dock's surface (2026-12-22)
 
