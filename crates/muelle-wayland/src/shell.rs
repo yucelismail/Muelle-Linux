@@ -37,9 +37,10 @@ use smithay_client_toolkit::{
 };
 use wayland_client::{
     Connection, DispatchError, Proxy, QueueHandle, Weak,
-    backend::WaylandError,
+    backend::{ObjectId, WaylandError},
     globals::{BindError, GlobalList, registry_queue_init},
     protocol::{
+        wl_callback::{self, WlCallback},
         wl_output::{self, WlOutput},
         wl_surface::WlSurface,
     },
@@ -54,6 +55,8 @@ use crate::{
 
 /// The name compositors show for the surface, for example in layer rules.
 const NAMESPACE: &str = "muelle-dock";
+/// The same for the surface that measures the edge and is never seen.
+const PROBE_NAMESPACE: &str = "muelle-probe";
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -105,9 +108,14 @@ struct Capabilities {
 impl Capabilities {
     fn bind(globals: &GlobalList, qh: &QueueHandle<Shell>) -> Self {
         let fractional = || {
+            let viewporter: WpViewporter = globals.bind(qh, 1..=1, GlobalData).ok()?;
+            let Ok(manager) = globals.bind(qh, 1..=1, GlobalData) else {
+                viewporter.destroy();
+                return None;
+            };
             Some(FractionalScales {
-                viewporter: globals.bind(qh, 1..=1, GlobalData).ok()?,
-                manager: globals.bind(qh, 1..=1, GlobalData).ok()?,
+                viewporter,
+                manager,
             })
         };
         Self {
@@ -138,15 +146,24 @@ fn forced(variable: &str) -> bool {
 
 /// How far a dock is. Only the compositor knows how long the edge is without
 /// what other panels take, so it is asked first.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Phase {
-    /// The surface spans the edge, to learn its length. Holds the size asked
-    /// for across the edge, which tells the answer from older ones.
-    Probing(u32),
-    /// The real size is requested. Holds the answer to the probe, which may
-    /// be repeated before the one that counts.
-    Sizing((u32, u32)),
+    /// The new surface spans the edge, to learn its length.
+    Probing,
+    /// A size is requested. Until the compositor has come to this
+    /// `wl_display.sync`, sent just before the request, it answers older ones.
+    Requested(ObjectId),
+    /// The next answer is the one to the request.
+    Sizing,
     Ready,
+}
+
+/// What a dock has to fit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Room {
+    /// Length of the edge, once known.
+    span: Option<u32>,
+    scale: Scale,
 }
 
 /// What a buffer was drawn for.
@@ -163,20 +180,22 @@ struct Dock {
     layer: LayerSurface,
     /// `None` when the compositor chose the output.
     output: Option<WlOutput>,
-    /// Where the surface is, and that output's logical size when the length
-    /// of its edge was last asked for.
+    /// Where the surface is.
     shown_on: Option<WlOutput>,
-    output_size: Option<(i32, i32)>,
+    /// The output, with its logical size, whose edge was last measured.
+    measured: Option<(WlOutput, (i32, i32))>,
+    /// Measures the edge again while the dock stays as it is.
+    probe: Option<LayerSurface>,
     placement: Placement,
     phase: Phase,
-    /// Length of the edge, once known.
-    span: Option<u32>,
-    scale: Scale,
+    room: Room,
     geometry: Geometry,
-    /// The scale that `geometry` is for.
-    fitted: Scale,
+    /// What `geometry` is for.
+    fitted: Room,
     /// The surface's size as last configured.
     size: (u32, u32),
+    /// To be drawn, or at least committed, by `settle`.
+    due: bool,
     /// What is on the surface; nothing before the first drawing.
     buffer: Option<(Buffer, Drawn)>,
     created: Instant,
@@ -184,39 +203,51 @@ struct Dock {
 }
 
 impl Dock {
-    /// Asks for the length of the edge. What is on the screen stays, with the
-    /// space reserved for it.
-    fn probe(&mut self) {
-        let edge = self.placement.edge;
-        // One more than what is there, so that an answer to an older request
-        // is not taken for this one.
-        let across = match &self.buffer {
-            Some(_) => self.geometry.across() + 1,
-            None => 1,
-        };
-        let (width, height) = oriented(edge, 0, across);
-        self.layer.set_anchor(if edge.is_vertical() {
-            anchor(edge) | Anchor::TOP | Anchor::BOTTOM
-        } else {
-            anchor(edge) | Anchor::LEFT | Anchor::RIGHT
-        });
-        self.layer.set_size(width, height);
-        self.layer.commit();
-        self.phase = Phase::Probing(across);
+    fn wanted(&self) -> Geometry {
+        Geometry::new(&self.placement, self.room.span, self.room.scale)
     }
 
-    /// Requests the size that fits the edge and the scale.
-    fn request(&mut self, probed: (u32, u32)) {
-        self.geometry = Geometry::new(&self.placement, self.span, self.scale);
-        self.fitted = self.scale;
+    /// Takes the geometry for the room there is.
+    fn fit(&mut self) {
+        self.geometry = self.wanted();
+        self.fitted = self.room;
+    }
+
+    /// Requests the size that fits the room.
+    fn request(&mut self, connection: &Connection, qh: &QueueHandle<Shell>) {
+        self.fit();
+        let fence = connection.display().sync(qh, GlobalData);
         let (width, height) = self.geometry.size;
         self.layer.set_anchor(anchor(self.placement.edge));
         self.layer.set_size(width, height);
         self.layer
             .set_exclusive_zone(self.geometry.exclusive_zone());
         self.layer.commit();
-        self.phase = Phase::Sizing(probed);
+        self.phase = Phase::Requested(fence.id());
     }
+}
+
+/// Makes a surface without a buffer span the edge, as thin as possible. It
+/// reserves nothing: the compositor then gives it what all panels leave, also
+/// those on lower layers. The answer tells the length.
+fn span_edge(layer: &LayerSurface, edge: DockEdge) {
+    let (width, height) = oriented(edge, 0, 1);
+    layer.set_anchor(if edge.is_vertical() {
+        anchor(edge) | Anchor::TOP | Anchor::BOTTOM
+    } else {
+        anchor(edge) | Anchor::LEFT | Anchor::RIGHT
+    });
+    layer.set_size(width, height);
+    layer.set_exclusive_zone(0);
+    layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+    layer.commit();
+}
+
+/// The length that the answer to `span_edge` tells; 0 would leave it to the
+/// dock.
+fn spanned(edge: DockEdge, size: (u32, u32)) -> Option<u32> {
+    let (along, _) = oriented(edge, size.0, size.1);
+    (along > 0).then_some(along)
 }
 
 const fn anchor(edge: DockEdge) -> Anchor {
@@ -261,7 +292,9 @@ impl Shell {
             .map_err(|error| Error::Missing("wl_compositor", error))?;
         let shm = Shm::bind(&globals, &qh).map_err(|error| Error::Missing("wl_shm", error))?;
         // One dock at its usual size; the pool grows when there are more.
-        let (width, height) = Geometry::new(&(options.placement)(None), None, Scale::ONE).size;
+        let size = Geometry::new(&(options.placement)(None), None, Scale::ONE).size;
+        // Past the limits drawing fails, with a better message.
+        let (width, height) = Scale::ONE.buffer(size).unwrap_or((1, 1));
         let pool = SlotPool::new(width as usize * height as usize * 4, &shm)
             .map_err(|error| Error::Draw(error.to_string()))?;
         let mut shell = Self {
@@ -408,32 +441,50 @@ impl Shell {
             Some(NAMESPACE),
             output.as_ref(),
         );
-        layer.set_exclusive_zone(0);
-        layer.set_keyboard_interactivity(KeyboardInteractivity::None);
-        let mut dock = Dock {
+        // Without a buffer: the first one may only follow a `configure`.
+        span_edge(&layer, placement.edge);
+        let room = Room { span: None, scale };
+        self.docks.push(Dock {
             fractional,
             layer,
-            output_size: self.logical_size(output.as_ref()),
+            measured: self.with_size(output.as_ref()),
             shown_on: output.clone(),
             output,
+            probe: None,
             placement,
-            phase: Phase::Ready,
-            span: None,
-            scale,
+            phase: Phase::Probing,
+            room,
             geometry: Geometry::new(&placement, None, scale),
-            fitted: scale,
+            fitted: room,
             size: (0, 0),
+            due: false,
             buffer: None,
             created: Instant::now(),
             shown: false,
-        };
-        // Without a buffer: the first one may only follow a `configure`.
-        dock.probe();
-        self.docks.push(dock);
+        });
     }
 
-    fn logical_size(&self, output: Option<&WlOutput>) -> Option<(i32, i32)> {
-        self.output_state.info(output?)?.logical_size
+    fn with_size(&self, output: Option<&WlOutput>) -> Option<(WlOutput, (i32, i32))> {
+        let output = output?;
+        let size = self.output_state.info(output)?.logical_size?;
+        Some((output.clone(), size))
+    }
+
+    /// Measures the edge of the output that the dock is on, with a surface of
+    /// its own: the dock reserves space, for which it may be placed before
+    /// other panels, and would have to change its size to ask.
+    fn probe(&mut self, index: usize) {
+        let dock = &mut self.docks[index];
+        let layer = self.layer_shell.create_layer_surface(
+            &self.qh,
+            self.compositor.create_surface(&self.qh),
+            Layer::Top,
+            Some(PROBE_NAMESPACE),
+            dock.shown_on.as_ref(),
+        );
+        span_edge(&layer, dock.placement.edge);
+        // An older one goes, and with it its answer.
+        dock.probe = Some(layer);
     }
 
     /// The scale of the output, or of all outputs when the compositor is
@@ -460,47 +511,55 @@ impl Shell {
             .position(|dock| dock.layer.wl_surface() == surface)
     }
 
+    /// The dock whose edge this surface measures.
+    fn probing(&mut self, layer: &LayerSurface) -> Option<&mut Dock> {
+        self.docks
+            .iter_mut()
+            .find(|dock| dock.probe.as_ref() == Some(layer))
+    }
+
     fn rescale(&mut self, surface: &WlSurface, scale: Option<Scale>) {
         if let (Some(scale), Some(index)) = (scale, self.index_of(surface)) {
-            self.docks[index].scale = scale;
+            self.docks[index].room.scale = scale;
         }
     }
 
-    /// Acts on new scales and output sizes. Called once all events at hand
-    /// have been read: a change of the output's scale changes both, and is to
-    /// be drawn once.
+    /// Acts on what is new: scales, output sizes, edge lengths and answers.
+    /// Called once all events at hand have been read: a change of the output's
+    /// scale changes all of them, and is to be drawn once.
     fn settle(&mut self) {
         for index in 0..self.docks.len() {
             if self.stopping {
                 return;
             }
-            let output_size = self.logical_size(self.docks[index].shown_on.as_ref());
-            let dock = &mut self.docks[index];
-            if output_size.is_some() && dock.output_size != output_size {
+            let on = self.with_size(self.docks[index].shown_on.as_ref());
+            if on.is_some() && self.docks[index].measured != on {
                 // Not known before the surface was on an output that the
-                // compositor chose; the probe went to that one.
-                let moved = dock.output_size.is_some();
-                dock.output_size = output_size;
-                if moved {
-                    dock.probe();
+                // compositor chose; the first answer was for that one.
+                let changed = self.docks[index].measured.is_some();
+                self.docks[index].measured = on;
+                if changed {
+                    self.probe(index);
                 }
             }
-            if dock.scale == dock.fitted {
+            let dock = &mut self.docks[index];
+            // The answer to a probe may change the size once more. KWin also
+            // sends sizes from before the change until then.
+            if dock.probe.is_some() || dock.phase == Phase::Probing {
                 continue;
             }
-            let fits =
-                Geometry::new(&dock.placement, dock.span, dock.scale).size == dock.geometry.size;
-            match dock.phase {
-                // The answer to the probe will find the new scale.
-                Phase::Probing(_) => {}
-                Phase::Sizing(probed) if !fits => dock.request(probed),
-                Phase::Ready if !fits => dock.request(dock.size),
-                // The same size again would get no answer.
-                Phase::Sizing(_) => dock.fitted = dock.scale,
-                Phase::Ready => {
-                    dock.fitted = dock.scale;
-                    self.draw_or_fail(index);
+            if dock.room != dock.fitted {
+                if dock.wanted().size != dock.geometry.size {
+                    dock.request(&self.connection, &self.qh);
+                    continue;
                 }
+                // The same size again would get no answer.
+                dock.fit();
+                dock.due = true;
+            }
+            if dock.due && dock.phase == Phase::Ready {
+                dock.due = false;
+                self.draw_or_fail(index);
             }
         }
     }
@@ -528,36 +587,44 @@ impl Shell {
     /// The compositor's answer to a requested size, or a size of its own.
     fn configured(&mut self, index: usize, size: (u32, u32)) {
         let dock = &mut self.docks[index];
-        let (along, across) = oriented(dock.placement.edge, size.0, size.1);
         match dock.phase {
-            Phase::Probing(asked) if across == asked => {
-                // 0 would leave the length to the dock.
-                dock.span = (along > 0).then_some(along);
-                dock.request(size);
+            Phase::Probing => {
+                dock.room.span = spanned(dock.placement.edge, size);
+                dock.request(&self.connection, &self.qh);
             }
-            Phase::Sizing(probed) if size != probed || size == dock.geometry.size => {
+            // The answer to an older request. The next commit confirms it.
+            Phase::Requested(_) => {}
+            Phase::Sizing | Phase::Ready => {
+                let pick = |configured, requested| {
+                    if configured == 0 {
+                        requested
+                    } else {
+                        configured
+                    }
+                };
+                let requested = dock.geometry.size;
+                dock.size = (pick(size.0, requested.0), pick(size.1, requested.1));
                 dock.phase = Phase::Ready;
-                self.draw_configured(index, size);
+                dock.due = true;
             }
-            // An answer from before the last request: it only needs the
-            // commit that its acknowledgement waits for.
-            Phase::Probing(_) | Phase::Sizing(_) => dock.layer.commit(),
-            Phase::Ready => self.draw_configured(index, size),
         }
     }
 
-    fn draw_configured(&mut self, index: usize, size: (u32, u32)) {
-        let dock = &mut self.docks[index];
-        let pick = |configured, requested| {
-            if configured == 0 {
-                requested
-            } else {
-                configured
-            }
+    /// The compositor has come to the last request of the dock that waits for
+    /// this.
+    fn fence_passed(&mut self, fence: &ObjectId) {
+        let waits = |dock: &Dock| matches!(&dock.phase, Phase::Requested(id) if id == fence);
+        let Some(index) = self.docks.iter().position(waits) else {
+            return; // a newer request has its own
         };
-        let requested = dock.geometry.size;
-        dock.size = (pick(size.0, requested.0), pick(size.1, requested.1));
-        self.draw_or_fail(index);
+        let dock = &mut self.docks[index];
+        if dock.size == dock.geometry.size {
+            // Back to the size it has, for which there may be no answer.
+            dock.phase = Phase::Ready;
+            dock.due = true;
+        } else {
+            dock.phase = Phase::Sizing;
+        }
     }
 
     fn draw_or_fail(&mut self, index: usize) {
@@ -588,7 +655,7 @@ impl Shell {
             size: dock.size,
             bar: input_area(&dock.geometry, dock.size),
             // Not a newer one: `settle` first finds the size for that.
-            scale: dock.fitted,
+            scale: dock.fitted.scale,
         };
         if matches!(&dock.buffer, Some((_, last)) if *last == drawn) {
             dock.layer.commit();
@@ -642,7 +709,7 @@ impl Shell {
     }
 
     /// `scripts/linux` reads these lines: measure.sh takes the start-up time
-    /// from the first, test-headless.sh the sizes.
+    /// from the first, test-geometry.sh the sizes.
     fn log_dock(&self, what: &str, index: usize) {
         let dock = &self.docks[index];
         let Some((buffer, drawn)) = &dock.buffer else {
@@ -691,6 +758,22 @@ impl Dispatch2<WpFractionalScaleV1, Shell> for ScaleOf {
     }
 }
 
+/// The only callbacks with this data are the ones `Dock::request` sends.
+impl Dispatch2<WlCallback, Shell> for GlobalData {
+    fn event(
+        &self,
+        shell: &mut Shell,
+        callback: &WlCallback,
+        _: wl_callback::Event,
+        _: &Connection,
+        _: &QueueHandle<Shell>,
+    ) {
+        if !shell.stopping {
+            shell.fence_passed(&callback.id());
+        }
+    }
+}
+
 /// These have no events.
 macro_rules! no_events {
     ($($interface:ty),+) => {$(
@@ -717,6 +800,9 @@ impl LayerShellHandler for Shell {
             let dock = self.docks.swap_remove(index);
             self.log("the compositor closed the dock");
             self.put_back_later(&dock);
+        } else if let Some(dock) = self.probing(layer) {
+            // The edge keeps the length it had.
+            dock.probe = None;
         }
     }
 
@@ -728,10 +814,15 @@ impl LayerShellHandler for Shell {
         configure: LayerSurfaceConfigure,
         _: u32,
     ) {
-        if !self.stopping
-            && let Some(index) = self.docks.iter().position(|dock| &dock.layer == layer)
-        {
+        if self.stopping {
+            return;
+        }
+        if let Some(index) = self.docks.iter().position(|dock| &dock.layer == layer) {
             self.configured(index, configure.new_size);
+        } else if let Some(dock) = self.probing(layer) {
+            // `settle` acts on it.
+            dock.room.span = spanned(dock.placement.edge, configure.new_size);
+            dock.probe = None;
         }
     }
 }
@@ -774,7 +865,10 @@ impl CompositorHandler for Shell {
         surface: &WlSurface,
         output: &WlOutput,
     ) {
-        if let Some(index) = self.index_of(surface) {
+        // A dock for one output may reach over its end into the next.
+        if let Some(index) = self.index_of(surface)
+            && self.docks[index].output.is_none()
+        {
             self.docks[index].shown_on = Some(output.clone());
         }
     }
@@ -787,6 +881,7 @@ impl CompositorHandler for Shell {
         output: &WlOutput,
     ) {
         if let Some(index) = self.index_of(surface)
+            && self.docks[index].output.is_none()
             && self.docks[index].shown_on.as_ref() == Some(output)
         {
             self.docks[index].shown_on = None;

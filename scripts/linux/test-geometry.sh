@@ -76,6 +76,7 @@ print(json.dumps({"dockPosition": sys.argv[1], "pinned": [str(i) for i in range(
 last_drawn() { grep -oE 'dock (shown|redrawn);.*' "$LOG" | tail -n 1 | sed 's/.*; //'; }
 
 last_size() { last_drawn | cut -d, -f1; } # and scale
+last_buffer() { last_drawn | sed 's/.*buffer //; s/ .*//'; }
 
 drawings() { grep -cE 'dock (shown|redrawn);' "$LOG" || true; }
 
@@ -99,10 +100,17 @@ sys.exit(not (abs(o["scale"] - scale) < 0.01 and (mode["width"], mode["height"])
 }
 
 check_sent() { # pixel format, scale
+  check_drawn "$@"
+  expect "$ZONE" sent 'zwlr_layer_surface_v1@[0-9]+\.set_exclusive_zone'
+}
+
+check_drawn() { # pixel format, scale
   expect "$SURFACE at $2, buffer $BUFFER $1" last_drawn
   expect "$BOX" bar "$FIRST"
   expect "$INPUT" sent 'wl_region@[0-9]+\.add'
-  expect "$ZONE" sent 'zwlr_layer_surface_v1@[0-9]+\.set_exclusive_zone'
+  # The region that was filled is the one the surface got.
+  region() { grep -oE -- '-> wl_region@[0-9]+\.add' "$WORK/dock.log" | tail -n 1 | grep -oE 'wl_region@[0-9]+'; }
+  expect "$(region)" sent 'wl_surface@[0-9]+\.set_input_region'
 }
 
 case_sizes() {
@@ -127,7 +135,7 @@ case_sizes() {
     if [[ $scale == 1.5 ]]; then width=1203; fi
     set_output "$FIRST" "$scale" "$width" "$H"
     for edge in bottom left right; do
-      for format in "$NATIVE" ARGB8888; do
+      for format in $(printf '%s\n' "$NATIVE" ARGB8888 | sort -u); do
         begin "$edge at $scale, $format"
         : >"$WORK/dock.log"
         if [[ $format == "$NATIVE" ]]; then
@@ -155,9 +163,13 @@ case_sizes() {
   grep -q "whole scales" "$LOG" || fail "the fallback was not used"
   expect 2 sent 'wl_surface@[0-9]+\.set_buffer_scale'
   ! grep -q 'wp_viewport@' "$WORK/dock.log" || fail "a viewport was used"
+  # So that nothing sent for the first scale passes for the second.
+  : >"$WORK/dock.log"
   set_output "$FIRST" 1 "$W" "$H"
   expected bottom 3 1 "$W" "$H"
-  check_sent "$NATIVE" 1
+  # The size is the same, so the dock requests nothing.
+  check_drawn "$NATIVE" 1
+  expect 1 sent 'wl_surface@[0-9]+\.set_buffer_scale'
   stop_dock
 
   for edge in bottom left; do
@@ -178,6 +190,7 @@ changed() { # pins, scale, width, height
   expected bottom "$1" "$2" "$3" "$4"
   expect "$BOX" bar "$FIRST"
   expect "$SURFACE at $2" last_size
+  expect "$BUFFER" last_buffer
   sleep 0.3
   DRAWN=$(drawings)
   [[ $((DRAWN - before)) == 1 ]] || fail "drawn $((DRAWN - before)) times instead of once"
@@ -232,7 +245,7 @@ case_changes() {
 }
 
 case_panels() {
-  local edge
+  local edge height
   if ! command -v swaybar >/dev/null; then
     echo "- skipped: beside another panel (no swaybar)"
     return
@@ -251,6 +264,17 @@ case_panels() {
     expect "$SURFACE at 1" last_size
     stop_dock
   done
+
+  begin "the panel still counts after the output has changed"
+  start_dock "$(with_pins left 14)"
+  expect 1 shown
+  for height in 700 "$H"; do
+    set_output "$FIRST" 1 "$W" "$height"
+    expected left 14 1 "$W" "$height" 40
+    PANEL=1 expect "$BOX" bar "$FIRST"
+    expect "$SURFACE at 1" last_size
+  done
+  stop_dock
 }
 
 for part in "${@:-sizes changes panels}"; do

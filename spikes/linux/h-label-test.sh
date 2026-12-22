@@ -251,7 +251,7 @@ run_hyprland() {
   NAME=Hyprland
   # Nested, Hyprland gets no buffers from NVIDIA's driver and shows nothing.
   # Where there is such a card, both compositors see only the other one.
-  local node mesa=(env)
+  local node mesa=(env) W=$W H=$H
   if grep -qsx 0x10de /sys/class/drm/renderD*/device/vendor; then
     mesa=(bwrap --die-with-parent --dev-bind / /)
     for node in /sys/class/drm/card[0-9] /sys/class/drm/renderD*; do

@@ -69,10 +69,14 @@ impl Geometry {
         let bounce = up(metrics.icon * BOUNCE_HEIGHT);
         // No room for labels: they are surfaces of their own (plan-linux.md
         // §20, spike h).
-        let inward = SHADOW_ROOM.max(rise + bounce);
+        let inward = SHADOW_ROOM.max(rise.saturating_add(bounce));
         let step = scale.step();
-        let along = along(length, SHADOW_ROOM + side_growth, span, step);
-        let across = (placement.edge_gap + thickness + inward).next_multiple_of(step);
+        let along = along(length, SHADOW_ROOM.saturating_add(side_growth), span, step);
+        let across = placement
+            .edge_gap
+            .saturating_add(thickness)
+            .saturating_add(inward);
+        let across = across.checked_next_multiple_of(step).unwrap_or(across);
         Self {
             edge: placement.edge,
             size: oriented(placement.edge, along, across),
@@ -86,16 +90,11 @@ impl Geometry {
     /// The surface reaches the screen edge, so the gap to it is part of what
     /// maximized windows leave free.
     pub fn exclusive_zone(&self) -> i32 {
-        i32::try_from(self.edge_gap + self.thickness + self.window_gap).unwrap_or(i32::MAX)
-    }
-
-    /// Of the surface, across the edge.
-    pub const fn across(&self) -> u32 {
-        if self.edge.is_vertical() {
-            self.size.0
-        } else {
-            self.size.1
-        }
+        let zone = self
+            .edge_gap
+            .saturating_add(self.thickness)
+            .saturating_add(self.window_gap);
+        i32::try_from(zone).unwrap_or(i32::MAX)
     }
 
     /// The bar in a surface of `size`, which the compositor may have chosen
@@ -170,7 +169,7 @@ fn growth(placement: &Placement, metrics: &Metrics) -> f32 {
 /// The surface's length: the bar and `room` at both ends, as far as the span
 /// allows, in whole steps unless that would cut the bar.
 fn along(bar: u32, room: u32, span: u32, step: u32) -> u32 {
-    let full = bar.saturating_add(2 * room);
+    let full = bar.saturating_add(room.saturating_mul(2));
     if let Some(stepped) = full.checked_next_multiple_of(step)
         && stepped <= span
     {
@@ -323,5 +322,22 @@ mod tests {
         };
         assert_eq!(bar, expected);
         assert_eq!(geometry.bar((0, 0)).height, 0);
+    }
+
+    #[test]
+    fn absurd_settings_do_not_overflow() {
+        let scale = Scale::from_120ths(150).unwrap_or(Scale::ONE);
+        for edge in [DockEdge::Bottom, DockEdge::Left, DockEdge::Right] {
+            let mut absurd = placement(edge, 14);
+            absurd.edge_gap = u32::MAX;
+            absurd.window_gap = u32::MAX;
+            absurd.max_scale = f32::MAX;
+            for span in [None, Some(0), Some(1280)] {
+                let geometry = Geometry::new(&absurd, span, scale);
+                assert_eq!(geometry.exclusive_zone(), i32::MAX);
+                assert_eq!(scale.buffer(geometry.size), None);
+                geometry.bar(geometry.size);
+            }
+        }
     }
 }
