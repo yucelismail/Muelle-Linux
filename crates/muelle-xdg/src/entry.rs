@@ -239,20 +239,17 @@ fn program_installed(program: &str, path: &OsStr) -> bool {
 /// A regular file this user may execute, a link followed. On
 /// Windows a regular file is enough.
 fn runnable(path: &Path) -> bool {
-    let Ok(metadata) = fs::metadata(path) else {
-        return false;
-    };
-    if !metadata.is_file() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        rustix::fs::access(path, rustix::fs::Access::EXEC_OK).is_ok()
-    }
-    #[cfg(not(unix))]
-    {
-        true
-    }
+    fs::metadata(path).is_ok_and(|metadata| metadata.is_file()) && may_execute(path)
+}
+
+#[cfg(unix)]
+fn may_execute(path: &Path) -> bool {
+    rustix::fs::access(path, rustix::fs::Access::EXEC_OK).is_ok()
+}
+
+#[cfg(not(unix))]
+const fn may_execute(_: &Path) -> bool {
+    true
 }
 
 /// The raw values of a group, by key and locale tag (empty without one).
