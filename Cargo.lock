@@ -2491,6 +2491,11 @@ version = "0.1.47"
 [[package]]
 name = "muelle-desktop"
 version = "0.1.47"
+dependencies = [
+ "async-io",
+ "futures-lite",
+ "zbus",
+]
 
 [[package]]
 name = "muelle-hook"

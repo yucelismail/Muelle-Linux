@@ -1,0 +1,406 @@
+//! The theme from a stand-in portal (`examples/fake-portal.rs`) on a bus of
+//! its own. Nothing here reaches the user's session. Needs `dbus-daemon`.
+
+#![cfg(target_os = "linux")]
+
+use std::{
+    env, fs,
+    io::{BufRead, BufReader, Lines, Write},
+    path::{Path, PathBuf},
+    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
+    sync::{
+        Mutex, PoisonError,
+        mpsc::{self, Receiver},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+use muelle_desktop::{Bus, Theme, watch};
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+const SCHEME: &str = "org.freedesktop.appearance color-scheme u";
+const ACCENT: &str = "org.freedesktop.appearance accent-color ddd";
+const CONTRAST: &str = "org.freedesktop.appearance contrast u";
+const KDE_ICONS: &str = "org.kde.kdeglobals.Icons Theme s";
+const GTK_ICONS: &str = "org.gnome.desktop.interface icon-theme s";
+
+/// Long enough for a busy computer.
+const LONG: Duration = Duration::from_secs(20);
+/// Long enough for something unwanted to happen.
+const SHORT: Duration = Duration::from_millis(300);
+
+struct Process(Child);
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// A bus without any services.
+struct TestBus {
+    folder: PathBuf,
+    address: String,
+    daemon: Process,
+}
+
+impl TestBus {
+    fn start(name: &str) -> Result<Self, Box<dyn std::error::Error>> {
+        Self::with_services(name, None)
+    }
+
+    /// `script` runs when somebody calls the portal and it is not there.
+    fn with_services(name: &str, script: Option<&str>) -> Result<Self, Box<dyn std::error::Error>> {
+        let folder = env::temp_dir().join(format!("muelle-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder)?;
+        let shared = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/linux/bus.conf");
+        let mut config = fs::read_to_string(shared)?;
+        if let Some(script) = script {
+            fs::write(
+                folder.join("portal.service"),
+                format!(
+                    "[D-BUS Service]\nName=org.freedesktop.portal.Desktop\n\
+                     Exec=/bin/sh -c \"{script}\"\n"
+                ),
+            )?;
+            let services = format!("<servicedir>{}</servicedir></busconfig>", folder.display());
+            config = config.replace("</busconfig>", &services);
+        }
+        let file = folder.join("bus.conf");
+        fs::write(&file, config)?;
+        let address = format!("unix:path={}", folder.join("bus").display());
+        let mut daemon = Command::new("dbus-daemon")
+            .arg(format!("--config-file={}", file.display()))
+            .arg(format!("--address={address}"))
+            .args(["--nofork", "--nopidfile", "--print-address"])
+            .current_dir(&folder)
+            .stdout(Stdio::piped())
+            .spawn()
+            .map_err(|error| format!("dbus-daemon, which this test needs: {error}"))?;
+        let out = daemon.stdout.take().ok_or("no stdout")?;
+        let daemon = Process(daemon);
+        // Printed once it listens.
+        BufReader::new(out).lines().next().ok_or("no bus")??;
+        Ok(Self {
+            folder,
+            address,
+            daemon,
+        })
+    }
+
+    fn portal(&self) -> Result<Portal, Box<dyn std::error::Error>> {
+        self.service(&[])
+    }
+
+    fn service(&self, arguments: &[&str]) -> Result<Portal, Box<dyn std::error::Error>> {
+        // In a folder beside the one of the tests or further up; that
+        // depends on Cargo's version.
+        let tests = env::current_exe()?;
+        let program = tests
+            .ancestors()
+            .map(|folder| folder.join("examples/fake-portal"))
+            .find(|path| path.is_file())
+            .ok_or("examples/fake-portal is not built")?;
+        let mut child = Command::new(program)
+            .args(arguments)
+            .env("DBUS_SESSION_BUS_ADDRESS", &self.address)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let input = child.stdin.take().ok_or("no stdin")?;
+        let output = child.stdout.take().ok_or("no stdout")?;
+        let mut portal = Portal {
+            input,
+            output: BufReader::new(output).lines(),
+            process: Process(child),
+        };
+        assert_eq!(portal.answer()?, "ready");
+        Ok(portal)
+    }
+
+    fn watch(&self) -> std::io::Result<Watcher> {
+        let (sender, themes) = mpsc::channel();
+        watch(
+            Bus::at(&self.address),
+            move |theme| {
+                let _ = sender.send(theme);
+            },
+            log,
+        )?;
+        Ok(Watcher(themes))
+    }
+}
+
+impl Drop for TestBus {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.folder);
+    }
+}
+
+struct Portal {
+    input: ChildStdin,
+    output: Lines<BufReader<ChildStdout>>,
+    process: Process,
+}
+
+impl Portal {
+    fn answer(&mut self) -> Result<String, Box<dyn std::error::Error>> {
+        Ok(self.output.next().ok_or("the portal has ended")??)
+    }
+
+    fn tell(&mut self, command: &str) -> Result<String, Box<dyn std::error::Error>> {
+        writeln!(self.input, "{command}")?;
+        self.answer()
+    }
+
+    fn reads(&mut self) -> Result<usize, Box<dyn std::error::Error>> {
+        Ok(self.tell("reads")?.parse()?)
+    }
+
+    fn wait_for_reads(&mut self, count: usize) -> TestResult {
+        let deadline = Instant::now() + LONG;
+        while self.reads()? < count {
+            assert!(Instant::now() < deadline, "no reading number {count}");
+            thread::sleep(Duration::from_millis(5));
+        }
+        Ok(())
+    }
+
+    fn quit(mut self) -> TestResult {
+        writeln!(self.input, "quit")?;
+        self.process.0.wait()?;
+        Ok(())
+    }
+}
+
+struct Watcher(Receiver<Theme>);
+
+impl Watcher {
+    fn next(&self) -> Result<Theme, mpsc::RecvTimeoutError> {
+        self.0.recv_timeout(LONG)
+    }
+
+    fn silent(&self) -> bool {
+        self.0.recv_timeout(SHORT) == Err(mpsc::RecvTimeoutError::Timeout)
+    }
+
+    /// Whether the thread has ended.
+    fn ended(&self) -> bool {
+        self.0.recv_timeout(LONG) == Err(mpsc::RecvTimeoutError::Disconnected)
+    }
+}
+
+/// What all the watchers of this process have written.
+static LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+fn log(line: &str) {
+    LOG.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(line.to_owned());
+}
+
+fn logged(text: &str) -> bool {
+    let deadline = Instant::now() + LONG;
+    while Instant::now() < deadline {
+        let lines = LOG.lock().unwrap_or_else(PoisonError::into_inner);
+        if lines.iter().any(|line| line.contains(text)) {
+            return true;
+        }
+        drop(lines);
+        thread::sleep(Duration::from_millis(5));
+    }
+    false
+}
+
+#[test]
+fn everything_is_read_and_each_change_is_seen() -> TestResult {
+    let bus = TestBus::start("changes")?;
+    let mut portal = bus.portal()?;
+    portal.tell(&format!("put {SCHEME} 2"))?;
+    portal.tell(&format!("put {ACCENT} 0.25 0.5 1"))?;
+    portal.tell(&format!("put {CONTRAST} 1"))?;
+    portal.tell(&format!("put {GTK_ICONS} Yaru"))?;
+    let watcher = bus.watch()?;
+    let mut expected = Theme {
+        light: true,
+        accent: Some([0.25, 0.5, 1.0]),
+        high_contrast: true,
+        icon_theme: "Yaru".to_owned(),
+    };
+    assert_eq!(watcher.next()?, expected);
+
+    portal.tell(&format!("set {SCHEME} 1"))?;
+    expected.light = false;
+    assert_eq!(watcher.next()?, expected);
+    portal.tell(&format!("set {ACCENT} 1 0 0"))?;
+    expected.accent = Some([1.0, 0.0, 0.0]);
+    assert_eq!(watcher.next()?, expected);
+    portal.tell(&format!("set {CONTRAST} 0"))?;
+    expected.high_contrast = false;
+    assert_eq!(watcher.next()?, expected);
+    portal.tell(&format!("set {GTK_ICONS} Adwaita"))?;
+    expected.icon_theme = "Adwaita".to_owned();
+    assert_eq!(watcher.next()?, expected);
+    portal.tell(&format!("set {KDE_ICONS} breeze"))?;
+    expected.icon_theme = "breeze".to_owned();
+    assert_eq!(watcher.next()?, expected);
+    Ok(())
+}
+
+#[test]
+fn an_empty_answer_is_the_default_theme() -> TestResult {
+    let bus = TestBus::start("empty")?;
+    let _portal = bus.portal()?;
+    assert_eq!(bus.watch()?.next()?, Theme::default());
+    Ok(())
+}
+
+#[test]
+fn the_value_in_the_signal_is_not_believed() -> TestResult {
+    let bus = TestBus::start("lie")?;
+    let mut portal = bus.portal()?;
+    portal.tell(&format!("put {SCHEME} 1"))?;
+    let watcher = bus.watch()?;
+    assert_eq!(watcher.next()?, Theme::default());
+    let before = portal.reads()?;
+    portal.tell(&format!("tell {SCHEME} 2"))?;
+    portal.wait_for_reads(before + 1)?;
+    // Read again, and nothing had changed.
+    assert!(watcher.silent());
+    Ok(())
+}
+
+#[test]
+fn other_settings_and_programs_cause_no_reading() -> TestResult {
+    let bus = TestBus::start("others")?;
+    let mut portal = bus.portal()?;
+    let watcher = bus.watch()?;
+    watcher.next()?;
+    let before = portal.reads()?;
+    portal.tell("set org.gnome.desktop.interface clock-format s 24h")?;
+    portal.tell("set org.gnome.desktop.sound theme-name s x")?;
+    portal.tell("set org.kde.kdeglobals.Icons Other s x")?;
+    let mut other = bus.service(&["org.example.Other"])?;
+    other.tell(&format!("set {SCHEME} 2"))?;
+    other.quit()?;
+    assert!(watcher.silent());
+    assert_eq!(portal.reads()?, before);
+    Ok(())
+}
+
+#[test]
+fn a_change_during_a_reading_is_not_lost() -> TestResult {
+    let bus = TestBus::start("race")?;
+    let mut portal = bus.portal()?;
+    portal.tell("hold")?;
+    let watcher = bus.watch()?;
+    portal.wait_for_reads(1)?;
+    // The answer on hold still has no value. More signals than the
+    // connection keeps, so the answer must get past them.
+    for _ in 0..200 {
+        portal.tell(&format!("set {SCHEME} 1"))?;
+    }
+    portal.tell(&format!("set {SCHEME} 2"))?;
+    portal.tell("release")?;
+    assert!(!watcher.next()?.light);
+    assert!(watcher.next()?.light);
+    assert!(watcher.silent());
+    // All those signals are one more reading, or a few if the last ones were
+    // late.
+    assert!(portal.reads()? <= 5);
+    Ok(())
+}
+
+#[test]
+fn a_portal_may_come_late_and_come_back() -> TestResult {
+    let bus = TestBus::start("late")?;
+    let watcher = bus.watch()?;
+    assert!(watcher.silent());
+    let mut portal = bus.portal()?;
+    portal.tell(&format!("set {SCHEME} 2"))?;
+    // Its first answer may be from before the value was set.
+    while !watcher.next()?.light {}
+    portal.quit()?;
+    // The last theme stays.
+    assert!(watcher.silent());
+    let mut portal = bus.portal()?;
+    portal.tell(&format!("set {SCHEME} 1"))?;
+    while watcher.next()?.light {}
+    Ok(())
+}
+
+#[test]
+fn a_portal_that_does_not_answer_is_given_up() -> TestResult {
+    let bus = TestBus::start("silent")?;
+    let mut portal = bus.portal()?;
+    portal.tell(&format!("put {SCHEME} 2"))?;
+    portal.tell("hold")?;
+    let watcher = bus.watch()?;
+    assert!(logged("cannot read the desktop's theme: "));
+    assert!(logged("no answer"));
+    portal.tell("release")?;
+    // The late answer is not used.
+    assert!(watcher.silent());
+    portal.tell(&format!("set {SCHEME} 2"))?;
+    assert!(watcher.next()?.light);
+    Ok(())
+}
+
+#[test]
+fn a_portal_is_started_once_and_not_again() -> TestResult {
+    let folder = env::temp_dir().join(format!("muelle-started-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&folder);
+    fs::create_dir_all(&folder)?;
+    let marks = folder.join("marks");
+    let script = format!("echo x >> {}", marks.display());
+    let bus = TestBus::with_services("activation", Some(&script))?;
+    let watcher = bus.watch()?;
+    let deadline = Instant::now() + LONG;
+    while !marks.exists() {
+        assert!(Instant::now() < deadline, "the portal was not started");
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert!(watcher.silent());
+    for _ in 0..5 {
+        let mut portal = bus.portal()?;
+        portal.tell(&format!("set {SCHEME} 2"))?;
+        // Ends while the dock is about to read.
+        portal.quit()?;
+    }
+    thread::sleep(SHORT);
+    let started = fs::read_to_string(&marks)?;
+    fs::remove_dir_all(&folder)?;
+    assert_eq!(started.lines().count(), 1);
+    Ok(())
+}
+
+#[test]
+fn the_thread_ends_with_the_bus() -> TestResult {
+    let mut bus = TestBus::start("gone")?;
+    let _portal = bus.portal()?;
+    let watcher = bus.watch()?;
+    watcher.next()?;
+    bus.daemon.0.kill()?;
+    assert!(watcher.ended());
+    assert!(logged("no more news of the desktop's theme: "));
+    Ok(())
+}
+
+#[test]
+fn the_thread_ends_without_a_bus() -> TestResult {
+    let (sender, themes) = mpsc::channel();
+    let nowhere = env::temp_dir().join("muelle-no-such-bus");
+    watch(
+        Bus::at(&format!("unix:path={}", nowhere.display())),
+        move |theme| {
+            let _ = sender.send(theme);
+        },
+        log,
+    )?;
+    assert!(Watcher(themes).ended());
+    Ok(())
+}

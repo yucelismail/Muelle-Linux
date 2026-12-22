@@ -1,0 +1,214 @@
+//! The theme from the settings portal (`org.freedesktop.portal.Settings`),
+//! now and whenever it changes.
+//!
+//! The value in a change signal is not used: the portal joins several
+//! backends, and passes on the signal of one whose value another one
+//! overrides. A signal only means that the settings are to be read again.
+
+use std::{future::Future, io, thread, time::Duration};
+
+use async_io::Timer;
+use futures_lite::{
+    StreamExt,
+    future::{self, or, poll_once},
+};
+use zbus::{
+    Connection, Message, MessageStream,
+    connection::Builder,
+    message::Type,
+    proxy::{CacheProperties, MethodFlags, Proxy},
+};
+
+use crate::{
+    Bus, Settings, Theme,
+    theme::{APPEARANCE, ICON_THEMES},
+};
+
+const PORTAL: &str = "org.freedesktop.portal.Desktop";
+const PATH: &str = "/org/freedesktop/portal/desktop";
+const INTERFACE: &str = "org.freedesktop.portal.Settings";
+const BUS: &str = "org.freedesktop.DBus";
+/// The longest wait for one answer.
+const PATIENCE: Duration = Duration::from_secs(5);
+
+/// Calls `on_theme` with the desktop's theme, and again after each change,
+/// on a thread of its own. Without a portal nothing is called. The thread
+/// ends when the bus is gone; there is no second connection.
+///
+/// Signals that must not end the process are to be blocked before.
+///
+/// # Errors
+///
+/// When the thread cannot be started.
+pub fn watch(bus: Bus, on_theme: impl Fn(Theme) + Send + 'static, log: fn(&str)) -> io::Result<()> {
+    let run = move || {
+        if let Err(error) = future::block_on(follow(&bus, on_theme, log)) {
+            log(&format!("no more news of the desktop's theme: {error}"));
+        }
+    };
+    thread::Builder::new()
+        .name("muelle-dbus".into())
+        .spawn(run)
+        .map(drop)
+}
+
+async fn follow(bus: &Bus, on_theme: impl Fn(Theme), log: fn(&str)) -> zbus::Result<()> {
+    let connection = Builder::async_io_unix_stream(bus.connect()?).internal_executor(false);
+    let connection = patient(connection.build()).await?;
+    let executor = connection.executor().clone();
+    // The connection's own work, which would otherwise get one more thread.
+    let drive = async {
+        loop {
+            executor.tick().await;
+        }
+    };
+    or(read_and_wait(&connection, on_theme, log), drive).await
+}
+
+async fn read_and_wait(
+    connection: &Connection,
+    on_theme: impl Fn(Theme),
+    log: fn(&str),
+) -> zbus::Result<()> {
+    let mut news = News {
+        messages: MessageStream::from(connection),
+        stale: true,
+        running: true,
+    };
+    for rule in rules() {
+        let path = "/org/freedesktop/DBus";
+        let subscribed = connection.call_method(Some(BUS), path, Some(BUS), "AddMatch", &rule);
+        news.during(patient(subscribed)).await??;
+    }
+    let portal: Proxy<'_> = zbus::proxy::Builder::new(connection)
+        .destination(PORTAL)?
+        .path(PATH)?
+        .interface(INTERFACE)?
+        .cache_properties(CacheProperties::No)
+        .build()
+        .await?;
+    let namespaces = [APPEARANCE, ICON_THEMES[0].0, ICON_THEMES[1].0];
+    let wanted = (namespaces.as_slice(),);
+    // Only the first reading may start the portal. One that has ended is not
+    // needed before some other program starts it.
+    let mut flags = None;
+    let mut last = None;
+    loop {
+        news.gather().await?;
+        news.stale = false;
+        let answer = portal.call_with_flags::<_, _, Settings>(
+            "ReadAll",
+            flags.into_iter().collect(),
+            &wanted,
+        );
+        flags = Some(MethodFlags::NoAutoStart);
+        match news.during(patient(answer)).await? {
+            Ok(settings) => {
+                let theme = Theme::read(&settings.unwrap_or_default());
+                if last.as_ref() != Some(&theme) {
+                    on_theme(theme.clone());
+                    last = Some(theme);
+                }
+            }
+            Err(error) => log(&format!("cannot read the desktop's theme: {error}")),
+        }
+        while !news.stale {
+            news.next().await?;
+        }
+    }
+}
+
+/// What the bus is to send. The filters keep the other settings of GNOME and
+/// the other programs on the bus from waking the dock.
+fn rules() -> Vec<String> {
+    let changed = format!(
+        "type='signal',sender='{PORTAL}',path='{PATH}',interface='{INTERFACE}',\
+         member='SettingChanged'"
+    );
+    let mut rules = vec![
+        format!(
+            "type='signal',sender='{BUS}',interface='{BUS}',member='NameOwnerChanged',\
+             arg0='{PORTAL}'"
+        ),
+        format!("{changed},arg0='{APPEARANCE}'"),
+    ];
+    for (namespace, key) in ICON_THEMES {
+        rules.push(format!("{changed},arg0='{namespace}',arg1='{key}'"));
+    }
+    rules
+}
+
+/// What the signals so far mean.
+struct News {
+    messages: MessageStream,
+    /// The settings are to be read again.
+    stale: bool,
+    /// Whether the portal runs, as far as is known.
+    running: bool,
+}
+
+impl News {
+    /// Waits for one message. An error means that the bus is gone.
+    async fn next(&mut self) -> zbus::Result<()> {
+        let message = self.messages.next().await.ok_or_else(closed)??;
+        self.take(&message);
+        Ok(())
+    }
+
+    fn take(&mut self, message: &Message) {
+        let header = message.header();
+        if header.message_type() != Type::Signal {
+            return;
+        }
+        match header.member().map(|member| member.as_str()) {
+            Some("SettingChanged") => self.stale = self.running,
+            Some("NameOwnerChanged") => {
+                let body = message.body();
+                if let Ok((PORTAL, _, owner)) = body.deserialize::<(&str, &str, &str)>() {
+                    self.running = !owner.is_empty();
+                    self.stale = self.running;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Takes the messages that have already arrived, without waiting. After
+    /// that something is to be read, now or later.
+    async fn gather(&mut self) -> zbus::Result<()> {
+        loop {
+            while let Some(result) = poll_once(self.next()).await {
+                result?;
+            }
+            if self.stale {
+                return Ok(());
+            }
+            self.next().await?;
+        }
+    }
+
+    /// Runs `work` and meanwhile keeps taking messages: the connection stops
+    /// reading, also the answer that `work` waits for, once too many are
+    /// left waiting. The outer error means that the bus is gone.
+    async fn during<T>(&mut self, work: impl Future<Output = T>) -> zbus::Result<T> {
+        or(async { Ok(work.await) }, async {
+            loop {
+                self.next().await?;
+            }
+        })
+        .await
+    }
+}
+
+fn closed() -> zbus::Error {
+    io::Error::new(io::ErrorKind::BrokenPipe, "the session bus is gone").into()
+}
+
+/// Gives up on an answer that does not come.
+async fn patient<T>(answer: impl Future<Output = zbus::Result<T>>) -> zbus::Result<T> {
+    or(answer, async {
+        Timer::after(PATIENCE).await;
+        Err(io::Error::new(io::ErrorKind::TimedOut, "no answer").into())
+    })
+    .await
+}
