@@ -632,7 +632,7 @@ fn a_lookup_reads_only_so_many_names() -> io::Result<()> {
     assert!(scratch.find(&lookup, "three", 48, 1).is_some());
     // The first folder takes all the room, so the second counts as empty.
     lookup = scratch.lookup("hicolor");
-    lookup.room = AtomicUsize::new(2);
+    lookup.room = AtomicUsize::new(2 * ("one.png".len() + NAME));
     assert_eq!(scratch.find(&lookup, "three", 48, 1), None);
     assert_eq!(
         scratch.find(&lookup, "one", 48, 1),
@@ -654,5 +654,22 @@ fn a_theme_has_only_so_many_folders() -> io::Result<()> {
     scratch.theme("system", "hicolor", "", &folders)?;
     let lookup = scratch.lookup("hicolor");
     assert_eq!(lookup.themes[0].dirs.len(), MAX_DIRS);
+    Ok(())
+}
+
+#[test]
+fn a_theme_has_only_so_many_parents() -> io::Result<()> {
+    let scratch = Scratch::new("parents");
+    let parents: Vec<String> = (0..=MAX_THEMES).map(|n| format!("p{n}")).collect();
+    let last = &parents[MAX_THEMES];
+    // The same one again takes no place.
+    let first = format!("p0,p0,{}", parents.join(","));
+    scratch.theme("system", "child", &first, &[])?;
+    scratch.theme("system", &parents[MAX_THEMES - 1], "", &[])?;
+    scratch.theme("system", last, "", &[])?;
+    let lookup = scratch.lookup("child");
+    assert_eq!(lookup.themes[0].inherits.len(), MAX_THEMES);
+    let names: Vec<&str> = lookup.themes().collect();
+    assert_eq!(names, ["child", &parents[MAX_THEMES - 1]]);
     Ok(())
 }

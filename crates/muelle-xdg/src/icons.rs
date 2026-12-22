@@ -31,10 +31,12 @@ const NAME_ENDINGS: [&str; 3] = ["png", "svg", "xpm"];
 const MAX_THEMES: usize = 16;
 /// Folders of one theme; `hicolor` has about 650.
 const MAX_DIRS: usize = 2000;
-/// File names that one lookup reads in all, which takes some 50 MB at most.
-/// Large themes have tens of thousands; one made to do harm can name the same
-/// full folder again and again.
-const MAX_NAMES: usize = 500_000;
+/// What the file names that one lookup reads may take in memory, about. Large
+/// themes have some hundred thousand names; one made to do harm can name the
+/// same full folder again and again.
+const MAX_NAMES: usize = 64 * 1024 * 1024;
+/// What a name takes besides its own bytes, about.
+const NAME: usize = 64;
 /// The largest `index.theme` in use is about 100 KB.
 const MAX_INDEX_BYTES: u64 = 1024 * 1024;
 
@@ -74,7 +76,7 @@ pub struct IconLookup {
     /// The theme folders themselves, then the pixmaps folders: loose icons,
     /// the specification's last resort.
     loose: Vec<Folder>,
-    /// How many more file names may be read.
+    /// What is left of `MAX_NAMES`.
     room: AtomicUsize,
 }
 
@@ -210,9 +212,15 @@ impl Theme {
                 Some(SubDir { meta, folders })
             })
             .collect();
+        let mut inherits = list(main.get("Inherits").copied());
+        let mut seen = HashSet::new();
+        inherits.retain(|parent| seen.insert(parent.clone()));
+        // More would not be loaded, and each is looked for on the disk.
+        inherits.truncate(MAX_THEMES);
+        inherits.shrink_to_fit();
         Some(Self {
             name: name.to_owned(),
-            inherits: list(main.get("Inherits").copied()),
+            inherits,
             dirs,
         })
     }
@@ -365,17 +373,21 @@ impl Folder {
     /// Names for which there is no `room` left count as not there.
     fn find(&self, name: &str, room: &AtomicUsize) -> Option<PathBuf> {
         let names = self.names.get_or_init(|| {
-            let left = room.load(Ordering::Relaxed);
-            if left == 0 {
+            // Taken before a name is kept, so that threads can share it.
+            let fits = |name: &OsString| {
+                let size = name.len() + NAME;
+                let order = Ordering::Relaxed;
+                room.try_update(order, order, |left| left.checked_sub(size))
+                    .is_ok()
+            };
+            if room.load(Ordering::Relaxed) <= NAME {
                 return HashSet::new();
             }
             let Ok(items) = fs::read_dir(&self.path) else {
                 return HashSet::new();
             };
-            let items = items.flatten().take(left);
-            let names: HashSet<_> = items.map(|item| item.file_name()).collect();
-            room.store(left - names.len(), Ordering::Relaxed);
-            names
+            let names = items.flatten().map(|item| item.file_name());
+            names.take_while(fits).collect()
         });
         // A folder or a broken link with an icon's name is not an icon.
         EXTENSIONS.into_iter().find_map(|extension| {
