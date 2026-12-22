@@ -365,6 +365,29 @@ PY
   stop_dock
 }
 
+# Where the cursor is drawn in software it is also in the pictures that grim
+# reads, over the icons, as with Sway 1.9 in CI. So the only
+# cursor in these tests cannot be seen, and every Sway draws it that way.
+invisible_cursor() { # folder of the themes
+  mkdir -p "$1/default/cursors"
+  python3 - "$1/default/cursors" <<'PY'
+import struct, sys
+# A file of Xcursor with one picture: its header, the only entry of its table,
+# the header of the picture (24x24) and its pixels, all of them transparent.
+SIZE, PICTURE = 24, 0xFFFD0002
+data = struct.pack("<4sIII", b"Xcur", 16, 0x10000, 1) + struct.pack("<III", PICTURE, SIZE, 28)
+data += struct.pack("<9I", 36, PICTURE, SIZE, 1, SIZE, SIZE, 0, 0, 0) + bytes(SIZE * SIZE * 4)
+# What the dock asks for, and what Sway starts with.
+for name in ("default", "left_ptr"):
+    with open(f"{sys.argv[1]}/{name}", "wb") as file:
+        file.write(data)
+PY
+}
+invisible_cursor "$WORK/cursors"
+# The dock gets it too: without `cursor-shape-v1` it would draw its own.
+OWN_HOME+=(XCURSOR_PATH="$WORK/cursors" XCURSOR_THEME=default XCURSOR_SIZE=24)
+HEADLESS+=(WLR_NO_HARDWARE_CURSORS=1)
+
 for part in "${@:-grows changes lasts}"; do
   for one in $part; do
     isolate_stop
