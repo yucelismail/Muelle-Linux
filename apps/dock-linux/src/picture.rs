@@ -1,0 +1,221 @@
+//! Pictures of icons, and how they get into a buffer at any size and place
+//! while magnification moves them.
+//!
+//! A picture is kept at the size at rest, which is copied as it is, and at
+//! the largest one and its halves, from which everything between is taken
+//! with bilinear filtering. So no frame has to scale a picture down by more
+//! than two, or up at all.
+
+use crate::plate::Order;
+
+/// Premultiplied, red first in memory.
+type Pixel = [u8; 4];
+
+/// A picture in one size, square.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Level {
+    side: usize,
+    pixels: Vec<Pixel>,
+}
+
+impl Level {
+    /// Half the size; each pixel is the mean of four.
+    fn halved(&self) -> Self {
+        let side = self.side / 2;
+        let pixel = |index: usize| {
+            let (x, y) = (index % side * 2, index / side * 2);
+            let at = |x, y| self.pixels[y * self.side + x];
+            let four = [at(x, y), at(x + 1, y), at(x, y + 1), at(x + 1, y + 1)];
+            std::array::from_fn(|part| {
+                let sum: u16 = four.iter().map(|pixel| u16::from(pixel[part])).sum();
+                ((sum + 2) / 4) as u8
+            })
+        };
+        Self {
+            side,
+            pixels: (0..side * side).map(pixel).collect(),
+        }
+    }
+
+    /// Empty past the ends, so that edges between two pixels are smooth.
+    fn row(&self, row: isize) -> &[Pixel] {
+        match usize::try_from(row) {
+            Ok(row) if row < self.side => &self.pixels[row * self.side..][..self.side],
+            _ => &[],
+        }
+    }
+}
+
+/// Where to draw: a buffer with lines of `width` pixels.
+#[derive(Debug)]
+pub struct Target<'a> {
+    pub pixels: &'a mut [u8],
+    pub width: usize,
+    pub order: Order,
+}
+
+/// A square in pixels of the buffer, of which parts may lie outside.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Place {
+    pub x: f32,
+    pub y: f32,
+    pub side: f32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Picture {
+    rest: Level,
+    /// From the smallest to the largest.
+    grown: Vec<Level>,
+}
+
+impl Picture {
+    /// `paint` returns the picture with this many pixels on each side,
+    /// premultiplied; it is asked for the two sizes given here.
+    pub fn new(rest: usize, largest: usize, paint: impl Fn(usize) -> Vec<Pixel>) -> Self {
+        let level = |side: usize| {
+            let mut pixels = paint(side);
+            pixels.resize(side * side, [0; 4]);
+            Level { side, pixels }
+        };
+        let rest = level(rest.max(1));
+        let mut grown = Vec::new();
+        if largest > rest.side {
+            grown.push(level(largest));
+            // Nothing is drawn smaller than at rest.
+            while let Some(last) = grown.last()
+                && last.side / 2 > rest.side
+            {
+                grown.push(last.halved());
+            }
+            grown.reverse();
+        }
+        Self { rest, grown }
+    }
+
+    pub fn draw(&self, target: &mut Target<'_>, place: Place) {
+        match target.order {
+            Order::Rgba => self.draw_in::<false>(target, place),
+            Order::Bgra => self.draw_in::<true>(target, place),
+        }
+    }
+
+    fn draw_in<const SWAP: bool>(&self, target: &mut Target<'_>, place: Place) {
+        let Place { x, y, side } = place;
+        if side <= 0.0 || target.width == 0 {
+            return;
+        }
+        let enough = |level: &&Level| level.side as f32 >= side - 1e-3;
+        let level = Some(&self.rest)
+            .filter(enough)
+            .or_else(|| self.grown.iter().find(enough))
+            .or(self.grown.last())
+            .unwrap_or(&self.rest);
+        let columns = Steps::new(level, x, side, target.width);
+        let rows = Steps::new(level, y, side, target.pixels.len() / 4 / target.width);
+        let lines = target.pixels.as_chunks_mut::<4>().0;
+        let across: Vec<(isize, u32)> = columns.places().collect();
+        for (line, (row, part)) in lines
+            .chunks_exact_mut(target.width)
+            .skip(rows.first)
+            .zip(rows.places())
+        {
+            let line = &mut line[columns.first..][..across.len()];
+            let (upper, lower) = (level.row(row), level.row(row + 1));
+            let exact = part == 0 && across.first().is_some_and(|first| first.1 == 0);
+            if exact && level.side as f32 == side {
+                // Whole pixels at their own size.
+                let (before, from) = (-across[0].0, across[0].0);
+                let line = line.iter_mut().skip(before.max(0) as usize);
+                for (pixel, &color) in line.zip(upper.iter().skip(from.max(0) as usize)) {
+                    put::<SWAP>(pixel, u32::from_le_bytes(color));
+                }
+                continue;
+            }
+            for (pixel, &(column, along)) in line.iter_mut().zip(&across) {
+                let top = mixed(at(upper, column), at(upper, column + 1), along);
+                let bottom = mixed(at(lower, column), at(lower, column + 1), along);
+                put::<SWAP>(pixel, mixed(top, bottom, part));
+            }
+        }
+    }
+}
+
+/// What the pixels of the buffer show of a level, in one direction.
+struct Steps {
+    /// The first pixel of the buffer that shows any of it, and after the last.
+    first: usize,
+    end: usize,
+    /// In 65536ths of a pixel of the level: where the first pixel is, counted
+    /// between centers, and how far the next one is.
+    start: i64,
+    step: i64,
+}
+
+impl Steps {
+    fn new(level: &Level, start: f32, side: f32, room: usize) -> Self {
+        const ONE: f64 = 65536.0;
+        let step = level.side as f64 / f64::from(side);
+        // Half a pixel of the level reaches over each edge.
+        let over = 0.5 / step;
+        let (from, to) = (f64::from(start) - over, f64::from(start + side) + over);
+        let first = ((from - 0.5).ceil().max(0.0) as usize).min(room);
+        let end = ((to - 0.5).ceil().max(0.0) as usize).clamp(first, room);
+        let at = (first as f64 + 0.5 - f64::from(start)) * step - 0.5;
+        Self {
+            first,
+            end,
+            start: (at * ONE).round() as i64,
+            step: (step * ONE).round() as i64,
+        }
+    }
+
+    /// For each pixel the one of the level before it, and how far it is from
+    /// there to the next, in 256ths.
+    fn places(&self) -> impl Iterator<Item = (isize, u32)> {
+        (0..(self.end - self.first) as i64).map(|index| {
+            let at = self.start + index * self.step + 128;
+            ((at >> 16) as isize, (at >> 8 & 0xFF) as u32)
+        })
+    }
+}
+
+fn at(row: &[Pixel], column: isize) -> u32 {
+    let pixel = usize::try_from(column).ok().and_then(|at| row.get(at));
+    pixel.map_or(0, |&pixel| u32::from_le_bytes(pixel))
+}
+
+/// Every other byte of a pixel, so that two parts are computed at once.
+const PAIR: u32 = 0x00FF_00FF;
+
+/// `part` 256ths of the way from one color to the other.
+fn mixed(from: u32, to: u32, part: u32) -> u32 {
+    let mix = |from: u32, to: u32| (from & PAIR) * (256 - part) + (to & PAIR) * part + 0x0080_0080;
+    (mix(from, to) >> 8 & PAIR) | (mix(from >> 8, to >> 8) & !PAIR)
+}
+
+/// Lays a color over a pixel of the buffer.
+fn put<const SWAP: bool>(pixel: &mut Pixel, color: u32) {
+    let color = if SWAP {
+        color & !PAIR | (color & 0xFF) << 16 | (color >> 16 & 0xFF)
+    } else {
+        color
+    };
+    *pixel = match color >> 24 {
+        0 => return,
+        255 => color,
+        alpha => {
+            let below = u32::from_le_bytes(*pixel);
+            // Divided by 255 and rounded.
+            let dim = |pair: u32| {
+                let pair = (pair & PAIR) * (255 - alpha) + 0x0080_0080;
+                (pair + (pair >> 8 & PAIR)) >> 8 & PAIR
+            };
+            color + (dim(below) | dim(below >> 8) << 8)
+        }
+    }
+    .to_le_bytes();
+}
+
+#[cfg(test)]
+mod tests;
