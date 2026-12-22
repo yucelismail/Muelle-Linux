@@ -2,10 +2,10 @@
 //! is one compositor animation, scheduled by a one-shot timer between acts.
 //!
 //! On the dock it rests, lifts weights, puts on its sunglasses (see `groove`),
-//! blinks, smiles, hops and walks along the rim. Now
-//! and then it hops away, walks and lifts inside the menu bar, smaller,
-//! then comes back (see `App::travel_companion`). Turned on, it says hello
-//! with a double hop.
+//! blinks, smiles, hops and walks along the rim. Now and then it hops away,
+//! walks, lifts and puts its sunglasses on inside the menu bar, smaller, then
+//! comes back (see `App::travel_companion`). Turned on, it says hello with a
+//! double hop.
 
 use super::{
     Character, Face, Gfx, Place, create_window,
@@ -234,6 +234,8 @@ fn bar_cycle() -> Vec<Act> {
         Act::Blink,
         Act::Rest(secs(0.8)),
         Act::Walk(Spot::Home),
+        Act::Rest(secs(0.5)),
+        Act::Groove,
         Act::Rest(secs(0.5)),
         Act::Leave,
         Act::Travel,

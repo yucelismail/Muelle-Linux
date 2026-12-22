@@ -38,6 +38,7 @@ pub(super) const TEXT: Strings = Strings {
     usage_updated: "আপডেট হয়েছে",
     usage_used: "ব্যবহৃত",
     media_title: "চলছে",
+    media_idle: "কিছু চলছে না",
     media_no_output: "কোনো আউটপুট ডিভাইস নেই",
     media_no_progress: "অগ্রগতি পাওয়া যাচ্ছে না",
     media_search: "গান খুঁজুন…",

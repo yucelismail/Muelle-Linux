@@ -113,6 +113,7 @@ impl AppBar {
             rc: wanted,
             ..Default::default()
         };
+        crate::desktop_icons::hold();
         // SAFETY: `data` has its size initialized and remains valid for both synchronous calls.
         unsafe {
             SHAppBarMessage(ABM_QUERYPOS, &mut data);
@@ -134,6 +135,9 @@ impl Drop for AppBar {
             hWnd: self.hwnd,
             ..Default::default()
         };
+        if self.reserved.is_some() {
+            crate::desktop_icons::hold();
+        }
         // SAFETY: `data` has its size initialized and remains valid for the synchronous call.
         unsafe { SHAppBarMessage(ABM_REMOVE, &mut data) };
     }

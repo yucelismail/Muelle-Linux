@@ -51,9 +51,8 @@ fn each_dock_cycle_includes_one_complete_workout() {
 }
 
 #[test]
-fn each_dock_cycle_puts_its_sunglasses_on_once_and_the_bar_never() {
-    for trip in [false, true] {
-        let acts = dock_cycle(trip);
+fn the_dock_and_each_bar_visit_put_the_sunglasses_on_once() {
+    for acts in [dock_cycle(false), dock_cycle(true), bar_cycle()] {
         assert_eq!(acts.iter().filter(|act| **act == Act::Groove).count(), 1);
         // Never straight after the workout: a rest in between.
         for pair in acts.windows(2) {
@@ -63,7 +62,6 @@ fn each_dock_cycle_puts_its_sunglasses_on_once_and_the_bar_never() {
             ));
         }
     }
-    assert!(!bar_cycle().contains(&Act::Groove));
 }
 
 #[test]

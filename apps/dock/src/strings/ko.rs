@@ -81,6 +81,7 @@ pub(super) const TEXT: Strings = Strings {
     usage_updated: "업데이트",
     usage_used: "사용됨",
     media_title: "지금 재생 중",
+    media_idle: "재생 중 아님",
     media_no_output: "출력 장치 없음",
     media_no_progress: "재생 위치 정보 없음",
     media_search: "음악 검색…",

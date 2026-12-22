@@ -721,7 +721,13 @@ pub(super) fn draw_bubble_usage(
 
 pub(super) fn track_title(track: &Track) -> &str {
     if track.title.trim().is_empty() {
-        strings::text().media_title
+        // Muelle's own player kept on screen before any track plays must not
+        // read as playing (#307).
+        if track.player == crate::media::LOCAL_PLAYER_ID && !track.playing {
+            strings::text().media_idle
+        } else {
+            strings::text().media_title
+        }
     } else {
         &track.title
     }

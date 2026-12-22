@@ -1577,6 +1577,35 @@ input:focus-visible {
   filter: grayscale(1) brightness(1.25);
 }
 
+/* Art that is a tile of its own is cut to the Dock's tile, not framed on
+ * one (Finder's art spans 236 of its 256 pixels), and dims on a dark tile
+ * as the Dock's `darken` does. */
+.preview-icon-style[data-tiles] .icon-style-item[data-own] {
+  overflow: hidden;
+}
+
+.preview-icon-style[data-tiles] .icon-style-item[data-own]>* {
+  width: 108.5%;
+  height: 108.5%;
+  max-width: none;
+}
+
+.preview-icon-style[data-style="light"] .icon-style-item[data-own] {
+  background: none;
+}
+
+.preview-icon-style[data-style="dark"] .icon-style-item[data-own] {
+  background: none;
+}
+
+.preview-icon-style[data-style="dark"] .icon-style-item[data-own]>img {
+  filter: brightness(0.74);
+}
+
+.preview-icon-style[data-style="tinted"] .icon-style-item[data-own]>img {
+  opacity: 0.85;
+}
+
 /* Start's tile matches the other tiles' margin, as in the Dock. */
 .preview-icon-style[data-tiles] .dock-item {
   transform: scale(var(--start-scale, 1.07));

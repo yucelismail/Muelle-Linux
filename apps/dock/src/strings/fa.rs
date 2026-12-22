@@ -81,6 +81,7 @@ pub(super) const TEXT: Strings = Strings {
     usage_updated: "به‌روزرسانی‌شده",
     usage_used: "مصرف‌شده",
     media_title: "در حال پخش",
+    media_idle: "چیزی پخش نمی‌شود",
     media_no_output: "دستگاه خروجی وجود ندارد",
     media_no_progress: "پیشرفت در دسترس نیست",
     media_search: "جستجوی موسیقی…",

@@ -72,6 +72,7 @@ pub(super) const TEXT: Strings = Strings {
     usage_updated: "Updated",
     usage_used: "used",
     media_title: "Now playing",
+    media_idle: "Not playing",
     media_no_output: "No output device",
     media_no_progress: "Progress unavailable",
     media_search: "Search music…",

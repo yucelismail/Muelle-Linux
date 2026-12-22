@@ -137,6 +137,23 @@ fn fit_slot(rect: Rect, aspect: f32) -> RECT {
     }
 }
 
+/// The windows a sync should fold into the Dock: minimized now, not already
+/// minimized or flying, and on screen at the previous sync. A window that
+/// comes back already minimized, as one does on returning to its virtual
+/// desktop (Windows cloaks it while another desktop is shown, so it leaves the
+/// tracked list), was never seen minimizing and must not replay the Genie.
+fn newly_minimized_for_genie(
+    minimized_after: &[isize],
+    minimized_before: &[isize],
+    visible_before: &[isize],
+) -> Vec<isize> {
+    minimized_after
+        .iter()
+        .copied()
+        .filter(|hwnd| !minimized_before.contains(hwnd) && visible_before.contains(hwnd))
+        .collect()
+}
+
 /// Picks the display that should host a Genie flight for a window rectangle.
 /// Prefers the window's own display so cross-monitor minimizes and restores
 /// animate on the monitor where the window actually lives instead of failing
@@ -937,6 +954,12 @@ impl App {
     /// Refreshes open windows and recomposes the dock if anything changed.
     pub(super) fn sync(&mut self) -> Result<()> {
         let created = std::mem::take(&mut self.pending_created);
+        let visible_before: Vec<isize> = self
+            .windows
+            .iter()
+            .filter(|window| !window.minimized)
+            .map(|window| window.hwnd)
+            .collect();
         let attention_changed = self.read_windows();
         let displays_changed = self.sync_display_apps();
         self.sync_preview()?;
@@ -1034,12 +1057,8 @@ impl App {
         // Always revalidate shown thumbnail source sizes (and handle the case
         // where `refresh` hit its unchanged-stage early return).
         self.sync_thumbnails();
-        let newly_minimized: Vec<isize> = self
-            .minimized
-            .iter()
-            .copied()
-            .filter(|hwnd| !minimized_before.contains(hwnd))
-            .collect();
+        let newly_minimized =
+            newly_minimized_for_genie(&self.minimized, &minimized_before, &visible_before);
         if self.started {
             self.start_flights(&newly_minimized);
         }
@@ -1472,7 +1491,9 @@ mod multi_monitor_genie_tests {
     use muelle_core::frame::DockEdge;
     use windows::Win32::Foundation::RECT;
 
-    use super::{edge_fallback_slot, rect_intersects, resolve_flight_screen};
+    use super::{
+        edge_fallback_slot, newly_minimized_for_genie, rect_intersects, resolve_flight_screen,
+    };
 
     #[test]
     fn resolve_flight_screen_prefers_window_monitor_over_dock_monitor() {
@@ -1547,5 +1568,19 @@ mod multi_monitor_genie_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn newly_minimized_for_genie_skips_windows_uncloaked_already_minimized() {
+        // Window 20 was previously visible and is now minimized -> animate.
+        // Window 30 was not visible before (e.g. uncloaked from another virtual
+        // desktop already minimized) -> do not replay genie.
+        // Window 10 was already minimized before -> do not replay genie.
+        // Window 50 is still flying in from its minimize start: it reported as
+        // visible at the last sync but is already in the minimized list.
+        assert_eq!(
+            newly_minimized_for_genie(&[10, 20, 30, 50], &[10, 50], &[20, 40, 50]),
+            vec![20]
+        );
     }
 }

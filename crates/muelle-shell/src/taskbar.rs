@@ -130,6 +130,9 @@ fn take_over_taskbars(bars: &[HWND], file: &std::path::Path) -> bool {
         }
     }
     remember(preference);
+    if !autohide {
+        crate::desktop_icons::hold();
+    }
     if !autohide && !set_autohide(true) {
         return false;
     }
@@ -172,6 +175,9 @@ pub fn give_back() -> bool {
         // auto-hide is still the dock's, a running dock would take it over
         // again and could read that auto-hide as the user's.
         if let Some(original) = saved.or_else(remembered) {
+            if autohide_enabled() != Some(original) {
+                crate::desktop_icons::hold();
+            }
             restored &= set_autohide(original);
         }
         for hwnd in bars {

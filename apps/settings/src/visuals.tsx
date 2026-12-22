@@ -465,14 +465,20 @@ function tileScaleVars(scalePercent: number): Record<string, string> {
 }
 
 /** Original icons, or each on its tile as the Dock draws it: one-color art
- * in white on a tile of its color, any other art on a white tile. */
-export function IconStylePreview({ style, tint, tileScale = 100 }: {
+ * in white on a tile of its color, any other art on a white tile, and art
+ * that is a tile of its own (Finder) cut to the tile. Start and File
+ * Explorer are the ones chosen below. */
+export function IconStylePreview({ style, tint, tileScale = 100, start = "tile", explorer = "native" }: {
   style: "original" | "light" | "dark" | "tinted"; tint: string; tileScale?: number;
+  start?: "tile" | "logo"; explorer?: "native" | "finder";
 }) {
   const tiles = style !== "original";
-  // `tile`: the tile's top and bottom colors; `white`: drawn as a glyph.
-  const items: { art: ReactNode; plain: string; tile: [string, string]; white?: boolean }[] = [
-    { art: <img src={explorerIcon} alt="" />, plain: "", tile: ["#ffffff", "#e7e7ec"] },
+  // `tile`: the tile's top and bottom colors; `white`: drawn as a glyph;
+  // `own`: a tile of its own.
+  const items: { art: ReactNode; plain: string; tile: [string, string]; white?: boolean; own?: boolean }[] = [
+    explorer === "finder"
+      ? { art: <img src={finderIcon} alt="" />, plain: "", tile: ["#ffffff", "#e7e7ec"], own: true }
+      : { art: <img src={explorerIcon} alt="" />, plain: "", tile: ["#ffffff", "#e7e7ec"] },
     { art: SEND_GLYPH, plain: "#1f7ff2", tile: ["#6cb8ff", "#1e74ee"], white: true },
     { art: CHAT_GLYPH, plain: "#2fbf58", tile: ["#7ee08a", "#26b04c"], white: true },
     { art: <img src={trashIcon} alt="" />, plain: "", tile: ["#ffffff", "#e7e7ec"] },
@@ -480,9 +486,9 @@ export function IconStylePreview({ style, tint, tileScale = 100 }: {
   return <span className="preview-density">
     <span className="preview-dock preview-icon-style" data-tiles={tiles ? "" : undefined} data-style={style}
       style={{ "--tint": tint || "var(--accent)", ...(tiles ? tileScaleVars(tileScale) : {}) } as CSSProperties}>
-      <DockItemPreview item="start" />
-      {items.map(({ art, plain, tile, white }, index) => <span key={index} className="icon-style-item"
-        data-white={white ? "" : undefined}
+      <DockItemPreview item={start === "logo" ? "start-logo" : "start"} />
+      {items.map(({ art, plain, tile, white, own }, index) => <span key={index} className="icon-style-item"
+        data-white={white ? "" : undefined} data-own={own ? "" : undefined}
         style={{ "--plain": plain, "--tile-top": tile[0], "--tile-bottom": tile[1] } as CSSProperties}>{art}</span>)}
     </span>
   </span>;

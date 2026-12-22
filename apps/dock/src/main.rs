@@ -226,6 +226,9 @@ fn run_dock(recovered: bool) -> Result<()> {
         ));
     }
     taskbar::give_back_on_exit();
+    // Icons the work-area changes moved to another display go back before
+    // the process, and the thread putting them back, end.
+    muelle_shell::desktop_icons::finish();
     muelle_shell::log::flush();
     result
 }

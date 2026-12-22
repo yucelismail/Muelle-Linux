@@ -38,6 +38,7 @@ pub(super) const TEXT: Strings = Strings {
     usage_updated: "更新于",
     usage_used: "已使用",
     media_title: "正在播放",
+    media_idle: "未在播放",
     media_no_output: "无音频输出设备",
     media_no_progress: "进度不可用",
     media_search: "搜索音乐…",

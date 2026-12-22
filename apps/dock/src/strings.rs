@@ -60,6 +60,8 @@ pub struct Strings {
     pub usage_updated: &'static str,
     pub usage_used: &'static str,
     pub media_title: &'static str,
+    /// The island's label for Muelle's own player with no track yet.
+    pub media_idle: &'static str,
     pub media_no_output: &'static str,
     pub media_no_progress: &'static str,
     pub media_search: &'static str,

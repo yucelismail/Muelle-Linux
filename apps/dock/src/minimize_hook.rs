@@ -21,9 +21,9 @@
 //!   it, while they wait. That is a thread of its own, idle in its message
 //!   loop, so a busy dock never holds up their other window events.
 //!
-//! Elevated programs are not hooked, and a missing DLL (a development
-//! build) leaves only the minimize event: those minimizes still fly, from the
-//! stand-in readied ahead.
+//! Elevated programs and games (`crates/muelle-hook`) are not hooked, and a
+//! missing DLL (a development build) leaves only the minimize event: those
+//! minimizes still fly, from the stand-in readied ahead.
 
 use std::{
     cell::RefCell,

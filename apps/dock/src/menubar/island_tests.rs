@@ -1706,6 +1706,7 @@ fn changing_ui_language_redraws_unchanged_menu_bar_content() -> Result<()> {
         for text in [
             strings::text().usage_title,
             strings::text().media_title,
+            strings::text().media_idle,
             strings::text().usage_claude_sign_in,
         ] {
             let label = gfx.text_brush_fitted(text, 1.0, 13.0, false, Ink::Dark, 160.0)?;

@@ -515,9 +515,22 @@ fn place(window: HWND, origin: Origin) -> windows::core::Result<()> {
         right: monitor.work_right,
         bottom: monitor.work_bottom,
     };
+    // The panel opens on the primary display. Moved to one of another scale,
+    // Windows resizes it to that scale as it arrives, so it is placed at the
+    // size it will have there: placed at its old size, a panel moved to a
+    // 150% display reached past its bottom and right edges (#308).
+    let from = crate::system::monitor_at(windows::Win32::Foundation::POINT {
+        x: rect.left + (rect.right - rect.left) / 2,
+        y: rect.top + (rect.bottom - rect.top) / 2,
+    })
+    .map_or(monitor.scale, |current| current.scale);
     let at = position(
         area,
-        (rect.right - rect.left, rect.bottom - rect.top),
+        size_on(
+            (rect.right - rect.left, rect.bottom - rect.top),
+            from,
+            monitor.scale,
+        ),
         (origin.x, origin.y),
         (6.0 * monitor.scale).round() as i32,
     );
@@ -588,6 +601,19 @@ fn start_left(width: i32, home_left: i32, primary: RECT, to: RECT) -> i32 {
     } else {
         to.left + offset
     }
+}
+
+/// A window's `size` at scale `from`, once Windows has rescaled it for a
+/// display at scale `to`.
+fn size_on(size: (i32, i32), from: f32, to: f32) -> (i32, i32) {
+    if from <= 0.0 || (from - to).abs() < 0.01 {
+        return size;
+    }
+    let ratio = to / from;
+    (
+        (size.0 as f32 * ratio).round() as i32,
+        (size.1 as f32 * ratio).round() as i32,
+    )
 }
 
 /// Signed physical coordinates, including displays left/above the primary.
@@ -973,6 +999,24 @@ mod tests {
         );
         // Start's own host spans the display: centred on any.
         assert_eq!(start_left(1920, 0, primary, rect(-1280, 0, 0, 1024)), -1600);
+    }
+
+    #[test]
+    fn a_panel_moved_to_a_display_of_another_scale_fits_at_its_new_size() {
+        // Quick Settings, 400x700 on the 100% primary, opened from the menu
+        // bar of a 2560x1600 display at 150% left of it (#308).
+        let secondary = RECT {
+            left: -2560,
+            top: 42,
+            right: 0,
+            bottom: 1600,
+        };
+        let size = size_on((400, 700), 1.0, 1.5);
+        assert_eq!(size, (600, 1050));
+        assert_eq!(position(secondary, size, (-80, 42), 9), (-609, 51));
+        // Same scale: unchanged.
+        assert_eq!(size_on((400, 700), 1.25, 1.25), (400, 700));
+        assert_eq!(size_on((600, 1050), 1.5, 1.0), (400, 700));
     }
 
     #[test]
