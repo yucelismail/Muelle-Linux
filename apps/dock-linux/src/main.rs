@@ -6,6 +6,8 @@ mod app;
 #[cfg(target_os = "linux")]
 mod icon;
 #[cfg(target_os = "linux")]
+mod label;
+#[cfg(target_os = "linux")]
 mod log;
 #[cfg(target_os = "linux")]
 mod palette;

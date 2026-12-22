@@ -79,3 +79,10 @@ fn an_app_pinned_twice_has_one_icon() {
     assert_eq!(slots.icons.len(), 2);
     assert_eq!(slots.hidden, ["x"]);
 }
+
+#[test]
+fn a_name_belongs_to_its_icon() {
+    let slots = slots("A|xBAgC");
+    assert_eq!(slots.names, ["A", "B", "C"]);
+    assert_eq!(slots.names.len(), slots.icons.len());
+}
