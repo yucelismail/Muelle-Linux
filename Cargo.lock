@@ -2517,6 +2517,7 @@ dependencies = [
  "muelle-desktop",
  "muelle-wayland",
  "muelle-xdg",
+ "png",
  "rustix",
 ]
 

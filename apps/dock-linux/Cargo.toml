@@ -26,3 +26,7 @@ muelle-desktop = { workspace = true, optional = true }
 muelle-wayland.workspace = true
 muelle-xdg.workspace = true
 rustix = { version = "1", features = ["process"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# The pictures of the plates; the dock itself draws without it.
+png = "0.18"

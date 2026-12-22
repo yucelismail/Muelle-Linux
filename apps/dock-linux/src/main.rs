@@ -5,6 +5,13 @@
 mod app;
 #[cfg(target_os = "linux")]
 mod log;
+// Drawn with from the next commit on.
+#[cfg(target_os = "linux")]
+#[cfg_attr(not(test), expect(dead_code))]
+mod palette;
+#[cfg(target_os = "linux")]
+#[cfg_attr(not(test), expect(dead_code))]
+mod plate;
 
 #[cfg(target_os = "linux")]
 fn main() -> std::process::ExitCode {
