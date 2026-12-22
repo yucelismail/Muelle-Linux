@@ -6,7 +6,7 @@
 //! with bilinear filtering. So no frame has to scale a picture down by more
 //! than two, or up at all.
 
-use crate::plate::Order;
+use crate::plate::{Order, covered, distance};
 
 /// Premultiplied, red first in memory.
 type Pixel = [u8; 4];
@@ -93,6 +93,17 @@ impl Picture {
         Self { rest, grown }
     }
 
+    /// What stands for an icon that is not there (yet).
+    pub fn neutral(rest: usize, largest: usize) -> Self {
+        Self::new(rest, largest, neutral_box)
+    }
+
+    /// Whether it was made for these two sizes.
+    pub fn is_for(&self, rest: usize, largest: usize) -> bool {
+        let grown = self.grown.last().map_or(self.rest.side, |level| level.side);
+        self.rest.side == rest.max(1) && grown == largest.max(self.rest.side)
+    }
+
     pub fn draw(&self, target: &mut Target<'_>, place: Place) {
         match target.order {
             Order::Rgba => self.draw_in::<false>(target, place),
@@ -139,6 +150,19 @@ impl Picture {
             }
         }
     }
+}
+
+/// A gray box with round corners, seen on light and on dark plates.
+fn neutral_box(side: usize) -> Vec<Pixel> {
+    const COLOR: Pixel = [0x8E, 0x8E, 0x93, 0xFF];
+    let size = (side as f32, side as f32);
+    let pixel = |index: usize| {
+        let (x, y) = (index % side, index / side);
+        let point = (x as f32 + 0.5, y as f32 + 0.5);
+        let cover = covered(distance(point, size, size.0 * 0.225));
+        COLOR.map(|part| (f32::from(part) * cover + 0.5) as u8)
+    };
+    (0..side * side).map(pixel).collect()
 }
 
 /// What the pixels of the buffer show of a level, in one direction.

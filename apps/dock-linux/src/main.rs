@@ -8,7 +8,6 @@ mod log;
 #[cfg(target_os = "linux")]
 mod palette;
 #[cfg(target_os = "linux")]
-#[cfg_attr(not(test), allow(dead_code))]
 mod picture;
 #[cfg(target_os = "linux")]
 mod plate;

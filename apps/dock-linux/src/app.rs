@@ -11,6 +11,7 @@ use muelle_wayland::{Canvas, Draw, Item, Options, PixelOrder, Placement, Shell};
 use crate::{
     log,
     palette::{self, Palette},
+    picture::{Picture, Place, Target},
     plate::{self, Painter, Scene},
 };
 
@@ -21,6 +22,9 @@ const THEME_WAIT: Duration = Duration::from_millis(50);
 /// `indicator_gutter` of `apps/dock/src/scene.rs`: the dot of an open app
 /// with 3 above and 2 below it.
 const DOT_ROOM: f32 = 3.0 + 4.0 + 2.0;
+
+/// Sizes whose picture is kept, one for each scale in use.
+const KEPT_BOXES: usize = 4;
 
 /// Shows the dock until a signal or the end of the session.
 pub fn run(signals: Signals) -> Result<()> {
@@ -97,6 +101,9 @@ impl Desktop {
 
 fn drawing(appearance: Appearance, desktop: Rc<Desktop>) -> Draw {
     let mut painter = Painter::default();
+    // Until icons are looked up (plan-linux.md §11, Phase 2), all of them
+    // are the box that later stands for one that is missing.
+    let mut boxes: Vec<Picture> = Vec::new();
     Box::new(move |canvas| {
         desktop.blur.set(canvas.blur);
         let look = desktop.look(appearance);
@@ -105,8 +112,8 @@ fn drawing(appearance: Appearance, desktop: Rc<Desktop>) -> Draw {
             .items
             .iter()
             .filter_map(|&(item, place)| match item {
-                Item::Separator => Some(plate::Item::Separator(area(place))),
-                Item::Icon { running: true } => Some(plate::Item::Running(area(place))),
+                Item::Separator => Some(plate::Item::Separator(place)),
+                Item::Icon { running: true } => Some(plate::Item::Running(place)),
                 Item::Icon { running: false } => None,
             })
             .collect();
@@ -122,10 +129,40 @@ fn drawing(appearance: Appearance, desktop: Rc<Desktop>) -> Draw {
             },
         };
         painter.draw(canvas.pixels, &scene, &Palette::new(look));
+        let mut target = Target {
+            pixels: canvas.pixels,
+            width: scene.size.0,
+            order: scene.order,
+        };
+        let sides = canvas.icon_sides;
+        let picture = neutral(&mut boxes, (sides.0 as usize, sides.1 as usize));
+        for &(item, place) in canvas.items {
+            if matches!(item, Item::Icon { .. }) {
+                let place = Place {
+                    x: place.x,
+                    y: place.y,
+                    side: place.width,
+                };
+                picture.draw(&mut target, place);
+            }
+        }
         look.glass
             .has_backdrop()
             .then(|| plate::corner(bar, canvas.edge))
     })
+}
+
+/// The box for icons of this size, which is made when it is new.
+fn neutral(boxes: &mut Vec<Picture>, (rest, largest): (usize, usize)) -> &Picture {
+    let index = boxes.iter().position(|kept| kept.is_for(rest, largest));
+    let index = index.unwrap_or_else(|| {
+        if boxes.len() == KEPT_BOXES {
+            boxes.remove(0);
+        }
+        boxes.push(Picture::neutral(rest, largest));
+        boxes.len() - 1
+    });
+    &boxes[index]
 }
 
 fn area(area: muelle_wayland::Area) -> plate::Area {
@@ -328,6 +365,7 @@ mod tests {
             height: 170,
             bar,
             items: &[],
+            icon_sides: (48, 77),
             edge: DockEdge::Bottom,
             scale: 1.0,
             order: PixelOrder::Rgba,
@@ -347,6 +385,21 @@ mod tests {
         assert_eq!((alpha(&solid), radius), (255, None));
         desktop.high_contrast.set(true);
         assert_eq!(drawn(&mut draw, true), (solid, None));
+    }
+
+    #[test]
+    fn boxes_are_made_once_for_each_size() {
+        let mut boxes = Vec::new();
+        for _ in 0..2 {
+            for sides in [(48, 77), (60, 97), (96, 154), (48, 48)] {
+                assert!(neutral(&mut boxes, sides).is_for(sides.0, sides.1));
+            }
+            assert_eq!(boxes.len(), KEPT_BOXES);
+        }
+        for side in 1..20 {
+            neutral(&mut boxes, (side, side));
+            assert_eq!(boxes.len(), KEPT_BOXES);
+        }
     }
 
     #[cfg(feature = "dbus")]

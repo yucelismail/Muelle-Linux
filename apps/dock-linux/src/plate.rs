@@ -6,7 +6,7 @@
 //! parts at the corners and the blurred shadow, is kept per size and scale
 //! (`Masks`). Colors are not: the rim's depend on both sides of the plate.
 
-use muelle_core::frame::DockEdge;
+use muelle_core::{frame::DockEdge, layout::Rect};
 
 use crate::palette::{Color, Palette, Stops, white};
 
@@ -49,12 +49,13 @@ pub struct Area {
     pub height: usize,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// On whole pixels at rest, between them while magnification moves it.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Item {
     /// Filled as it is.
-    Separator(Area),
+    Separator(Rect),
     /// The place of a running app's icon: gets a dot at the screen's edge.
-    Running(Area),
+    Running(Rect),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -144,13 +145,13 @@ fn encoded(color: Light) -> Light {
 
 /// How much a shape covers of a pixel whose center has this distance to its
 /// outline; negative inside.
-fn covered(distance: f32) -> f32 {
+pub fn covered(distance: f32) -> f32 {
     (0.5 - distance).clamp(0.0, 1.0)
 }
 
 /// Distance of a point to the outline of a rounded box from the origin to
 /// `size`.
-fn distance(point: (f32, f32), size: (f32, f32), radius: f32) -> f32 {
+pub fn distance(point: (f32, f32), size: (f32, f32), radius: f32) -> f32 {
     let from_core = |at: f32, length: f32| (at - length / 2.0).abs() - length / 2.0 + radius;
     let (x, y) = (from_core(point.0, size.0), from_core(point.1, size.1));
     x.max(0.0).hypot(y.max(0.0)) + x.max(y).min(0.0) - radius
@@ -352,6 +353,18 @@ impl Painter {
     }
 }
 
+/// The pixels that a length has a part in, of `room`.
+fn pixels_of(start: f32, length: f32, room: usize) -> std::ops::Range<usize> {
+    let end = ((start + length).ceil() as usize).min(room);
+    (start as usize).min(end)..end
+}
+
+/// How much of a pixel lies in a length.
+fn overlap(at: usize, start: f32, length: f32) -> f32 {
+    let at = at as f32;
+    ((start + length).min(at + 1.0) - start.max(at)).clamp(0.0, 1.0)
+}
+
 /// Along and across the bar from x and y, and back.
 fn turned<T>(edge: DockEdge, x: T, y: T) -> (T, T) {
     if edge.is_vertical() { (y, x) } else { (x, y) }
@@ -459,8 +472,8 @@ impl<'a> Plate<'a> {
         }
         for &item in self.scene.items {
             let area = self.drawn_area(item);
-            for y in area.y..(area.y + area.height).min(rows) {
-                for x in area.x..(area.x + area.width).min(columns) {
+            for y in pixels_of(area.y, area.height, rows) {
+                for x in pixels_of(area.x, area.width, columns) {
                     let color = self.color(x, y, Some((item, area)));
                     pixels[(y * columns + x) * 4..][..4]
                         .copy_from_slice(&bytes(color, self.scene.order));
@@ -594,7 +607,7 @@ impl<'a> Plate<'a> {
     /// Any pixel of the plate. All layers come first, uncut, and then the
     /// outline cuts them once: cut one by one, the shadow would shine through
     /// at the edge as a pale line.
-    fn color(&self, x: usize, y: usize, item: Option<(Item, Area)>) -> Light {
+    fn color(&self, x: usize, y: usize, item: Option<(Item, Rect)>) -> Light {
         let plate = self.scene.plate;
         let (column, row) = (x - plate.x, y - plate.y);
         let cover = self.cover(column, row);
@@ -613,10 +626,13 @@ impl<'a> Plate<'a> {
             color = over(dimmed(self.rim(along / 2.0), cover.rim), color);
         }
         match item {
-            Some((Item::Separator(_), _)) => color = over(self.separator, color),
+            Some((Item::Separator(_), line)) => {
+                let cover = overlap(x, line.x, line.width) * overlap(y, line.y, line.height);
+                color = over(dimmed(self.separator, cover), color);
+            }
             Some((Item::Running(_), dot)) => {
-                let radius = dot.width as f32 / 2.0;
-                let from = |at: usize, start: usize| center(at - start) - radius;
+                let radius = dot.width / 2.0;
+                let from = |at: usize, start: f32| at as f32 - start + 0.5 - radius;
                 let distance = from(x, dot.x).hypot(from(y, dot.y)) - radius;
                 color = over(dimmed(self.dot, covered(distance)), color);
             }
@@ -638,25 +654,29 @@ impl<'a> Plate<'a> {
         [first + (second - first) * (at - from) / (to - from); 4]
     }
 
-    /// The pixels an item changes, none of them outside the plate.
-    fn drawn_area(&self, item: Item) -> Area {
+    /// What is drawn of an item, all of it on the plate.
+    fn drawn_area(&self, item: Item) -> Rect {
         let plate = self.scene.plate;
         let area = match item {
             Item::Separator(area) => area,
             Item::Running(icon) => {
                 // `indicator_size` and `indicator_edge_margin` of `scene.rs`.
-                let size = (4.0 * self.scene.scale).round() as usize;
-                let margin = (2.0 * self.scene.scale).round() as usize;
-                let centered =
-                    |start: usize, length: usize| (start + length / 2).saturating_sub(size / 2);
-                let far =
-                    |start: usize, length: usize| (start + length).saturating_sub(margin + size);
+                let size = (4.0 * self.scene.scale).round();
+                let margin = (2.0 * self.scene.scale).round();
+                let centered = |start: f32, length: f32| {
+                    let middle = start + length / 2.0;
+                    // At rest the dot is as sharp as everything else.
+                    let whole = start.fract() == 0.0 && length.fract() == 0.0;
+                    let middle = if whole { middle.floor() } else { middle };
+                    middle - (size / 2.0).floor()
+                };
+                let far = |start: usize, length: usize| (start + length) as f32 - margin - size;
                 let (x, y) = match self.scene.edge {
                     DockEdge::Bottom => (centered(icon.x, icon.width), far(plate.y, plate.height)),
-                    DockEdge::Left => (plate.x + margin, centered(icon.y, icon.height)),
+                    DockEdge::Left => (plate.x as f32 + margin, centered(icon.y, icon.height)),
                     DockEdge::Right => (far(plate.x, plate.width), centered(icon.y, icon.height)),
                 };
-                Area {
+                Rect {
                     x,
                     y,
                     width: size,
@@ -664,8 +684,8 @@ impl<'a> Plate<'a> {
                 }
             }
         };
-        let inside = |start: usize, length: usize, from: usize, room: usize| {
-            start >= from && start + length <= from + room
+        let inside = |start: f32, length: f32, from: usize, room: usize| {
+            start >= from as f32 && start + length <= (from + room) as f32
         };
         if inside(area.x, area.width, plate.x, plate.width)
             && inside(area.y, area.height, plate.y, plate.height)
@@ -673,7 +693,12 @@ impl<'a> Plate<'a> {
             area
         } else {
             // A bar this small has no use for it.
-            Area::default()
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 0.0,
+                height: 0.0,
+            }
         }
     }
 }

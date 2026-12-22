@@ -76,10 +76,12 @@ wrong = []
 def check(name, good, got):
     if not good:
         wrong.append(f"{name}: {got}")
-# Below the light at the top there is only the plate's own color.
-for x in (0.2, 0.4, 0.8):
+# Between the icons, below the light at the top, there is only the plate's own
+# color; in their places the box that stands for a missing one.
+box = (0x8E, 0x8E, 0x93)
+for x, wanted in ((0.2, box), (0.4, color), (0.6, color), (0.8, box)):
     got = at(left + long * x, top + thick * 0.7)
-    check(f"color at {x}", max(abs(a - b) for a, b in zip(got, color)) <= 1, got)
+    check(f"color at {x}", max(abs(a - b) for a, b in zip(got, wanted)) <= 1, got)
 # The divider may lie a pixel beside its exact place.
 row = top + thick * 0.5
 got = [sum(at(left + 76.5 * scale + x, row)) - sum(at(left + 70 * scale, row)) for x in (-1, 0, 1)]

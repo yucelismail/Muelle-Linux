@@ -8,10 +8,14 @@ use muelle_config::{Glass, Look, Material};
 use muelle_core::{
     frame::Frame,
     layout::{ItemKind, Metrics, layout},
+    magnify::{Magnifier, magnify},
 };
 
 use super::*;
-use crate::palette::PAIRS;
+use crate::{
+    palette::PAIRS,
+    picture::{Picture, Place, Target},
+};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -30,8 +34,18 @@ struct Dock {
     size: (usize, usize),
     plate: Area,
     items: Vec<Item>,
+    icons: Vec<Place>,
     edge: DockEdge,
     scale: f32,
+}
+
+fn rect(area: Area) -> Rect {
+    Rect {
+        x: area.x as f32,
+        y: area.y as f32,
+        width: area.width as f32,
+        height: area.height as f32,
+    }
 }
 
 impl Dock {
@@ -66,8 +80,8 @@ impl Dock {
                 height: pixels(rect.height),
             };
             match slot.kind {
-                Separator => Some(Item::Separator(area)),
-                Icon => (index != 2).then_some(Item::Running(area)),
+                Separator => Some(Item::Separator(self::rect(area))),
+                Icon => (index != 2).then_some(Item::Running(self::rect(area))),
             }
         });
         Self {
@@ -79,6 +93,70 @@ impl Dock {
                 height: pixels(plate_height),
             },
             items: items.collect(),
+            icons: Vec::new(),
+            edge,
+            scale,
+        }
+    }
+
+    /// The same dock with boxes for its icons and the pointer on the second.
+    fn magnified(edge: DockEdge, scale: f32) -> Self {
+        use ItemKind::{Icon, Separator};
+        let metrics = Metrics {
+            edge_padding: 9.0,
+            ..Metrics::DEFAULT
+        };
+        let layout = layout(&[Icon, Separator, Icon, Icon], &metrics.scaled(scale));
+        let magnifier = Magnifier {
+            range: 180.0 * scale,
+            max_scale: 77.0 / 48.0,
+        };
+        let state = magnify(&layout, 120.0 * scale, 1.0, &magnifier);
+        let (room, gap) = ((90.0 * scale).round(), (8.0 * scale).round());
+        let (start, end) = ((room + state.left).round(), (room + state.right).round());
+        let thickness = layout.height.round();
+        let origin = if edge == DockEdge::Left {
+            (gap, room)
+        } else {
+            (room, room)
+        };
+        let frame = Frame::new(edge, origin, thickness);
+        let (width, height) = turned(
+            edge,
+            layout.width.round() + 2.0 * room,
+            thickness + room + gap,
+        );
+        let (x, y) = match edge {
+            DockEdge::Bottom => (start, room),
+            DockEdge::Left => (gap, start),
+            DockEdge::Right => (room, start),
+        };
+        let (plate_width, plate_height) = turned(edge, end - start, thickness);
+        let mut items = Vec::new();
+        let mut icons = Vec::new();
+        for (slot, &rect) in layout.slots.iter().zip(&state.rects) {
+            let rect = frame.rect(rect);
+            if slot.kind == Separator {
+                items.push(Item::Separator(rect));
+            } else {
+                items.push(Item::Running(rect));
+                icons.push(Place {
+                    x: rect.x,
+                    y: rect.y,
+                    side: rect.width,
+                });
+            }
+        }
+        Self {
+            size: (width as usize, height as usize),
+            plate: Area {
+                x: x as usize,
+                y: y as usize,
+                width: plate_width as usize,
+                height: plate_height as usize,
+            },
+            items,
+            icons,
             edge,
             scale,
         }
@@ -97,6 +175,7 @@ impl Dock {
                 height,
             },
             items: Vec::new(),
+            icons: Vec::new(),
             edge,
             scale,
         }
@@ -121,6 +200,16 @@ impl Dock {
     fn drawn(&self, palette: &Palette) -> Vec<u8> {
         let mut pixels = self.buffer();
         Painter::default().draw(&mut pixels, &self.scene(), palette);
+        let side = |of: f32| (of * self.scale).ceil() as usize;
+        let picture = Picture::neutral(side(48.0), side(77.0));
+        let mut target = Target {
+            pixels: &mut pixels,
+            width: self.size.0,
+            order: Order::Rgba,
+        };
+        for &place in &self.icons {
+            picture.draw(&mut target, place);
+        }
         pixels
     }
 }
@@ -353,12 +442,47 @@ fn a_plate_without_room_is_still_drawn() {
             let dock = Dock {
                 size,
                 plate,
-                items: vec![Item::Running(plate), Item::Separator(plate)],
+                items: vec![Item::Running(rect(plate)), Item::Separator(rect(plate))],
+                icons: Vec::new(),
                 edge,
                 scale: 1.0,
             };
             dock.drawn(&palette((Material::LiquidGlass, true), Glass::Blurred));
         }
+    }
+}
+
+/// A divider between two pixels has a part in both, and no more than its own.
+#[test]
+fn dividers_and_dots_move_by_less_than_a_pixel() {
+    let palette = palette((Material::Standard, false), Glass::Solid);
+    let sum = |item: Item| {
+        let mut dock = Dock::bare(DockEdge::Bottom, 1.0, 300, 66);
+        let bare = dock.drawn(&palette);
+        dock.items = vec![item];
+        let with = dock.drawn(&palette);
+        let by = with
+            .iter()
+            .zip(&bare)
+            .map(|(a, b)| u32::from(a.abs_diff(*b)));
+        by.sum::<u32>() as f32
+    };
+    let at = |x: f32, width: f32| Rect {
+        x,
+        y: 70.0,
+        width,
+        height: 38.0,
+    };
+    let (line, dot) = (
+        sum(Item::Separator(at(150.0, 1.0))),
+        sum(Item::Running(at(150.0, 48.0))),
+    );
+    assert!(line > 0.0 && dot > 0.0);
+    for by in [0.2, 0.5, 0.7] {
+        let moved = sum(Item::Separator(at(150.0 + by, 1.0)));
+        assert!((moved / line - 1.0).abs() < 0.03, "{by}: {moved} {line}");
+        let moved = sum(Item::Running(at(150.0 + by, 48.0)));
+        assert!((moved / dot - 1.0).abs() < 0.1, "{by}: {moved} {dot}");
     }
 }
 
@@ -388,6 +512,17 @@ fn cases() -> Vec<(String, Dock, Palette)> {
         for edge in [DockEdge::Left, DockEdge::Right] {
             add(pair, Glass::Blurred, edge, 1.0);
         }
+    }
+    for (edge, scale) in [
+        (DockEdge::Bottom, 1.0),
+        (DockEdge::Bottom, 1.25),
+        (DockEdge::Bottom, 2.0),
+        (DockEdge::Left, 1.0),
+        (DockEdge::Right, 1.0),
+    ] {
+        let name = format!("magnified-{edge:?}-{scale}").to_lowercase();
+        let look = palette((Material::Standard, scale == 2.0), Glass::Blurred);
+        cases.push((name, Dock::magnified(edge, scale), look));
     }
     cases
 }

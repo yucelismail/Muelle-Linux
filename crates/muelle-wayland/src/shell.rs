@@ -48,8 +48,9 @@ use wayland_client::{
 
 use crate::{
     blur::{Blur, Effect, rounded},
-    canvas::{Area, Canvas, Draw, in_pixels, items},
+    canvas::{Area, Canvas, Draw, Placed, placed},
     geometry::{Geometry, Placement, oriented},
+    hover::Pose,
     pixels::PixelFormat,
     retry::Retry,
     scale::{Fractional, Scale},
@@ -762,13 +763,19 @@ impl Shell {
         let (buffer, canvas) = pool
             .create_buffer(width, height, width * 4, capabilities.pixels.shm())
             .map_err(|error| failed(&error))?;
-        let bar = in_pixels(dock.geometry.bar(drawn.size), drawn.scale);
+        let Placed { bar, items } = placed(&dock.geometry, drawn.size, drawn.scale, Pose::REST);
+        let sides = dock.geometry.icon_sides();
+        let factor = drawn.scale.factor() as f32;
         let radius = (options.draw)(Canvas {
             pixels: canvas,
             width: columns,
             height: rows,
             bar,
-            items: &items(&dock.geometry, bar, drawn.scale),
+            items: &items,
+            icon_sides: (
+                (sides.0 * factor).round().max(1.0) as u32,
+                (sides.1 * factor).ceil() as u32,
+            ),
             edge: dock.placement.edge,
             scale: drawn.scale.factor(),
             order: capabilities.pixels.order(),
