@@ -15,6 +15,8 @@ default = ["dbus"]
 # What the desktop tells over D-Bus. Without it the dock has the default
 # theme; that build is there to measure what D-Bus costs (plan-linux.md D-05).
 dbus = ["dep:muelle-desktop"]
+# Only to measure: writes how long the frames of magnification took.
+frame-times = ["muelle-wayland/frame-times"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
 anyhow.workspace = true

@@ -7,6 +7,10 @@ license.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Measures the frames of magnification (scripts/linux/measure.sh --hover).
+frame-times = []
+
 # Linux only (plan-linux.md §7.3).
 [target.'cfg(target_os = "linux")'.dependencies]
 calloop = "0.14"

@@ -14,7 +14,7 @@ use crate::{
 };
 
 /// Space for the shadow around the bar.
-const SHADOW_ROOM: u32 = 44;
+pub(crate) const SHADOW_ROOM: u32 = 44;
 /// Kept free at both ends of a bar that is as long as the screen allows.
 const END_MARGIN: u32 = 8;
 /// How far magnification reaches, in icons to either side of the pointer.

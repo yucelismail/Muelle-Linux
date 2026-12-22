@@ -20,8 +20,8 @@ source "$(dirname "${BASH_SOURCE[0]}")/harness.sh"
 W=1280 H=720
 
 # What must come out, computed apart from the dock's own code: sets SURFACE,
-# BUFFER, BOX (the bar in the picture), INPUT and ZONE. The last argument is
-# the height of a panel at the top.
+# BUFFER, BOX (the bar in the picture), INPUT (where the dock takes the
+# pointer) and ZONE. The last argument is the height of a panel at the top.
 expected() { # edge, pins, scale, mode width, mode height, panel
   local values
   values=$(python3 - "$@" <<'PY'
@@ -60,10 +60,17 @@ else:
     inside = start, far, bar, thick
 px = lambda v: half_up(v * scale)
 x, y, w, h = inside
+# The pointer is taken 5 px around the bar, and as far as the screen's edge.
+if side:
+    near = 0 if edge == "left" else x - 5
+    end = x + w + 5 if edge == "left" else across
+    pointer = near, max(y - 5, 0), end - near, min(y + h + 5, along) - max(y - 5, 0)
+else:
+    pointer = max(x - 5, 0), y - 5, min(x + w + 5, along) - max(x - 5, 0), across - y + 5
 left, right, up, down = px(x), px(x + w), px(y), px(y + h)
 print("%dx%d" % size, "%dx%d" % tuple(px(v) for v in size),
       f"{right - left}x{down - up}+{px(place[0]) + left}+{px(place[1]) + up}",
-      f"{x},{y},{w},{h}", 8 + thick + 8)
+      "%d,%d,%d,%d" % pointer, 8 + thick + 8)
 PY
   )
   read -r SURFACE BUFFER BOX INPUT ZONE <<<"$values"
@@ -102,16 +109,16 @@ sys.exit(not (abs(o["scale"] - scale) < 0.01 and (mode["width"], mode["height"])
 
 check_sent() { # pixel format, scale
   check_drawn "$@"
+  expect "$INPUT" sent 'wl_region@[0-9]+\.add'
+  # The region that was filled is the one the surface got.
+  region() { grep -oE -- '-> wl_region@[0-9]+\.add' "$WORK/dock.log" | tail -n 1 | grep -oE 'wl_region@[0-9]+'; }
+  expect "$(region)" sent 'wl_surface@[0-9]+\.set_input_region'
   expect "$ZONE" sent 'zwlr_layer_surface_v1@[0-9]+\.set_exclusive_zone'
 }
 
 check_drawn() { # pixel format, scale
   expect "$SURFACE at $2, buffer $BUFFER $1" last_drawn
   expect "$BOX" bar "$FIRST"
-  expect "$INPUT" sent 'wl_region@[0-9]+\.add'
-  # The region that was filled is the one the surface got.
-  region() { grep -oE -- '-> wl_region@[0-9]+\.add' "$WORK/dock.log" | tail -n 1 | grep -oE 'wl_region@[0-9]+'; }
-  expect "$(region)" sent 'wl_surface@[0-9]+\.set_input_region'
 }
 
 case_sizes() {

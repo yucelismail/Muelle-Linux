@@ -7,7 +7,10 @@ use calloop::{
     timer::{TimeoutAction, Timer},
 };
 use calloop_wayland_source::WaylandSource;
-use muelle_core::frame::DockEdge;
+use muelle_core::{
+    frame::{DockEdge, Frame},
+    layout::Rect,
+};
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState, FrameCallbackData, Region},
     delegate_dispatch2, delegate_registry,
@@ -23,6 +26,7 @@ use smithay_client_toolkit::{
     },
     registry::{ProvidesRegistryState, RegistryHandler, RegistryState},
     registry_handlers,
+    seat::SeatState,
     shell::{
         WaylandSurface,
         wlr_layer::{
@@ -42,17 +46,21 @@ use wayland_client::{
     protocol::{
         wl_callback::{self, WlCallback},
         wl_output::{self, WlOutput},
+        wl_seat::WlSeat,
         wl_surface::WlSurface,
     },
 };
 
 use crate::{
     blur::{Blur, Effect, rounded},
-    canvas::{Area, Canvas, Draw, Placed, placed},
-    geometry::{Geometry, Placement, oriented},
-    hover::Pose,
+    canvas::{Area, Canvas, Draw, Item, Placed, placed},
+    frames::Frames,
+    geometry::{Geometry, Placement, SHADOW_ROOM, oriented},
+    hover::{Hover, Pose},
     pixels::PixelFormat,
+    pointer::Pointers,
     retry::Retry,
+    ring::Ring,
     scale::{Fractional, Scale},
 };
 
@@ -150,9 +158,9 @@ impl Capabilities {
 }
 
 /// The tests' way to the paths that their compositor would not take. Not in
-/// release builds.
+/// release builds, except to measure them.
 fn forced(variable: &str) -> bool {
-    cfg!(debug_assertions) && std::env::var_os(variable).is_some()
+    cfg!(any(debug_assertions, feature = "frame-times")) && std::env::var_os(variable).is_some()
 }
 
 /// How far a dock is. Only the compositor knows how long the edge is without
@@ -178,15 +186,38 @@ struct Room {
 }
 
 /// What a buffer was drawn for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Drawn {
     size: (u32, u32),
+    /// At rest.
     bar: Area,
+    pose: Pose,
     scale: Scale,
     /// Counts the calls of `Shell::redraw`.
     version: u64,
     /// Whether it could be blurred.
     blur: bool,
+}
+
+impl Drawn {
+    /// Whether the other differs only by magnification.
+    fn is_like(&self, other: &Self) -> bool {
+        let still = |drawn: &Self| Self {
+            pose: Pose::REST,
+            ..*drawn
+        };
+        still(self) == still(other)
+    }
+}
+
+/// What the compositor knows of a surface besides its buffer. Sent again only
+/// when it changes: not with each frame of magnification.
+#[derive(Default)]
+struct Told {
+    input: Option<Area>,
+    /// The boxes behind which it blurs, and for which `Shell::version`:
+    /// another protocol counts as one, and has to be told.
+    blur: Option<(Vec<Area>, u64)>,
 }
 
 struct Dock {
@@ -213,7 +244,23 @@ struct Dock {
     /// To be drawn, or at least committed, by `settle`.
     due: bool,
     /// What is on the surface; nothing before the first drawing.
-    buffer: Option<(Buffer, Drawn)>,
+    drawn: Option<Drawn>,
+    /// The part of the buffer that this one filled.
+    painted: Area,
+    /// The buffer of the dock at rest.
+    buffer: Option<Buffer>,
+    /// Those of the dock in motion.
+    ring: Option<Ring>,
+    told: Told,
+    hover: Hover,
+    /// The pointer has moved since the last drawing.
+    moved: bool,
+    /// When magnification was last drawn, while time changes it.
+    clock: Option<Instant>,
+    /// The compositor will say when the next frame may come.
+    waiting: bool,
+    /// There was no buffer to draw into; the next frame tries again.
+    postponed: bool,
     created: Instant,
     shown: bool,
 }
@@ -227,6 +274,13 @@ impl Dock {
     fn fit(&mut self) {
         self.geometry = self.wanted();
         self.fitted = self.room;
+    }
+
+    /// Whether magnification has something to draw, and may.
+    fn animates(&self) -> bool {
+        let wants = self.moved || self.hover.is_moving() || self.postponed;
+        // Without a buffer the dock is not there yet.
+        wants && !self.waiting && self.drawn.is_some()
     }
 
     /// Requests the size that fits the room.
@@ -297,6 +351,8 @@ pub struct Shell {
     shm: Shm,
     pool: SlotPool,
     capabilities: Capabilities,
+    pub(crate) pointers: Pointers,
+    frames: Frames,
     /// Set once it is known what the compositor can do; no dock before that.
     started: bool,
     docks: Vec<Dock>,
@@ -331,6 +387,8 @@ impl Shell {
             hold: options.hold.map_or(Hold::Released, Hold::Held),
             options,
             capabilities: Capabilities::bind(&globals, &registry_state, &qh),
+            pointers: Pointers::new(SeatState::new(&globals, &qh)),
+            frames: Frames::bind(&globals, &qh),
             started: false,
             connection: connection.clone(),
             registry_state,
@@ -381,6 +439,9 @@ impl Shell {
             self.settle();
         }
         self.docks.clear();
+        if let Some(report) = self.frames.report() {
+            self.log(&report);
+        }
         // The compositor also cleans up when the socket closes.
         let _ = self.connection.flush();
         self.failure.map_or(Ok(()), Err)
@@ -395,6 +456,65 @@ impl Shell {
     pub fn redraw(&mut self) {
         self.version += 1;
         self.touch();
+    }
+
+    /// For what `Frames` measures.
+    #[cfg(feature = "frame-times")]
+    pub(crate) const fn frames(&mut self) -> &mut Frames {
+        &mut self.frames
+    }
+
+    pub(crate) fn add_pointer(&mut self, seat: WlSeat) {
+        let surface = self.compositor.create_surface(&self.qh);
+        if let Err(error) = self.pointers.add(&self.qh, &self.shm, seat, surface) {
+            self.log(&format!("a pointer cannot be used: {error}"));
+        }
+    }
+
+    /// A pointer is at this place of a surface.
+    pub(crate) fn pointer_at(
+        &mut self,
+        surface: &WlSurface,
+        pointer: u32,
+        entered: bool,
+        (x, y): (f64, f64),
+    ) {
+        let Some(index) = self.index_of(surface) else {
+            return;
+        };
+        let dock = &mut self.docks[index];
+        let geometry = &dock.geometry;
+        if !geometry.magnifies() {
+            return;
+        }
+        let bar = geometry.bar(dock.size);
+        let (_, thickness) = oriented(geometry.edge(), bar.width, bar.height);
+        let origin = (bar.x as f32, bar.y as f32);
+        let frame = Frame::new(geometry.edge(), origin, thickness as f32);
+        let at = frame.to_dock(x as f32, y as f32);
+        dock.hover.moved(pointer, entered, at, geometry.reach());
+        dock.moved |= dock.hover.is_inside();
+        if !dock.waiting {
+            self.frames.begin();
+        }
+    }
+
+    /// A pointer has left the surface it was on, or is gone.
+    pub(crate) fn pointer_left(&mut self, pointer: u32) {
+        for dock in &mut self.docks {
+            dock.hover.left(pointer);
+        }
+    }
+
+    /// How long a frame takes on the output of this dock, in seconds.
+    fn period(&self, index: usize) -> f32 {
+        let output = self.docks[index].shown_on.as_ref();
+        let info = output.and_then(|output| self.output_state.info(output));
+        let modes = info.map(|info| info.modes).unwrap_or_default();
+        let mode = modes.iter().find(|mode| mode.current);
+        // In thousandths; headless outputs have none.
+        let rate = mode.map_or(0, |mode| mode.refresh_rate);
+        1000.0 / if rate > 0 { rate as f32 } else { 60_000.0 }
     }
 
     /// Lets the first drawing come, if it is still held.
@@ -446,7 +566,7 @@ impl Shell {
         }
     }
 
-    fn log(&self, text: &str) {
+    pub(crate) fn log(&self, text: &str) {
         (self.options.log)(text);
     }
 
@@ -547,7 +667,16 @@ impl Shell {
             fitted: room,
             size: (0, 0),
             due: false,
+            drawn: None,
+            painted: Area::default(),
             buffer: None,
+            ring: None,
+            told: Told::default(),
+            hover: Hover::default(),
+            moved: false,
+            clock: None,
+            waiting: false,
+            postponed: false,
             created: Instant::now(),
             shown: false,
         });
@@ -646,8 +775,8 @@ impl Shell {
                 dock.fit();
                 dock.due = true;
             }
-            if dock.due && dock.phase == Phase::Ready && !self.held() {
-                self.docks[index].due = false;
+            let animates = dock.animates();
+            if (dock.due || animates) && dock.phase == Phase::Ready && !self.held() {
                 self.draw_or_fail(index);
             }
         }
@@ -717,9 +846,11 @@ impl Shell {
     }
 
     fn draw_or_fail(&mut self, index: usize) {
-        match self.draw(index) {
+        // Not a line for each frame of magnification.
+        let due = std::mem::take(&mut self.docks[index].due);
+        match self.draw(index, due) {
             Ok(redrawn) => {
-                if redrawn && self.docks[index].shown {
+                if redrawn && due && self.docks[index].shown {
                     self.log_dock("dock redrawn", index);
                 }
             }
@@ -727,30 +858,48 @@ impl Shell {
         }
     }
 
-    /// Puts a buffer for the dock's size and scale on its surface, or only
-    /// commits when such a one is already there. Returns whether it drew.
-    fn draw(&mut self, index: usize) -> Result<bool, Error> {
+    /// Puts a buffer for the dock's size, scale and magnification on its
+    /// surface. When such a one is already there it only commits, if that is
+    /// `due`. Returns whether it drew.
+    fn draw(&mut self, index: usize, due: bool) -> Result<bool, Error> {
+        let period = self.period(index);
         let Self {
             docks,
             pool,
+            shm,
             qh,
             options,
             compositor,
             capabilities,
+            frames,
             version,
             ..
         } = self;
         let dock = &mut docks[index];
+        dock.moved = false;
+        if dock.hover.is_moving() {
+            let now = Instant::now();
+            // The first frame already shows a step, or it would be for
+            // nothing.
+            let since = |last: Instant| now.duration_since(last).as_secs_f32();
+            dock.hover.step(dock.clock.map_or(period, since));
+            dock.clock = dock.hover.is_moving().then_some(now);
+        }
         let drawn = Drawn {
             size: dock.size,
-            bar: input_area(&dock.geometry, dock.size),
+            bar: dock.geometry.bar(dock.size),
+            pose: dock.hover.pose(),
             // Not a newer one: `settle` first finds the size for that.
             scale: dock.fitted.scale,
             version: *version,
             blur: capabilities.blur.protocol().is_some(),
         };
-        if matches!(&dock.buffer, Some((_, last)) if *last == drawn) {
-            dock.layer.commit();
+        let input = dock.geometry.input_area(drawn.size, dock.hover.is_inside());
+        if dock.drawn == Some(drawn) && dock.told.input == Some(input) {
+            dock.postponed = false;
+            if due {
+                dock.layer.commit();
+            }
             return Ok(false);
         }
         let failed = |error: &dyn std::fmt::Display| Error::Draw(error.to_string());
@@ -760,14 +909,43 @@ impl Shell {
             .ok_or_else(|| Error::Draw(format!("size {drawn:?}")))?;
         // Within the limits of `Scale::buffer`.
         let (width, height) = (columns.cast_signed(), rows.cast_signed());
-        let (buffer, canvas) = pool
-            .create_buffer(width, height, width * 4, capabilities.pixels.shm())
-            .map_err(|error| failed(&error))?;
-        let Placed { bar, items } = placed(&dock.geometry, drawn.size, drawn.scale, Pose::REST);
+        let surface = dock.layer.wl_surface();
+        let at_rest = drawn.pose == Pose::REST && !dock.hover.is_inside();
+        let mut resting = None;
+        let (buffer, pixels) = if at_rest {
+            let (buffer, pixels) = pool
+                .create_buffer(width, height, width * 4, capabilities.pixels.shm())
+                .map_err(|error| failed(&error))?;
+            (&*resting.insert(buffer), pixels)
+        } else {
+            let size = (width, height);
+            if !matches!(&dock.ring, Some(ring) if ring.is_for(size, capabilities.pixels)) {
+                dock.ring = None;
+            }
+            let ring = match &mut dock.ring {
+                Some(ring) => ring,
+                none => {
+                    none.insert(Ring::new(shm, size, capabilities.pixels).map_err(Error::Draw)?)
+                }
+            };
+            let Some(free) = ring.free().map_err(Error::Draw)? else {
+                // The compositor holds all of them. It says when the frame
+                // is over, and has then let go of one.
+                dock.postponed = true;
+                if !std::mem::replace(&mut dock.waiting, true) {
+                    surface.frame(qh, FrameCallbackData(surface.clone()));
+                }
+                dock.layer.commit();
+                return Ok(false);
+            };
+            free
+        };
+        dock.postponed = false;
+        let Placed { bar, items } = placed(&dock.geometry, drawn.size, drawn.scale, drawn.pose);
         let sides = dock.geometry.icon_sides();
         let factor = drawn.scale.factor() as f32;
         let radius = (options.draw)(Canvas {
-            pixels: canvas,
+            pixels,
             width: columns,
             height: rows,
             bar,
@@ -781,34 +959,73 @@ impl Shell {
             order: capabilities.pixels.order(),
             blur: drawn.blur,
         });
-        let blurred = radius.map_or_else(Vec::new, |radius| rounded(bar, radius, drawn.scale));
-        let surface = dock.layer.wl_surface();
         match &dock.fractional {
             Some(fractional) => fractional
                 .viewport
                 .set_destination(drawn.size.0.cast_signed(), drawn.size.1.cast_signed()),
             None => surface.set_buffer_scale(drawn.scale.whole()),
         }
-        let input = Region::new(compositor).map_err(|error| failed(&error))?;
-        input.add(
-            drawn.bar.x.cast_signed(),
-            drawn.bar.y.cast_signed(),
-            drawn.bar.width.cast_signed(),
-            drawn.bar.height.cast_signed(),
-        );
-        surface.set_input_region(Some(input.wl_region()));
+        if dock.told.input != Some(input) {
+            let region = Region::new(compositor).map_err(|error| failed(&error))?;
+            region.add(
+                input.x.cast_signed(),
+                input.y.cast_signed(),
+                input.width.cast_signed(),
+                input.height.cast_signed(),
+            );
+            surface.set_input_region(Some(region.wl_region()));
+            dock.told.input = Some(input);
+        }
+        let blurred = radius.map_or_else(Vec::new, |radius| rounded(bar, radius, drawn.scale));
+        let blurred = Some((blurred, *version));
         // Only gone once the commit below has replaced it.
-        let _replaced = capabilities
-            .blur
-            .apply(&mut dock.effect, surface, &blurred, compositor, qh)
-            .map_err(|error| failed(&error))?;
+        let _replaced = if dock.told.blur == blurred {
+            None
+        } else {
+            let boxes = blurred.as_ref().map_or(&[][..], |(boxes, _)| boxes);
+            let replaced = capabilities
+                .blur
+                .apply(&mut dock.effect, surface, boxes, compositor, qh)
+                .map_err(|error| failed(&error))?;
+            dock.told.blur = blurred;
+            replaced
+        };
         buffer.attach_to(surface).map_err(|error| failed(&error))?;
-        surface.damage_buffer(0, 0, width, height);
-        if dock.buffer.is_none() {
+        let whole = Area {
+            x: 0,
+            y: 0,
+            width: columns,
+            height: rows,
+        };
+        let painted = painted(bar, &items, drawn.scale, whole);
+        let damage = match &dock.drawn {
+            Some(last) if last.is_like(&drawn) => joined(painted, dock.painted),
+            _ => whole,
+        };
+        surface.damage_buffer(
+            damage.x.cast_signed(),
+            damage.y.cast_signed(),
+            damage.width.cast_signed(),
+            damage.height.cast_signed(),
+        );
+        // Also after the last frame of a motion: the pointer may go on.
+        if (dock.drawn.is_none() || !at_rest) && !std::mem::replace(&mut dock.waiting, true) {
             surface.frame(qh, FrameCallbackData(surface.clone()));
         }
+        if !at_rest {
+            frames.committing(surface, qh);
+        }
         dock.layer.commit();
-        dock.buffer = Some((buffer, drawn));
+        if !at_rest {
+            frames.committed();
+        }
+        dock.drawn = Some(drawn);
+        dock.painted = painted;
+        // The ones that were there go now that they are replaced.
+        dock.buffer = resting;
+        if at_rest {
+            dock.ring = None;
+        }
         Ok(true)
     }
 
@@ -816,9 +1033,10 @@ impl Shell {
     /// from the first, test-geometry.sh the sizes.
     fn log_dock(&self, what: &str, index: usize) {
         let dock = &self.docks[index];
-        let Some((buffer, drawn)) = &dock.buffer else {
+        let Some(drawn) = &dock.drawn else {
             return;
         };
+        let (columns, rows) = drawn.scale.buffer(drawn.size).unwrap_or_default();
         let name = match &dock.output {
             Some(output) => self.output_name(Some(output)),
             None => Some("chosen by the compositor".to_owned()),
@@ -829,17 +1047,44 @@ impl Shell {
             drawn.size.0,
             drawn.size.1,
             drawn.scale.factor(),
-            buffer.stride() / 4,
-            buffer.height(),
+            columns,
+            rows,
             self.capabilities.pixels.name(),
         ));
     }
 }
 
-/// Where the dock takes the pointer; everywhere else it goes to what is
-/// below. The bar at rest, until magnification makes it larger.
-fn input_area(geometry: &Geometry, size: (u32, u32)) -> Area {
-    geometry.bar(size)
+/// The part of a buffer that a dock fills: the bar with its shadow, and the
+/// icons that rise above it.
+fn painted(bar: Area, items: &[(Item, Rect)], scale: Scale, whole: Area) -> Area {
+    let room = scale.pixels(SHADOW_ROOM);
+    let (mut left, mut top) = (bar.x.saturating_sub(room), bar.y.saturating_sub(room));
+    let (mut right, mut bottom) = (bar.x + bar.width + room, bar.y + bar.height + room);
+    for (_, rect) in items {
+        left = left.min(rect.x.max(0.0) as u32);
+        top = top.min(rect.y.max(0.0) as u32);
+        // One more: the edge of a picture may be spread over two pixels.
+        right = right.max((rect.x + rect.width).max(0.0).ceil() as u32 + 1);
+        bottom = bottom.max((rect.y + rect.height).max(0.0).ceil() as u32 + 1);
+    }
+    let (left, top) = (left.min(whole.width), top.min(whole.height));
+    Area {
+        x: left,
+        y: top,
+        width: right.min(whole.width) - left,
+        height: bottom.min(whole.height) - top,
+    }
+}
+
+/// The smallest area that holds both.
+fn joined(one: Area, other: Area) -> Area {
+    let (x, y) = (one.x.min(other.x), one.y.min(other.y));
+    Area {
+        x,
+        y,
+        width: (one.x + one.width).max(other.x + other.width) - x,
+        height: (one.y + one.height).max(other.y + other.height) - y,
+    }
 }
 
 /// The surface that a fractional scale belongs to.
@@ -933,9 +1178,13 @@ impl LayerShellHandler for Shell {
 
 impl CompositorHandler for Shell {
     fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, surface: &WlSurface, _: u32) {
-        if let Some(index) = self.index_of(surface)
-            && !self.docks[index].shown
-        {
+        let Some(index) = self.index_of(surface) else {
+            return;
+        };
+        // `settle` draws the next frame, if there is anything new.
+        self.docks[index].waiting = false;
+        self.frames.begin();
+        if !self.docks[index].shown {
             self.docks[index].shown = true;
             self.log_dock("dock shown", index);
         }
@@ -1022,7 +1271,7 @@ impl ProvidesRegistryState for Shell {
     fn registry(&mut self) -> &mut RegistryState {
         &mut self.registry_state
     }
-    registry_handlers![OutputState, BlurGlobals];
+    registry_handlers![OutputState, SeatState, BlurGlobals];
 }
 
 /// Follows the globals for the blur, which may come and go.
@@ -1053,3 +1302,56 @@ impl RegistryHandler<Shell> for BlurGlobals {
 
 delegate_registry!(Shell);
 delegate_dispatch2!(Shell);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const WHOLE: Area = Area {
+        x: 0,
+        y: 0,
+        width: 924,
+        height: 127,
+    };
+
+    #[test]
+    fn what_is_painted_holds_the_shadow_and_the_risen_icons() {
+        let bar = Area {
+            x: 99,
+            y: 53,
+            width: 726,
+            height: 66,
+        };
+        let rest = painted(bar, &[], Scale::ONE, WHOLE);
+        let expected = Area {
+            x: 55,
+            y: 9,
+            width: 814,
+            height: 118,
+        };
+        assert_eq!(rest, expected);
+        let icon = Rect {
+            x: -3.5,
+            y: 4.5,
+            width: 77.0,
+            height: 77.0,
+        };
+        let items = [(Item::Icon { running: false }, icon)];
+        let risen = painted(bar, &items, Scale::ONE, WHOLE);
+        assert_eq!(
+            (risen.x, risen.y, risen.width, risen.height),
+            (0, 4, 869, 123)
+        );
+        assert_eq!(joined(rest, risen), risen);
+        // An icon past the end of the buffer.
+        let past = Rect { x: 2000.0, ..icon };
+        let items = [(Item::Icon { running: false }, past)];
+        assert_eq!(painted(bar, &items, Scale::ONE, WHOLE).width, 924 - 55);
+        let tiny = Area {
+            width: 1,
+            height: 1,
+            ..WHOLE
+        };
+        assert_eq!(painted(bar, &items, Scale::ONE, tiny).width, 0);
+    }
+}
