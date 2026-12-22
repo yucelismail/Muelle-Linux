@@ -64,6 +64,8 @@ pub struct Scene<'a> {
     pub size: (usize, usize),
     pub plate: Area,
     pub items: &'a [Item],
+    /// The side of an icon at rest.
+    pub icon: usize,
     pub edge: DockEdge,
     pub scale: f32,
     pub order: Order,
@@ -663,13 +665,10 @@ impl<'a> Plate<'a> {
                 // `indicator_size` and `indicator_edge_margin` of `scene.rs`.
                 let size = (4.0 * self.scene.scale).round();
                 let margin = (2.0 * self.scene.scale).round();
-                let centered = |start: f32, length: f32| {
-                    let middle = start + length / 2.0;
-                    // At rest the dot is as sharp as everything else.
-                    let whole = start.fract() == 0.0 && length.fract() == 0.0;
-                    let middle = if whole { middle.floor() } else { middle };
-                    middle - (size / 2.0).floor()
-                };
+                // On whole pixels at rest, as everything else, and in motion
+                // as far from the middle as there, or it would jump.
+                let aside = (self.scene.icon % 2) as f32 / 2.0 + (size / 2.0).floor();
+                let centered = |start: f32, length: f32| start + length / 2.0 - aside;
                 let far = |start: usize, length: usize| (start + length) as f32 - margin - size;
                 let (x, y) = match self.scene.edge {
                     DockEdge::Bottom => (centered(icon.x, icon.width), far(plate.y, plate.height)),

@@ -79,6 +79,28 @@ fn it_is_kept_at_the_largest_size_and_its_halves() {
 }
 
 #[test]
+fn half_an_odd_size_shows_all_of_the_picture() {
+    for side in [2, 5, 8, 97] {
+        let color = [200, 100, 50, 255];
+        let level = |pixels| Level { side, pixels };
+        let half = level(plain(color)(side)).halved();
+        assert_eq!(half.side, side / 2);
+        assert!(half.pixels.iter().all(|&pixel| pixel == color), "{side}");
+        // The same from both sides, down to the last row and column.
+        let line = |lit: usize| {
+            let pixel = |index: usize| [if index % side == lit { 255 } else { 0 }; 4];
+            level((0..side * side).map(pixel).collect()).halved()
+        };
+        let (first, last) = (line(0), line(side - 1));
+        assert!(last.pixels[side / 2 - 1][0] > 100, "{side}");
+        for (index, &pixel) in first.pixels.iter().enumerate() {
+            let (x, y) = (index % first.side, index / first.side);
+            assert_eq!(pixel, last.row(y as isize)[first.side - 1 - x]);
+        }
+    }
+}
+
+#[test]
 fn one_color_stays_that_color_at_every_size() {
     let color = [200, 100, 50, 255];
     let picture = Picture::new(48, 154, plain(color));

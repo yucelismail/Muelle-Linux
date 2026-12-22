@@ -186,6 +186,7 @@ impl Dock {
             size: self.size,
             plate: self.plate,
             items: &self.items,
+            icon: (48.0 * self.scale).round() as usize,
             edge: self.edge,
             scale: self.scale,
             order: Order::Rgba,
@@ -483,6 +484,32 @@ fn dividers_and_dots_move_by_less_than_a_pixel() {
         assert!((moved / line - 1.0).abs() < 0.03, "{by}: {moved} {line}");
         let moved = sum(Item::Running(at(150.0 + by, 48.0)));
         assert!((moved / dot - 1.0).abs() < 0.1, "{by}: {moved} {dot}");
+    }
+}
+
+/// Also under an icon that is an odd number of pixels wide.
+#[test]
+fn dots_are_whole_at_rest_and_do_not_jump() {
+    let palette = palette((Material::Standard, false), Glass::Solid);
+    for icon in [48, 53] {
+        let dock = Dock::bare(DockEdge::Bottom, 1.0, 300, 66);
+        let scene = Scene {
+            icon,
+            ..dock.scene()
+        };
+        let masks = Masks::new(Masks::shape(300, 66, 1.0));
+        let plate = Plate::new(&masks, &scene, &palette);
+        let place = |by: f32| {
+            let area = Rect {
+                x: 150.0 - by / 2.0,
+                y: 70.0,
+                width: icon as f32 + by,
+                height: 38.0,
+            };
+            plate.drawn_area(Item::Running(area)).x
+        };
+        assert_eq!(place(0.0), (150 + icon / 2 - 2) as f32);
+        assert!((place(0.01) - place(0.0)).abs() < 0.01, "{icon}");
     }
 }
 

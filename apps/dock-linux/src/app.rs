@@ -122,6 +122,7 @@ fn drawing(appearance: Appearance, desktop: Rc<Desktop>) -> Draw {
             size: (canvas.width as usize, canvas.height as usize),
             plate: bar,
             items: &items,
+            icon: canvas.icon_sides.0 as usize,
             edge: canvas.edge,
             scale: canvas.scale as f32,
             order: match canvas.order {

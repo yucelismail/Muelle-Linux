@@ -19,17 +19,29 @@ struct Level {
 }
 
 impl Level {
-    /// Half the size; each pixel is the mean of four.
+    /// Half the size, rounded down; each pixel is the mean of what it covers.
     fn halved(&self) -> Self {
         let side = self.side / 2;
+        // Of an odd size it covers a little more than two in each direction:
+        // parts of three, in units of which it covers `self.side`.
+        let odd = self.side % 2;
+        let parts = |at: usize| [side - at * odd, side, (at + 1) * odd];
+        let whole = (self.side * self.side) as u64;
         let pixel = |index: usize| {
-            let (x, y) = (index % side * 2, index / side * 2);
-            let at = |x, y| self.pixels[y * self.side + x];
-            let four = [at(x, y), at(x + 1, y), at(x, y + 1), at(x + 1, y + 1)];
-            std::array::from_fn(|part| {
-                let sum: u16 = four.iter().map(|pixel| u16::from(pixel[part])).sum();
-                ((sum + 2) / 4) as u8
-            })
+            let (x, y) = (index % side, index / side);
+            let mut sums = [whole / 2; 4];
+            for (row, down) in parts(y).into_iter().enumerate() {
+                for (column, along) in parts(x).into_iter().enumerate() {
+                    if down * along == 0 {
+                        continue;
+                    }
+                    let from = self.pixels[(y * 2 + row) * self.side + x * 2 + column];
+                    for (sum, part) in sums.iter_mut().zip(from) {
+                        *sum += u64::from(part) * (down * along) as u64;
+                    }
+                }
+            }
+            sums.map(|sum| (sum / whole) as u8)
         };
         Self {
             side,

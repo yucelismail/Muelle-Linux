@@ -46,6 +46,9 @@ impl Pose {
 pub(crate) struct Hover {
     /// The pointer that is on the dock. With several, the last that entered.
     by: Option<u32>,
+    /// Pointers on the surface, but not on the dock: its input region is
+    /// larger than the zone in which the effect starts.
+    beside: Vec<u32>,
     cursor: f32,
     amount: Spring,
 }
@@ -54,6 +57,7 @@ impl Default for Hover {
     fn default() -> Self {
         Self {
             by: None,
+            beside: Vec::new(),
             cursor: 0.0,
             amount: Spring::at(0.0, OMEGA),
         }
@@ -72,10 +76,23 @@ impl Hover {
             // The icons carry the boundary with them as they grow.
             let rise = reach.rise * self.amount.value;
             if !within(reach.side + LEAVE_HALO, rise + LEAVE_HALO) {
-                return self.left(pointer);
+                self.left(pointer);
+                self.beside.push(pointer);
+                return;
             }
-        } else if (self.by.is_some() && !entered) || !within(ENTER_HALO, ENTER_HALO) {
-            return;
+        } else {
+            let beside = self.beside.iter().position(|&other| other == pointer);
+            if !within(ENTER_HALO, ENTER_HALO) {
+                if beside.is_none() {
+                    self.beside.push(pointer);
+                }
+                return;
+            }
+            // Coming from beside the dock is entering it, too.
+            let came = beside.map(|index| self.beside.swap_remove(index)).is_some();
+            if self.by.is_some() && !entered && !came {
+                return;
+            }
         }
         self.by = Some(pointer);
         self.cursor = along;
@@ -84,6 +101,7 @@ impl Hover {
 
     /// A pointer has left the surface, or is gone altogether.
     pub fn left(&mut self, pointer: u32) {
+        self.beside.retain(|&other| other != pointer);
         if self.by == Some(pointer) {
             self.by = None;
             self.amount.target = 0.0;
@@ -207,5 +225,33 @@ mod tests {
         // The other one never left.
         hover.moved(1, false, (120.0, 30.0), REACH);
         assert_eq!(hover.by, Some(1));
+    }
+
+    #[test]
+    fn a_pointer_that_comes_from_beside_the_dock_enters_it() {
+        let mut hover = Hover::default();
+        hover.moved(1, true, (100.0, 30.0), REACH);
+        // Onto the surface, which is larger while the first is there.
+        hover.moved(2, true, (600.0, -30.0), REACH);
+        hover.moved(2, false, (600.0, -20.0), REACH);
+        assert_eq!(hover.by, Some(1));
+        hover.moved(2, false, (600.0, 30.0), REACH);
+        assert_eq!((hover.by, hover.cursor), (Some(2), 600.0));
+        // The first is still on the dock, and has to come again.
+        hover.moved(1, false, (110.0, 30.0), REACH);
+        assert_eq!(hover.by, Some(2));
+        hover.moved(1, false, (110.0, -20.0), REACH);
+        hover.moved(1, false, (110.0, 30.0), REACH);
+        assert_eq!(hover.by, Some(1));
+        // The one that counts goes out and comes back, without leaving the
+        // surface, while the other takes its place.
+        hover.moved(1, false, (110.0, -80.0), REACH);
+        assert!(!hover.is_inside());
+        hover.moved(2, false, (610.0, 30.0), REACH);
+        hover.moved(1, false, (110.0, 30.0), REACH);
+        assert_eq!(hover.by, Some(1));
+        hover.left(1);
+        hover.left(2);
+        assert!(!hover.is_inside() && hover.beside.is_empty());
     }
 }
