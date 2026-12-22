@@ -194,7 +194,15 @@ fn slices_make_the_same_plate_as_one_piece() {
 fn runs_have_the_color_of_their_pixels() {
     for edge in EDGES {
         for scale in [1.0, 1.25] {
-            for (length, thickness) in [(1, 1), (7, 20), (66, 66), (67, 67), (301, 66)] {
+            for (length, thickness) in [
+                (1, 1),
+                (7, 20),
+                (66, 66),
+                (67, 67),
+                (301, 66),
+                (301, 1),
+                (301, 3),
+            ] {
                 for (pair, glass) in PAIRS.into_iter().zip(Glass::ALL.into_iter().cycle()) {
                     let dock = Dock::bare(edge, scale, length, thickness);
                     let palette = palette(pair, glass);
@@ -226,6 +234,24 @@ fn runs_have_the_color_of_their_pixels() {
                     }
                 }
             }
+        }
+    }
+}
+
+/// The blur gets its corners from `corner`, the plate from its masks. A bar
+/// with one icon can be shorter than it is thick.
+#[test]
+fn the_blur_has_the_corners_of_the_plate() {
+    for (length, thickness, expected) in [
+        (300, 66, 23.76),
+        (60, 63, 22.68),
+        (40, 66, 20.0),
+        (0, 9, 0.0),
+    ] {
+        for edge in EDGES {
+            let plate = Dock::bare(edge, 1.0, length, thickness).plate;
+            let radius = corner(plate, edge);
+            assert!((radius - expected).abs() < 1e-3, "{edge:?}: {radius}");
         }
     }
 }
@@ -385,7 +411,7 @@ fn on_squares(pixels: &[u8], width: usize) -> Vec<u8> {
 #[test]
 fn plates_look_like_their_pictures() -> TestResult {
     let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/plates");
-    let bless = std::env::var_os("MUELLE_BLESS").is_some();
+    let bless = std::env::var_os("MUELLE_BLESS").is_some_and(|value| value == "1");
     let mut wrong = Vec::new();
     for (name, dock, palette) in cases() {
         let pixels = dock.drawn(&palette);
@@ -412,6 +438,7 @@ fn plates_look_like_their_pictures() -> TestResult {
             wrong.push(format!("{name}: another size"));
             continue;
         }
+        assert_eq!(info.buffer_size(), shown.len(), "{name}: not RGB");
         // The last bit may differ between processors.
         let most = shown
             .iter()

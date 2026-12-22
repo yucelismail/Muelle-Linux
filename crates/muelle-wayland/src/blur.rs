@@ -108,8 +108,8 @@ impl Blur {
     }
 
     /// Blurs what is behind these boxes of the surface from its next commit
-    /// on, or nothing any more. What is returned is to be dropped after that
-    /// commit, or KWin shows a frame without blur.
+    /// on, or nothing any more. What is returned is KWin's, to be dropped
+    /// after that commit, or it shows a frame without blur.
     pub fn apply(
         &self,
         effect: &mut Option<Effect>,
@@ -123,14 +123,18 @@ impl Blur {
         let way = self.way().filter(|_| !boxes.is_empty());
         let same = matches!(
             (&way, &effect),
-            (Some(Way::Ext(_)), Some(Effect::Ext(_)))
-                | (Some(Way::Kwin(_)), Some(Effect::Kwin(..)))
+            (Some(Way::Ext(manager)), Some(Effect::Ext(_, of))) if *manager == of
+        ) || matches!(
+            (&way, &effect),
+            (Some(Way::Kwin(_)), Some(Effect::Kwin(..)))
         );
         let mut old = None;
         if !same {
-            old = effect.take();
-            if let Some(old) = &old {
-                old.clear(surface);
+            // The newer protocol's object takes its blur along with the
+            // surface's next commit, so it has to go before that one.
+            old = effect.take().filter(|old| matches!(old, Effect::Kwin(..)));
+            if let Some(Effect::Kwin(_, manager)) = &old {
+                manager.unset(surface);
             }
         }
         let Some(way) = way else {
@@ -149,9 +153,10 @@ impl Blur {
             Way::Ext(manager) => {
                 // A surface may have only one, so the one there is stays.
                 let effect = effect.get_or_insert_with(|| {
-                    Effect::Ext(manager.get_background_effect(surface, qh, BlurData))
+                    let effect = manager.get_background_effect(surface, qh, BlurData);
+                    Effect::Ext(effect, manager.clone())
                 });
-                if let Effect::Ext(effect) = effect {
+                if let Effect::Ext(effect, _) = effect {
                     effect.set_blur_region(Some(region.wl_region()));
                 }
             }
@@ -171,24 +176,14 @@ impl Blur {
 
 /// The blur of one surface. Must go before the surface does.
 pub(crate) enum Effect {
-    Ext(ExtBackgroundEffectSurfaceV1),
+    Ext(ExtBackgroundEffectSurfaceV1, ExtBackgroundEffectManagerV1),
     Kwin(OrgKdeKwinBlur, OrgKdeKwinBlurManager),
-}
-
-impl Effect {
-    /// No blur from the surface's next commit on.
-    fn clear(&self, surface: &WlSurface) {
-        match self {
-            Self::Ext(effect) => effect.set_blur_region(None),
-            Self::Kwin(_, manager) => manager.unset(surface),
-        }
-    }
 }
 
 impl Drop for Effect {
     fn drop(&mut self) {
         match self {
-            Self::Ext(effect) => effect.destroy(),
+            Self::Ext(effect, _) => effect.destroy(),
             Self::Kwin(blur, _) => blur.release(),
         }
     }

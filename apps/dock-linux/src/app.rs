@@ -122,7 +122,9 @@ fn drawing(appearance: Appearance, desktop: Rc<Desktop>) -> Draw {
             },
         };
         painter.draw(canvas.pixels, &scene, &Palette::new(look));
-        look.glass.has_backdrop().then(|| plate::corner(bar))
+        look.glass
+            .has_backdrop()
+            .then(|| plate::corner(bar, canvas.edge))
     })
 }
 

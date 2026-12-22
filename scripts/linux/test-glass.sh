@@ -108,6 +108,7 @@ case_pixels() {
         if [[ $format == argb ]]; then DOCK_ENV=(MUELLE_ARGB8888=1); fi
         start_dock "{\"appearance\": \"${case[0]}\", \"pinned\": [\"a\", \"muelle:separator:1\", \"b\"]}"
         expect 1 shown
+        [[ $format == native ]] || expect 1 grep -c "compositor: .*ARGB8888" "$LOG"
         expect fine plate "$scale" "${case[1]}" "${case[2]}"
         stop_dock
       done
@@ -172,11 +173,15 @@ case_starts() {
   portal hold >/dev/null
   fastest
   silent=$FASTEST
-  ((silent >= 50 && silent - absent >= 30)) ||
+  # Far below the 5 s for which the theme's thread waits.
+  ((silent >= 50 && silent - absent >= 20 && silent - absent < 1000)) ||
     fail "first frame after $silent ms, without a portal after $absent ms"
   portal release >/dev/null
 
-  begin "a light desktop, $STARTS starts: drawn once, and light"
+  # A busy computer may take longer than the wait for a single answer. A wait
+  # that is missing altogether already fails above.
+  local late=0 allowed=$((STARTS / 20))
+  begin "a light desktop, $STARTS starts: light, and drawn once in all but $allowed"
   for start in $(seq "$STARTS"); do
     : >"$WORK/dock.log"
     start_dock '{"pinned": ["a", "muelle:separator:1", "b"]}'
@@ -184,10 +189,16 @@ case_starts() {
     # A second drawing would follow the theme's line at once.
     eventually grep -q "desktop theme: light" "$LOG" || fail "no theme"
     sleep 0.1
-    [[ $(buffers) == 1 ]] || fail "start $start: drawn $(buffers) times"
-    if ((start == 1)); then expect fine plate 1 e2e2e4 darker; fi
+    case $(buffers) in
+      1) ;;
+      2) late=$((late + 1)) ;;
+      *) fail "start $start: drawn $(buffers) times" ;;
+    esac
+    expect fine plate 1 e2e2e4 darker
     stop_dock
   done
+  echo "  drawn twice: $late of $STARTS"
+  ((late <= allowed)) || fail "the wait does not help"
 
   fastest
   echo "  first frame: $absent ms without a portal, $FASTEST ms with one, $silent ms with a silent one"

@@ -23,9 +23,14 @@ const RIM_PLACES: [f32; 4] = [0.0, 0.35, 0.65, 1.0];
 const KEPT: usize = 6;
 
 /// The radius of the plate's corners, in the same pixels as its size.
-pub fn corner(plate: Area) -> f32 {
-    let thickness = plate.width.min(plate.height);
-    thickness as f32 * CORNER
+pub fn corner(plate: Area, edge: DockEdge) -> f32 {
+    let (length, thickness) = turned(edge, plate.width, plate.height);
+    radius(length, thickness)
+}
+
+/// Follows the thickness also where the bar is shorter than that.
+fn radius(length: usize, thickness: usize) -> f32 {
+    (thickness as f32 * CORNER).min(length.min(thickness) as f32 / 2.0)
 }
 
 /// The bytes of a pixel in memory.
@@ -226,10 +231,6 @@ fn center(at: usize) -> f32 {
 }
 
 impl Masks {
-    fn radius(thickness: usize) -> f32 {
-        thickness as f32 * CORNER
-    }
-
     fn reach(scale: f32) -> usize {
         (3.0 * SHADOW_DEVIATION * scale).ceil() as usize
     }
@@ -238,7 +239,7 @@ impl Masks {
     /// shows, in the plate or in its shadow.
     fn end(thickness: usize, scale: f32) -> usize {
         let (rim, bevel) = strokes(scale);
-        let corner = Self::radius(thickness).max(rim + bevel + 1.0);
+        let corner = (thickness as f32 * CORNER).max(rim + bevel + 1.0);
         corner.ceil() as usize + Self::reach(scale) + 1
     }
 
@@ -259,7 +260,7 @@ impl Masks {
         // Any length with a middle gives the same quarter.
         let length = shape.length.unwrap_or(2 * end);
         let size = (length as f32, thickness as f32);
-        let radius = Self::radius(thickness).min(size.0.min(size.1) / 2.0);
+        let radius = radius(length, thickness);
         let (rim, bevel) = strokes(scale);
         let (rows, columns) = (thickness.div_ceil(2), length.div_ceil(2));
         let covers = Grid::new(rows, columns, |across, along| {
@@ -486,7 +487,10 @@ impl<'a> Plate<'a> {
         let rim = (0..width.div_ceil(2))
             .take_while(|&at| self.cover(at, y - top).rim > 0.0)
             .count();
-        if let Base::Rows(colors) = &self.base {
+        // On a very thin bar the rim is all there is.
+        if let Base::Rows(colors) = &self.base
+            && 2 * rim < width
+        {
             let color = bytes(colors[y - top], self.scene.order);
             line[x + rim..x + width - rim].fill(color);
         }

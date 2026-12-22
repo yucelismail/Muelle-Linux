@@ -70,7 +70,8 @@ pub struct Lens {
 pub struct Palette {
     pub tint: Color,
     pub lens: Option<Lens>,
-    /// Alpha of the white light at the top, which fades downward.
+    /// Alpha of the white light at the top, which fades downward; on a lens
+    /// from the side that faces the screen.
     pub sheen: u8,
     /// Alpha of the white rim, from the top left corner to the bottom right.
     pub rim: [u8; 4],

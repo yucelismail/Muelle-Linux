@@ -145,6 +145,29 @@ mod tests {
         }
     }
 
+    /// The room for the dots is at the screen's edge, on either side.
+    #[test]
+    fn a_side_dock_is_mirrored_with_its_edge() {
+        for (edge, left) in [(DockEdge::Left, 8 + 9), (DockEdge::Right, 44 + 6)] {
+            let placement = Placement {
+                edge,
+                items: vec![Item::Separator, Item::Icon { running: true }],
+                metrics: Metrics {
+                    padding: 6.0,
+                    edge_padding: 9.0,
+                    ..Metrics::DEFAULT
+                },
+                max_scale: 1.0,
+                edge_gap: 8,
+                window_gap: 8,
+            };
+            let geometry = Geometry::new(&placement, None, Scale::ONE);
+            let bar = in_pixels(geometry.bar(geometry.size), Scale::ONE);
+            let icon = items(&geometry, bar, Scale::ONE)[1].1;
+            assert_eq!((bar.width, icon.x, icon.width), (63, left, 48), "{edge:?}");
+        }
+    }
+
     #[test]
     fn they_grow_with_the_scale() {
         let (bar, items) = placed(DockEdge::Bottom, 240);
