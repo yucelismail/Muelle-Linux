@@ -161,7 +161,7 @@ start_dock "$(pins heavy)"
 expect 1 children
 child=$(pgrep -P "$DOCK")
 # shellcheck disable=SC2329 # called by eventually
-confined() { grep -q '^Max cpu time  *2 ' "/proc/$child/limits"; }
+confined() { grep -q '^Max cpu time  *2 ' "/proc/$child/limits" 2>/dev/null; }
 eventually confined || fail "its process has no limits"
 kill -9 "$DOCK"
 wait "$DOCK" 2>/dev/null || true
@@ -221,7 +221,7 @@ stop_dock
 start_dock "$(pins red heavy blue)"
 expect 1 children
 portal set org.kde.kdeglobals.Icons Theme s hicolor >/dev/null
-sleep 0.3
+eventually grep -q "icons hicolor" "$LOG" || fail "the first change was not seen"
 portal set org.kde.kdeglobals.Icons Theme s other >/dev/null
 expect "yellow gray blue" colors "$FIRST"
 expect 1 ready

@@ -121,16 +121,16 @@ fn gallery(
     event_loop
         .handle()
         .insert_source(pinged, move |(), (), shell| {
-            if !news.borrow_mut().take_news() {
-                return;
+            if news.borrow_mut().take_news() {
+                shell.redraw();
             }
-            shell.redraw();
             if news.borrow().is_idle() {
                 let gallery = Rc::clone(&news);
+                let round = gallery.borrow().round();
                 let timer = Timer::from_duration(UNUSED_AFTER);
                 // Without it, sizes that are no longer used stay a while.
                 let _ = handle.insert_source(timer, move |_, (), _| {
-                    gallery.borrow_mut().forget_unused();
+                    gallery.borrow_mut().forget_unused(round);
                     TimeoutAction::Drop
                 });
             }

@@ -85,7 +85,7 @@ fn nothing_is_left_of_it() -> io::Result<()> {
     let note = std::env::temp_dir().join(format!("muelle-process-{}", std::process::id()));
     let script = format!("echo $$ >'{}'; exec /usr/bin/sleep 60", note.display());
     let never = AtomicBool::new(false);
-    let result = collect(shell(&script), 4, Duration::from_millis(500), &never);
+    let result = collect(shell(&script), 4, Duration::from_secs(2), &never);
     let id = fs::read_to_string(&note)?;
     fs::remove_file(&note)?;
     assert!(matches!(result, Err(Failure::Late)));

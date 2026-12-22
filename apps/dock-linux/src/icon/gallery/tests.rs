@@ -266,7 +266,7 @@ fn only_sizes_in_use_are_kept() -> TestResult {
     // A dock whose drawing is late keeps its pictures until then.
     assert!(gallery.sets.len() > 1);
     gallery.need((9, 18));
-    gallery.forget_unused();
+    gallery.forget_unused(gallery.round());
     assert_eq!(gallery.sets.len(), 1);
     assert_eq!(gallery.sets[0].sides, (9, 18));
     Ok(())
@@ -283,6 +283,61 @@ fn more_sizes_than_are_kept_can_be_in_use_at_once() -> TestResult {
     }
     assert!(until(&mut gallery, &docks, Gallery::is_idle));
     assert_eq!(icons.count("hicolor/48/a.png"), docks.len());
+    Ok(())
+}
+
+/// The first to be drawn after news must not push out the others, which are
+/// about to be.
+#[test]
+fn a_dock_that_changes_its_size_leaves_the_others_their_pictures() -> TestResult {
+    let icons = Icons::new(&[("hicolor/48/a.png", "A")])?;
+    let mut gallery = icons.gallery(&["a"])?;
+    let mut docks: Vec<Sides> = (1..=KEPT).map(|side| (side, side * 2)).collect();
+    for &sides in &docks {
+        gallery.need(sides);
+    }
+    assert!(until(&mut gallery, &docks, Gallery::is_idle));
+    gallery.round += 1;
+    docks[KEPT - 1] = LARGE;
+    docks.rotate_right(1);
+    for &sides in &docks {
+        gallery.need(sides);
+    }
+    assert!(until(&mut gallery, &docks, Gallery::is_idle));
+    assert_eq!(icons.count("hicolor/48/a.png"), KEPT + 1);
+    Ok(())
+}
+
+#[test]
+fn nothing_is_forgotten_between_new_pictures_and_their_drawing() -> TestResult {
+    let icons = Icons::new(&[("hicolor/48/a.png", "A")])?;
+    let mut gallery = icons.gallery(&["a"])?;
+    gallery.need(SMALL);
+    assert!(until(&mut gallery, &[SMALL], Gallery::is_idle));
+    let before = gallery.round();
+    gallery.round += 1;
+    gallery.forget_unused(before);
+    assert_eq!(gallery.sets.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn sizes_that_were_passed_over_are_not_drawn() -> TestResult {
+    let icons = Icons::new(&[("hicolor/48/a.png", "?")])?;
+    let mut gallery = icons.gallery(&["a"])?;
+    // While the first is being drawn, the scale changes again and again.
+    for side in 1..10 {
+        gallery.need((side, side * 2));
+    }
+    gallery.round += LATE + 1;
+    gallery.need((9, 18));
+    gallery.stop();
+    assert!(until(&mut gallery, &[(9, 18)], |gallery| {
+        let now = gallery.running.as_ref();
+        now.is_some_and(|now| now.sides == (9, 18))
+    }));
+    assert_eq!(gallery.sets.len(), 1);
+    gallery.finish();
     Ok(())
 }
 

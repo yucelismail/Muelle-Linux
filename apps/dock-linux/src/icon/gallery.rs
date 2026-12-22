@@ -24,6 +24,8 @@ use crate::picture::Picture;
 /// Sizes that are kept, one for each scale in use; more only while docks are
 /// drawn with all of them.
 const KEPT: usize = 4;
+/// Rounds a drawing may be late by, until its size counts as no longer used.
+const LATE: u64 = 2;
 /// How long the first drawing waits for pictures: one with gray boxes
 /// that change at once would flicker.
 const FIRST_WAIT: Duration = Duration::from_millis(50);
@@ -168,7 +170,7 @@ impl Gallery {
         let oldest = sets.min_by_key(|(_, set)| set.round);
         // One that is in use would be asked for again, and push out the next.
         if self.sets.len() >= KEPT
-            && let Some((index, _)) = oldest.filter(|(_, set)| set.round < self.round)
+            && let Some((index, _)) = oldest.filter(|(_, set)| set.round + LATE < self.round)
         {
             let gone = self.sets.remove(index);
             if self
@@ -219,10 +221,10 @@ impl Gallery {
         }
         if changed {
             // One that was asked for in vain, by a dock that has changed its
-            // size since. Drawings may be late by a round.
+            // size since.
             if let Some(sides) = self.running.as_ref().map(|now| now.sides)
                 && let Some(index) = self.sets.iter().position(|set| set.sides == sides)
-                && self.sets[index].round + 2 < self.round
+                && self.sets[index].round + LATE < self.round
             {
                 self.sets.remove(index);
                 self.stop();
@@ -269,16 +271,20 @@ impl Gallery {
         }
     }
 
+    pub fn round(&self) -> u64 {
+        self.round
+    }
+
     /// Whether nothing is on its way.
     pub fn is_idle(&self) -> bool {
         self.running.is_none()
     }
 
     /// Lets go of the sizes no dock was drawn with since the last pictures
-    /// came. For a while after that, because a drawing may have to wait.
-    pub fn forget_unused(&mut self) {
-        if self.is_idle() {
-            let round = self.round;
+    /// came, which was in this round. For a while after that, because a drawing
+    /// may have to wait; when others have come since, it is too early again.
+    pub fn forget_unused(&mut self, round: u64) {
+        if self.is_idle() && self.round == round {
             self.sets.retain(|set| set.round == round);
         }
     }
@@ -294,6 +300,10 @@ impl Gallery {
         if self.running.is_some() {
             return;
         }
+        // Asked for by a dock that has changed its size since.
+        let round = self.round;
+        self.sets
+            .retain(|set| set.done || set.round + LATE >= round);
         let Some(set) = self.sets.iter().find(|set| !set.done) else {
             return;
         };
