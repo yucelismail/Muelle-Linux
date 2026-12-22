@@ -1,4 +1,5 @@
-//! Runs the built program the way a session would.
+//! Runs the built program where there is no compositor. What needs one is in
+//! `scripts/linux/test-headless.sh`.
 
 use std::process::Command;
 
@@ -24,9 +25,25 @@ mod linux {
         fs::{self, File},
         os::unix::fs::MetadataExt,
         path::PathBuf,
+        process::Command,
     };
 
-    use super::{TestResult, program};
+    use super::TestResult;
+
+    const NO_COMPOSITOR: &str = "cannot connect to a Wayland compositor: ";
+
+    /// Never the user's own session: the dock would open there and stay.
+    fn program(folder: &Folder) -> Command {
+        let mut command = super::program();
+        command
+            .env_remove("WAYLAND_DISPLAY")
+            .env_remove("WAYLAND_SOCKET")
+            .env_remove("JOURNAL_STREAM")
+            .env("XDG_RUNTIME_DIR", &folder.0)
+            .env("XDG_CONFIG_HOME", &folder.0)
+            .env("XDG_STATE_HOME", &folder.0);
+        command
+    }
 
     struct Folder(PathBuf);
 
@@ -53,15 +70,12 @@ mod linux {
     ) -> Result<(String, String), Box<dyn std::error::Error>> {
         let errors = folder.0.join("stderr");
         let file = File::create(&errors)?;
-        let mut command = program();
-        command
-            .env("XDG_STATE_HOME", &folder.0)
-            .env("XDG_CURRENT_DESKTOP", "KDE")
-            .env_remove("JOURNAL_STREAM");
+        let mut command = program(folder);
+        command.env("XDG_CURRENT_DESKTOP", "KDE");
         if let Some(stream) = journal(&file.metadata()?) {
             command.env("JOURNAL_STREAM", stream);
         }
-        assert!(command.stderr(file).status()?.success());
+        assert_eq!(command.stderr(file).status()?.code(), Some(1));
         Ok((
             fs::read_to_string(folder.0.join("muelle/muelle.log"))?,
             fs::read_to_string(errors)?,
@@ -69,16 +83,21 @@ mod linux {
     }
 
     #[test]
-    fn the_start_is_logged_in_the_state_folder_only() -> TestResult {
+    fn the_start_and_the_missing_compositor_are_logged() -> TestResult {
         let folder = Folder::new("file")?;
         let (log, errors) = run(&folder, |_| None)?;
         let text = format!(
             " process started, version {}; desktop KDE\n",
             env!("CARGO_PKG_VERSION")
         );
-        assert_eq!(log.len(), "2026-01-02 03:04:05.006".len() + text.len());
-        assert!(log.ends_with(&text), "{log}");
-        assert_eq!(errors, "");
+        let lines: Vec<&str> = log.split_inclusive('\n').collect();
+        assert_eq!(lines.len(), 2, "{log}");
+        assert_eq!(lines[0].len(), "2026-01-02 03:04:05.006".len() + text.len());
+        assert!(lines[0].ends_with(&text), "{log}");
+        assert!(lines[1].contains(NO_COMPOSITOR), "{log}");
+        // Only the reason to end, and only once.
+        assert_eq!(errors.lines().count(), 1, "{errors}");
+        assert!(errors.starts_with(&format!("muelle: {NO_COMPOSITOR}")));
         Ok(())
     }
 
@@ -90,6 +109,7 @@ mod linux {
         })?;
         assert!(log.contains("process started"));
         assert!(errors.starts_with("muelle: process started"), "{errors}");
+        assert_eq!(errors.matches(NO_COMPOSITOR).count(), 1, "{errors}");
         Ok(())
     }
 
@@ -99,32 +119,38 @@ mod linux {
         let (_, errors) = run(&folder, |file| {
             Some(format!("{}:{}", file.dev(), file.ino() + 1))
         })?;
-        assert_eq!(errors, "");
+        assert!(!errors.contains("process started"), "{errors}");
         Ok(())
     }
 
     #[test]
     fn an_empty_desktop_name_is_logged_as_unknown() -> TestResult {
         let folder = Folder::new("desktop")?;
-        let output = program()
-            .env("XDG_STATE_HOME", &folder.0)
-            .env("XDG_CURRENT_DESKTOP", "")
-            .env_remove("JOURNAL_STREAM")
-            .output()?;
-        assert!(output.status.success());
-        assert_eq!(String::from_utf8(output.stderr)?, "");
+        program(&folder).env("XDG_CURRENT_DESKTOP", "").output()?;
         let log = fs::read_to_string(folder.0.join("muelle/muelle.log"))?;
-        assert!(log.ends_with("; desktop ?\n"), "{log}");
+        assert!(log.contains("; desktop ?\n"), "{log}");
+        Ok(())
+    }
+
+    #[test]
+    fn broken_settings_are_reported_and_left_alone() -> TestResult {
+        let folder = Folder::new("settings")?;
+        let path = folder.0.join("muelle/config.json");
+        fs::create_dir_all(folder.0.join("muelle"))?;
+        fs::write(&path, "{")?;
+        program(&folder).output()?;
+        let log = fs::read_to_string(folder.0.join("muelle/muelle.log"))?;
+        assert!(log.contains("default settings used: "), "{log}");
+        // The start went on to the compositor.
+        assert!(log.contains(NO_COMPOSITOR), "{log}");
+        assert_eq!(fs::read_to_string(path)?, "{");
         Ok(())
     }
 
     #[test]
     fn arguments_are_refused() -> TestResult {
         let folder = Folder::new("arguments")?;
-        let output = program()
-            .arg("--quit")
-            .env("XDG_STATE_HOME", &folder.0)
-            .output()?;
+        let output = program(&folder).arg("--quit").output()?;
         assert_eq!(output.status.code(), Some(2));
         assert_eq!(String::from_utf8(output.stderr)?, "usage: muelle-linux\n");
         assert!(!folder.0.join("muelle").exists());
@@ -134,9 +160,8 @@ mod linux {
     #[test]
     fn arguments_are_refused_when_stderr_cannot_be_written() -> TestResult {
         let folder = Folder::new("full")?;
-        let status = program()
+        let status = program(&folder)
             .arg("--quit")
-            .env("XDG_STATE_HOME", &folder.0)
             .stderr(File::options().write(true).open("/dev/full")?)
             .status()?;
         assert_eq!(status.code(), Some(2));

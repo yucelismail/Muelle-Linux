@@ -522,6 +522,7 @@ windock/
 ├─ scripts/linux/                    # NEW: bash, shellcheck-clean
 │  ├─ dev.sh                         # build + run dock and settings from the tree
 │  ├─ measure.sh                     # the measure.ps1 equivalent (section 10.3)
+│  ├─ sway.sh                        # sourced by the others: a Sway of their own
 │  ├─ restore-desktop.sh             # lifeline: restore the Plasma panel and anything Muelle changed
 │  └─ test-headless.sh               # run protocol tests inside a headless compositor
 ├─ spikes/linux/                     # NEW: Phase 0 prototypes (or a separate `spikes-linux` crate)
@@ -619,8 +620,9 @@ Tier column: **K** = KDE, **W** = wlroots family, **C** = COSMIC, **G** = GNOME 
 ### 10.3 Measuring on Linux
 
 ```bash
-cargo build --release -p dock-linux
-scripts/linux/measure.sh        # starts the dock, waits 10 s at rest, samples 30 s, prints the 10.1 table
+cargo build --release -p muelle-linux
+scripts/linux/measure.sh        # 5 starts; waits 10 s, samples 30 s of rest once; prints the 10.1 table
+scripts/linux/measure.sh --full # the same with 5 samples of rest, for the end of a phase
 ```
 
 Useful tools:
@@ -1344,6 +1346,21 @@ Not measured: the §10.1 table. There is no dock at rest yet, so `scripts/linux/
 Deviations: D-14 (no hotkey migration), D-15 (parts of `muelle-xdg` left for later), D-16 and D-17. `dev.sh` opens no nested compositor yet, because there is no window to show.
 
 Still open: only a few real applications were matched; Steam, Wine and AppImage were tested with written cases, not with the programs. A `config.json` that is a symbolic link is probably replaced by a plain file on save (read in the code, not tried).
+
+### Phase 2 (in progress)
+
+Baseline of the first surface (2026-12-22): one plain 66x66 bar at scale 1, `ARGB8888`, without icons, text, D-Bus or animation. `scripts/linux/measure.sh`, 5 starts and one rest of 30 s, headless Sway 1.11 with pixman, Ubuntu 26.04, power profile balanced, governor powersave:
+
+| Row of §10.1 | Median | Limit |
+|---|---|---|
+| Start-up to the first frame | 13 ms | < 250 ms warm |
+| Private memory, without shm | 1.09 MB | ≤ 16 MB |
+| PSS, without shm | 1.10 MB | < 25 MB |
+| CPU and wake-ups in 30 s of rest | 0 ms, 0 | 0, 0 |
+| Threads / open files | 2 / 9 | ≤ 6 / ≤ 64 |
+| Program | 1.10 MB | < 8 MB |
+
+The reserved space is the dock's thickness plus the gap to windows; Sway 1.11 and KWin 6.6 both add the margin to the edge themselves. Space is reserved even when the settings hide the dock, because hiding comes with Phase 4.
 
 ---
 

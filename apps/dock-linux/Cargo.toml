@@ -11,5 +11,11 @@ license.workspace = true
 workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
+anyhow.workspace = true
+calloop = { version = "0.14", features = ["signals"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+muelle-config.workspace = true
+muelle-core.workspace = true
+muelle-wayland.workspace = true
 muelle-xdg.workspace = true
+rustix = { version = "1", features = ["process"] }

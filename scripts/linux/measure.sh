@@ -1,0 +1,167 @@
+#!/usr/bin/env bash
+# Measures the Linux dock at rest and prints the table of plan-linux.md §10.1
+# that applies so far: start-up, memory, CPU, wake-ups, threads, files and
+# the size of the program. The dock runs in a headless Sway that draws in
+# software, apart from the user's session (spikes/linux/isolate.sh), with
+# default settings unless CONFIG says otherwise.
+#
+# Usage:
+#   cargo build --release -p muelle-linux
+#   scripts/linux/measure.sh          # about a minute: 5 starts, 1 rest
+#   scripts/linux/measure.sh --full   # about 4 minutes: 5 rests, for the end
+#                                     # of a phase
+#
+# Leave the computer alone meanwhile. The values are medians.
+#
+# How to read it:
+# - Private memory is Private_Clean + Private_Dirty. The buffers shared with
+#   the compositor (shm) are a row of their own: the kernel counts them as
+#   private to the dock while the compositor has not touched them, and as
+#   shared afterwards, so they move between the rows.
+# - Wake-ups and CPU time come from schedstat, summed over all threads;
+#   /proc/<pid>/stat counts in steps of 10 ms.
+# - Start-up runs from just before the program is started to the frame
+#   callback of its first frame, which the dock writes to its log.
+#
+# Environment: BIN (the program), CONFIG (a config.json to use), RUNS (5),
+# WARM (seconds before the rest is measured, 10), REST (seconds of rest, 30).
+set -euo pipefail
+
+cd "$(dirname "${BASH_SOURCE[0]}")/../.."
+# shellcheck source=spikes/linux/isolate.sh
+source spikes/linux/isolate.sh
+# shellcheck source=scripts/linux/sway.sh
+source scripts/linux/sway.sh
+
+FULL=0
+case ${1:-} in
+  '') ;;
+  --full) FULL=1 ;;
+  *)
+    echo "usage: scripts/linux/measure.sh [--full]" >&2
+    exit 2
+    ;;
+esac
+BIN=$(realpath "${BIN:-${CARGO_TARGET_DIR:-target}/release/muelle-linux}")
+RUNS=${RUNS:-5} WARM=${WARM:-10} REST=${REST:-30}
+[[ -x $BIN ]] || {
+  echo "no program at $BIN; run: cargo build --release -p muelle-linux" >&2
+  exit 1
+}
+
+WORK=$(mktemp -d)
+cleanup_work() { rm -rf "$WORK"; }
+ISO_CLEANUP=cleanup_work
+isolate_init "$WORK/rt"
+mkdir -p "$WORK/home/muelle"
+if [[ -n ${CONFIG:-} ]]; then cp "$CONFIG" "$WORK/home/muelle/config.json"; fi
+OWN_HOME=(HOME="$WORK/home" XDG_CONFIG_HOME="$WORK/home" XDG_CACHE_HOME="$WORK/home"
+  XDG_DATA_HOME="$WORK/home" XDG_STATE_HOME="$WORK/home")
+LOG=$WORK/home/muelle/muelle.log
+
+# A build just before leaves writes behind that would compete with the dock.
+sync
+start_sway "$WORK" "${OWN_HOME[@]}" "${HEADLESS[@]}"
+
+shown() { grep -q "dock shown" "$LOG" 2>/dev/null; }
+
+# Runs and nanoseconds of all threads so far.
+schedule() { cat "/proc/$DOCK"/task/*/schedstat | awk '{runs += $3; ns += $1} END {print runs, ns}'; }
+
+for run in $(seq "$RUNS"); do
+  rm -f "$LOG"
+  started=$(date '+%F %T.%3N')
+  isolated_bg env "${OWN_HOME[@]}" WAYLAND_DISPLAY="$DISPLAY_SOCKET" "$BIN" 2>>"$WORK/errors"
+  DOCK=$ISO_LAST
+  eventually shown || {
+    echo "the dock did not appear:" >&2
+    cat "$LOG" "$WORK/errors" >&2 || true
+    exit 1
+  }
+  rest=0
+  if [[ $FULL == 1 || $run == "$RUNS" ]]; then rest=$REST; fi
+  if [[ $rest != 0 ]]; then sleep "$WARM"; else sleep 2; fi
+  before=$(schedule)
+  [[ $before != "0 0" ]] || {
+    echo "this kernel does not count run times (/proc/<pid>/schedstat)" >&2
+    exit 1
+  }
+  sleep "$rest"
+  after=$(schedule)
+  echo "$started|$(grep -m 1 'dock shown' "$LOG")|$rest|$before|$after" >"$WORK/run-$run"
+  cat "/proc/$DOCK/smaps" >"$WORK/smaps-$run"
+  cat "/proc/$DOCK"/task/*/comm | sort | paste -sd, >"$WORK/threads-$run"
+  find "/proc/$DOCK/fd" -mindepth 1 -maxdepth 1 | wc -l >"$WORK/files-$run"
+  kill "$DOCK"
+  wait "$DOCK" || {
+    echo "the dock ended with an error" >&2
+    exit 1
+  }
+done
+
+power=$(powerprofilesctl get 2>/dev/null || echo unknown)
+governor=$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null || echo unknown)
+echo "$(sway --version), headless, pixman; power profile $power, governor $governor"
+python3 - "$WORK" "$RUNS" "$(stat -Lc %s "$BIN")" <<'PY'
+import datetime, re, statistics, sys
+
+folder, count, size = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+starts, rests, memory, threads, files, shown = [], [], [], [], [], ""
+
+
+def read(name):
+    with open(f"{folder}/{name}") as file:
+        return file.read().strip()
+
+
+def moment(text):
+    return datetime.datetime.strptime(text, "%Y-%m-%d %H:%M:%S.%f")
+
+
+for run in range(1, count + 1):
+    started, line, rest, before, after = read(f"run-{run}").split("|")
+    starts.append((moment(line[:23]) - moment(started)).total_seconds() * 1000)
+    shown = line[24:]
+    if int(rest):
+        runs, ns = (int(b) - int(a) for a, b in zip(before.split(), after.split()))
+        rests.append((int(rest), runs, ns / 1e6))
+    sums = dict.fromkeys(["private", "pss", "shm", "shm_pss"], 0)
+    shared = False
+    for line in read(f"smaps-{run}").splitlines():
+        if re.match(r"[0-9a-f]+-[0-9a-f]+ ", line):
+            # Anonymous shared memory of the program: a memfd or /dev/shm.
+            shared = bool(re.search(r"/memfd:|/dev/shm/", line))
+        elif match := re.match(r"(Private_Clean|Private_Dirty|Pss|Rss): +(\d+) kB", line):
+            name, value = match[1], int(match[2]) / 1024
+            if name == "Rss":
+                sums["shm"] += value if shared else 0
+            elif name == "Pss":
+                sums["shm_pss" if shared else "pss"] += value
+            elif not shared:
+                sums["private"] += value
+    memory.append(sums)
+    threads.append(read(f"threads-{run}"))
+    files.append(int(read(f"files-{run}")))
+
+
+def median(name):
+    return statistics.median(sums[name] for sums in memory)
+
+
+def row(name, value, limit):
+    print(f"{name:<34}{value:<34}{limit}")
+
+
+print(f"{shown}; {count} starts, {len(rests)} x {rests[0][0]} s of rest\n")
+row("", "median", "limit (§10.1)")
+row("Start-up to the first frame", f"{statistics.median(starts):.0f} ms (max {max(starts):.0f})", "< 250 ms warm")
+row("Private memory, without shm", f"{median('private'):.2f} MB", "<= 16 MB")
+row("PSS, without shm", f"{median('pss'):.2f} MB", "< 25 MB")
+row("shm mapped / its PSS", f"{median('shm'):.2f} / {median('shm_pss'):.2f} MB", "")
+row("CPU at rest", f"{statistics.median(r[2] for r in rests):.2f} ms (max {max(r[2] for r in rests):.2f})", "0 ms over 30 s")
+row("Wake-ups at rest", f"{statistics.median(r[1] for r in rests):.0f} (max {max(r[1] for r in rests)})", "0")
+names = threads[-1].split(",")
+row("Threads", f"{len(names)} ({', '.join(names)})", "<= 6")
+row("Open files", f"{statistics.median(files):.0f}", "<= 64")
+row("Program", f"{size / 1e6:.2f} MB", "< 8 MB")
+PY

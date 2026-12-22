@@ -46,7 +46,7 @@ pub fn line(text: &str) {
             .name("muelle-log".into())
             .spawn(move || {
                 let path = BaseDirs::from_env().state_home.join("muelle/muelle.log");
-                let echo = io::stderr().is_terminal() || stderr_is_journal();
+                let echo = echoes();
                 for message in receiver {
                     match message {
                         Message::Line(now, text) => {
@@ -68,6 +68,11 @@ pub fn line(text: &str) {
     if let Some(writer) = writer {
         let _ = writer.try_send(Message::Line(Local::now(), clean(text)));
     }
+}
+
+/// Whether the lines also go to stderr.
+pub fn echoes() -> bool {
+    io::stderr().is_terminal() || stderr_is_journal()
 }
 
 /// Best-effort drain at process exit, with a fixed upper bound.

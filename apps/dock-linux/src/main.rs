@@ -1,19 +1,36 @@
-//! Muelle for Linux. For now only the skeleton: it writes a line to the log
-//! and ends. The dock's window comes in Phase 2 (plan-linux.md §11).
+//! Muelle for Linux. For now a plain bar where the dock will be, without
+//! icons (plan-linux.md §11, Phase 2).
 
+#[cfg(target_os = "linux")]
+mod app;
 #[cfg(target_os = "linux")]
 mod log;
 
 #[cfg(target_os = "linux")]
 fn main() -> std::process::ExitCode {
-    use std::io::Write;
+    use std::process::ExitCode;
+
+    use calloop::signals::{Signal, Signals};
 
     if std::env::args_os().len() > 1 {
-        // Not `eprintln!`: it panics, and changes the exit code, when stderr
-        // cannot be written.
-        let _ = writeln!(std::io::stderr(), "usage: muelle-linux");
-        return std::process::ExitCode::from(2);
+        say("usage: muelle-linux");
+        return ExitCode::from(2);
     }
+    // Before the log: its folder would belong to root afterwards, and the
+    // user's own dock could not write there.
+    if rustix::process::geteuid().is_root() {
+        say("muelle-linux: refusing to run as root; start it as your own user");
+        return ExitCode::FAILURE;
+    }
+    // Before the first log line: it starts a thread, and a signal that some
+    // thread does not block would end the process there, without cleanup.
+    let signals = match Signals::new(&[Signal::SIGTERM, Signal::SIGINT, Signal::SIGHUP]) {
+        Ok(signals) => signals,
+        Err(error) => {
+            say(&format!("muelle-linux: cannot watch for signals: {error}"));
+            return ExitCode::FAILURE;
+        }
+    };
     let desktop = std::env::var("XDG_CURRENT_DESKTOP")
         .ok()
         .filter(|name| !name.is_empty())
@@ -22,8 +39,33 @@ fn main() -> std::process::ExitCode {
         "process started, version {}; desktop {desktop}",
         env!("CARGO_PKG_VERSION")
     ));
+    let code = match app::run(signals) {
+        Ok(()) => {
+            log::line("process ended");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            let text = format!("{error:#}");
+            log::line(&text);
+            // The reason must reach whoever started the dock by hand, also
+            // when stderr is a pipe or a file; the log itself then skips it.
+            if !log::echoes() {
+                say(&format!("muelle: {text}"));
+            }
+            ExitCode::FAILURE
+        }
+    };
     log::flush();
-    std::process::ExitCode::SUCCESS
+    code
+}
+
+/// Not `eprintln!`: it panics, and changes the exit code, when stderr cannot
+/// be written.
+#[cfg(target_os = "linux")]
+fn say(text: &str) {
+    use std::io::Write;
+
+    let _ = writeln!(std::io::stderr(), "{text}");
 }
 
 #[cfg(not(target_os = "linux"))]

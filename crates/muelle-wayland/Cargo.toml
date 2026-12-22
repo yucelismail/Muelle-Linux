@@ -7,5 +7,13 @@ license.workspace = true
 [lints]
 workspace = true
 
-# Linux only (plan-linux.md §7.3): dependencies go under
-# [target.'cfg(target_os = "linux")'.dependencies].
+# Linux only (plan-linux.md §7.3).
+[target.'cfg(target_os = "linux")'.dependencies]
+calloop = "0.14"
+calloop-wayland-source = "0.4"
+muelle-core.workspace = true
+# No xkbcommon: the dock takes no keyboard input yet, and leaving it out keeps
+# libxkbcommon off the build.
+smithay-client-toolkit = { version = "0.21", default-features = false, features = ["calloop"] }
+thiserror.workspace = true
+wayland-client = "0.31"

@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Builds the Linux dock from the tree and runs it apart from the user's
-# session: a private runtime directory, no session bus and no display
-# (spikes/linux/isolate.sh), and its own settings, caches, log and data under
-# <target>/linux-dev, which stay between runs. Installed applications are
-# still found. The dock and whatever it started are stopped on exit.
+# Builds the Linux dock from the tree and shows it in a nested Sway, a window
+# in the user's session. The dock itself is apart from that session: a private
+# runtime directory and no session bus (spikes/linux/isolate.sh), and its own
+# settings, caches, log and data under <target>/linux-dev, which stay between
+# runs. Installed applications are still found. Ctrl+C stops Sway, the dock
+# and whatever it started; closing the window only takes the output away.
 #
-# The dock opens no window yet; the nested compositor to show it in comes
-# with the dock surface (plan-linux.md, Phase 2).
+# Needs sway and swaymsg, and a Wayland session to show the window in.
 #
 # Usage: scripts/linux/dev.sh [arguments for muelle-linux]
 #
@@ -18,6 +18,17 @@ CALLER=$PWD
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 # shellcheck source=spikes/linux/isolate.sh
 source spikes/linux/isolate.sh
+# shellcheck source=scripts/linux/sway.sh
+source scripts/linux/sway.sh
+
+# Read before the isolation hides it. An absolute path also works with
+# another runtime directory.
+PARENT=${WAYLAND_DISPLAY:-wayland-0}
+[[ $PARENT == /* ]] || PARENT=${XDG_RUNTIME_DIR:-/run/user/$UID}/$PARENT
+[[ -S $PARENT ]] || {
+  echo "no Wayland session at $PARENT to show the window in" >&2
+  exit 1
+}
 
 # Cargo names the program it built, whatever the target folder and profile.
 BIN=$(cargo build -p muelle-linux --bin muelle-linux --profile "${PROFILE:-dev}" \
@@ -43,13 +54,15 @@ cleanup_work() { rm -rf "$WORK"; }
 ISO_CLEANUP=cleanup_work
 isolate_init "$WORK/rt"
 
+start_sway "$WORK" WLR_BACKENDS=wayland WAYLAND_DISPLAY="$PARENT"
+
 echo "log: $DEV_HOME/state/muelle/muelle.log" >&2
 # In the background: bash runs its traps only once a foreground program has
 # ended, so a TERM to this script would leave the dock running. Through bash:
 # env would take a program path with a "=" in it for one more variable.
 # Without BASH_ENV, which that bash would run first.
 # shellcheck disable=SC2016 # expanded by the inner bash
-isolated_bg env -u BASH_ENV \
+isolated_bg env -u BASH_ENV WAYLAND_DISPLAY="$DISPLAY_SOCKET" \
   XDG_CONFIG_HOME="$DEV_HOME/config" XDG_CACHE_HOME="$DEV_HOME/cache" \
   XDG_STATE_HOME="$DEV_HOME/state" XDG_DATA_HOME="$DEV_HOME/data" \
   XDG_DATA_DIRS="${XDG_DATA_HOME:-$HOME/.local/share}:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}" \

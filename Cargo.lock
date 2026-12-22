@@ -451,6 +451,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "43b32313e937c8721c9d17ee9bf60699a6402b4b7c2cb6ac1bee0ffcaa4b4e5e"
 dependencies = [
  "bitflags 2.13.2",
+ "nix",
  "polling",
  "rustix",
  "tracing",
@@ -2503,8 +2504,14 @@ dependencies = [
 name = "muelle-linux"
 version = "0.1.47"
 dependencies = [
+ "anyhow",
+ "calloop",
  "chrono",
+ "muelle-config",
+ "muelle-core",
+ "muelle-wayland",
  "muelle-xdg",
+ "rustix",
 ]
 
 [[package]]
@@ -2554,6 +2561,14 @@ dependencies = [
 [[package]]
 name = "muelle-wayland"
 version = "0.1.47"
+dependencies = [
+ "calloop",
+ "calloop-wayland-source",
+ "muelle-core",
+ "smithay-client-toolkit",
+ "thiserror 2.0.21",
+ "wayland-client",
+]
 
 [[package]]
 name = "muelle-weather"
