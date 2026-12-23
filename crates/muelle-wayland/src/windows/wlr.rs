@@ -105,18 +105,18 @@ impl Dispatch2<ZwlrForeignToplevelHandleV1, Shell> for Which {
                 }
             }
             Event::OutputEnter { output } => {
-                let number = output.id().protocol_id();
+                let output = output.id();
                 model.set_place(id, |place| match place {
-                    Place::On(outputs) if outputs.contains(&number) => {}
-                    Place::On(outputs) => outputs.push(number),
-                    _ => *place = Place::On(vec![number]),
+                    Place::On(outputs) if outputs.contains(&output) => {}
+                    Place::On(outputs) => outputs.push(output),
+                    _ => *place = Place::On(vec![output]),
                 });
             }
             Event::OutputLeave { output } => {
-                let number = output.id().protocol_id();
+                let output = output.id();
                 model.set_place(id, |place| {
                     if let Place::On(outputs) = place {
-                        outputs.retain(|other| *other != number);
+                        outputs.retain(|other| *other != output);
                     }
                 });
             }

@@ -459,12 +459,13 @@ impl Shell {
             options,
             capabilities: Capabilities::bind(&globals, &registry_state, &compositor, &qh),
             pointers: Pointers::new(SeatState::new(&globals, &qh)),
-            windows: Windows::bind(&globals, &connection, &qh),
             frames: Frames::bind(&globals, &qh),
             started: false,
             connection: connection.clone(),
             registry_state,
             output_state: OutputState::new(&globals, &qh),
+            // After the outputs, which it names for each window.
+            windows: Windows::bind(&globals, &connection, &qh),
             qh,
             handle: handle.clone(),
             compositor,
@@ -498,6 +499,8 @@ impl Shell {
     /// Runs until [`stop`](Self::stop) or until the compositor is gone, which
     /// is how a session ends and no error. Sleeps while nothing happens.
     pub fn run(mut self, event_loop: &mut EventLoop<'static, Self>) -> Result<(), Error> {
+        // What came while connecting: without an output nothing may follow.
+        self.settle();
         while !self.stopping {
             if let Err(error) = event_loop.dispatch(None, &mut self) {
                 return match self.connection.backend().last_error() {

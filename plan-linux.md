@@ -1636,7 +1636,7 @@ The dock follows the open windows and logs how many there were at the start; it 
 - **Limits:** app IDs of 256 bytes and titles of 512, cut between characters; 512 windows. Titles are not logged.
 - A window that is dragged is news only on another output, and a new title is apart from all other news.
 
-`scripts/linux/test-windows.sh` passes in headless Sway 1.11 and, with `kwin`, in virtual KWin 6.6.7 (12 cases each; CI runs only Sway). Private memory is the same after 200 and after 1,000 windows that came and went; a build that keeps the handles of closed windows grew by 68 KiB and fails.
+`scripts/linux/test-windows.sh` passes in headless Sway 1.11 and, with `kwin`, in virtual KWin 6.6.7 (13 and 12 cases; CI runs only Sway). Private memory is the same after 200 and after 1,000 windows that came and went; a build that keeps the handles of closed windows grew by 68 KiB and fails.
 
 `measure.sh`, release, 1280x720, no bus, 20 s of rest:
 

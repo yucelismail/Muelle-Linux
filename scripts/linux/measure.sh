@@ -140,6 +140,8 @@ if [[ $WINDOWS != 0 ]]; then
     echo "the windows did not open" >&2
     exit 1
   }
+  # Asked for; the compositor has yet to show them. Each run checks it.
+  sleep 0.5
 fi
 
 DOCK_ENV=()
@@ -234,6 +236,7 @@ if [[ $HOVER == 1 ]]; then
   exit
 fi
 
+storms=0
 for run in $(seq "$RUNS"); do
   rm -f "$LOG"
   started=$(date '+%F %T.%3N')
@@ -245,6 +248,11 @@ for run in $(seq "$RUNS"); do
     cat "$LOG" "$WORK/errors" >&2 || true
     exit 1
   }
+  # Docks from before this line existed do not have it.
+  if known=$(grep -m 1 -o 'windows at the start: .*' "$LOG") && [[ $known != *": $WINDOWS" ]]; then
+    echo "$known, instead of $WINDOWS" >&2
+    exit 1
+  fi
   rest=0
   if [[ $FULL == 1 || $run == "$RUNS" ]]; then rest=$REST; fi
   if [[ $rest != 0 ]]; then
@@ -268,6 +276,15 @@ for run in $(seq "$RUNS"); do
   after=$(schedule)
   echo "$started|$(grep -m 1 'dock shown' "$LOG")|$rest|$before|$after" >"$WORK/run-$run"
   cat "/proc/$DOCK/smaps" >"$WORK/smaps-$run"
+  if [[ $STORM != 0 && $rest != 0 ]]; then
+    # The next run starts without it.
+    storms=$((storms + 1))
+    storm_over() { [[ $(grep -c '^done$' "$WORK/client.out") -ge $((WINDOWS + storms)) ]]; }
+    eventually storm_over || {
+      echo "the titles do not end" >&2
+      exit 1
+    }
+  fi
   readlink "/proc/$DOCK/exe" >"$WORK/exe-$run"
   # What a program with a context on the graphics card has open or mapped.
   {

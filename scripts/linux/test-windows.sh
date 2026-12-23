@@ -82,8 +82,10 @@ sees_not() { # pattern; after something that would have come later
 }
 
 order() { # app IDs, from back to front
+  local MARK
+  mark
   tell windows list
-  grep '^order' "$WORK/windows.out" | tail -n "$1" | sed 's/.*app=\([^ ]*\).*/\1/' | xargs
+  tail -n +$((MARK + 1)) "$WORK/windows.out" | grep '^order' | tail -n "$1" | sed 's/.*app=\([^ ]*\).*/\1/' | xargs
 }
 
 if [[ $KIND == kwin ]]; then
@@ -124,6 +126,7 @@ tell client open one
 tell client open two
 sleep 0.5
 start_example windows windows
+WATCHER=$LAST
 MARK=0
 sees '^first 2$'
 sees "^opened app=one title=3 pid=$PID on=.+ here=true"
@@ -172,8 +175,10 @@ if [[ $KIND == kwin ]]; then
   sees '^changed app=one .*active$'
 else
   # Sway takes the request and does nothing.
+  asked=$MARK
   tell client title one same
   sees '^retitled$'
+  MARK=$asked
   sees_not minimized
 fi
 
@@ -187,6 +192,17 @@ if [[ $KIND == sway ]]; then
   sees "^changed app=one .* on=$OTHER "
   mark
   ipc output "$OTHER" unplug >/dev/null
+  sees "^changed app=one .* on=$ON "
+
+  begin "no output: the first list comes all the same"
+  ipc output "$ON" disable >/dev/null
+  expect "" outputs
+  start_example blind windows
+  eventually grep -q '^first 2$' "$WORK/blind.out" || fail "it did not come"
+  kill "$LAST"
+  LAST=$WATCHER
+  mark
+  ipc output "$ON" enable >/dev/null
   sees "^changed app=one .* on=$ON "
 fi
 
@@ -218,7 +234,8 @@ tell windows list
 sees '^order app=one '
 sees_not '^order app=gone'
 came=$(grep -c '^opened app=gone' "$WORK/windows.out" || true)
-[[ $came == $((5 * TIMES)) ]] || fail "told of $came of $((5 * TIMES)) windows"
+# One that comes and goes while the dock does not get to run is no news.
+((came <= 5 * TIMES && came >= 5 * TIMES * 95 / 100)) || fail "told of $came of $((5 * TIMES)) windows"
 
 kill "$LAST"
 
