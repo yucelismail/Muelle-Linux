@@ -231,7 +231,9 @@ echo "  private KiB, shm KiB, files, threads: $before, then $after; icons drawn 
 python3 - $before $after <<'PY' || fail "$before, then $after"
 import sys
 before, after = [list(map(int, sys.argv[i:i + 4])) for i in (1, 5)]
-sys.exit(not (after[0] <= before[0] + 256 and after[1:] == before[1:]))
+# What the allocator keeps differs by up to 0.8 MiB. The pictures of 20 sizes
+# are more than this limit.
+sys.exit(not (after[0] <= before[0] + 1024 and after[1:] == before[1:]))
 PY
 stop_dock
 
