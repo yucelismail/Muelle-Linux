@@ -1632,7 +1632,7 @@ Two traps for later tests. KWin's `--virtual --scale N` has no effect with a fre
 The dock follows the open windows and logs how many there were at the start; it does not show them yet. `crates/muelle-wayland/src/windows`: `model.rs` holds the rules and knows no protocol, `plasma.rs` and `wlr.rs` fill it on the dock's own connection and thread. News goes out once per round of events, and the windows from before the dock come together and marked, so that later nothing bounces for them.
 
 - **KWin:** `org_kde_plasma_window_management` 16 to 18. From 17 on the order is an object to ask for, from back to front. The current virtual desktop comes from `org_kde_plasma_virtual_desktop_management`. A new window may be told before its place: for a moment it is on no output, and not yet active.
-- **Sway, Hyprland and others:** `zwlr_foreign_toplevel_manager_v1`. No process ID, place, desktop or order; the order is the one in which windows were last active. Sway ignores requests to minimize.
+- **Sway, Hyprland and others:** `zwlr_foreign_toplevel_manager_v1`. No process ID, place, desktop or order; the order is the one in which windows were last active. Sway ignores requests to minimize, and before 1.10 it does not tell an app ID that changes later.
 - **Limits:** app IDs of 256 bytes and titles of 512, cut between characters; 512 windows. Titles are not logged.
 - A window that is dragged is news only on another output, and a new title is apart from all other news.
 
