@@ -17,6 +17,9 @@ source "$(dirname "${BASH_SOURCE[0]}")/live.sh"
 
 CONFIG=$WORK/home/muelle/config.json
 APPS=$DATA/applications
+# Not the apps and lists of this computer.
+mkdir "$WORK/empty"
+DOCK_ENV=(XDG_DATA_DIRS="$WORK/empty" XDG_CONFIG_DIRS="$WORK/empty" XDG_CURRENT_DESKTOP=)
 
 # A list in the settings file, or `none` without the file.
 listed() { # pinned or recent
@@ -32,6 +35,16 @@ PY
 scans() { grep -c 'installed apps: ' "$LOG" 2>/dev/null || true; }
 # A first icon is as wide as the empty dock, so that KWin does not show it.
 seen() { quiet_for 0.8; }
+# Until the dock has drawn it: without its dot the bar is as long as before.
+close() { # app
+  seen
+  local before
+  before=$(drawn)
+  tell "close $1"
+  # shellcheck disable=SC2329 # called by eventually
+  redrawn() { [[ $(drawn) -gt $before ]]; }
+  eventually redrawn || fail "the dock did not see $1 close"
+}
 sum() { sha256sum "$CONFIG"; }
 
 begin "the first start pins what the lists prefer, and saves it"
@@ -50,18 +63,20 @@ expect 1 scans
 tell "open blue"
 seen
 shows "blue."
-tell "close blue"
+close blue
 shows "blue"
 expect "blue" listed recent
 expect "" listed pinned
 stop_dock
 run_dock
+expect 1 scans
 shows "blue"
 expect "" listed pinned
 stop_dock
 
 begin "an app is removed and installed again, and the settings keep it"
 start_dock "$(pins red yellow)"
+expect 1 scans
 shows "red yellow"
 before=$(sum)
 mv "$APPS/yellow.desktop" "$WORK/yellow.desktop"
@@ -75,18 +90,21 @@ shows "red yellow"
 begin "many changes at once are read once"
 quiet_for 0.8
 before=$(scans)
-for ((number = 0; number < 60; number++)); do app "new$number" '#0ff'; done
+mkdir "$WORK/many"
+for ((number = 0; number < 60; number++)); do cp "$APPS/blue.desktop" "$WORK/many/new$number.desktop"; done
+cp "$WORK/many"/* "$APPS"
 expect $((before + 1)) scans
 quiet_for 0.8
 [[ $(scans) == $((before + 1)) ]] || fail "read $(($(scans) - before)) times"
 expect_idle
 
 begin "a window of no app gets its icon once the app is there"
+before=$(scans)
 tell "open late"
 shows "red yellow | program."
 app late '#00f'
 if [[ $KIND == sway ]]; then shows "red yellow | blue."; fi
-expect $((before + 2)) scans
+expect $((before + 1)) scans
 quiet_for 0.8
 tell "close late"
 expect "late" listed recent
@@ -94,10 +112,13 @@ rm "$APPS/late.desktop"
 shows "red yellow"
 
 begin "an app in a new folder"
+quiet_for 0.8
+before=$(scans)
 mkdir -p "$APPS/vendor/deep"
+expect $((before + 1)) scans
 sed 's/^Icon=.*/Icon=green/' "$WORK/yellow.desktop" >"$WORK/deep.desktop"
-sleep 0.6
 cp "$WORK/deep.desktop" "$APPS/vendor/deep/app.desktop"
+expect $((before + 2)) scans
 tell "open vendor-deep-app"
 if [[ $KIND == sway ]]; then shows "red yellow | green."; fi
 seen
@@ -106,14 +127,17 @@ expect "vendor-deep-app late" listed recent
 stop_dock
 
 begin "the whole folder goes and comes back"
-start_dock "$(pins red)"
-shows "red"
+start_dock "$(pins red yellow)"
+expect 1 scans
+shows "red yellow"
 mv "$APPS" "$WORK/away"
+expect 2 scans
 shows "gray"
 mkdir "$APPS"
 cp "$WORK/away"/*.desktop "$APPS"
-shows "red"
-expect "red" listed pinned
+expect 3 scans
+shows "red yellow"
+expect "red yellow" listed pinned
 quiet_for 0.8
 expect_idle
 stop_dock
@@ -123,10 +147,11 @@ echo '{"pinned": ["red.desktop"' >"$CONFIG"
 before=$(sum)
 run_dock
 expect 1 scans
+grep -q 'default settings used' "$LOG" || fail "the file was read"
 tell "open blue"
 seen
 shows "blue."
-tell "close blue"
+close blue
 shows "blue"
 sleep 0.3
 stop_dock
@@ -137,8 +162,7 @@ start_dock "$(pins red)"
 expect 1 scans
 tell "open blue"
 shows "red | blue."
-tell "close blue"
-shows "red | blue"
+close blue
 stop_dock
 expect "blue" listed recent
 
@@ -155,7 +179,7 @@ if [[ $KIND == kwin ]]; then
   tell "close nonsense"
   shows "red | red"
   expect "tool" listed recent
-  ! grep -q "$CLIENT" "$LOG" || fail "the process is in the log"
+  ! grep -qF -- "$CLIENT" "$LOG" "$WORK/dock.log" || fail "the process is in the log"
   stop_dock
 fi
 kill "$WINDOWS"
