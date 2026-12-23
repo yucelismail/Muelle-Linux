@@ -3,16 +3,16 @@
 use std::{
     cell::{Cell, RefCell},
     env,
+    os::fd::OwnedFd,
     rc::Rc,
     sync::Arc,
-    thread,
     time::Duration,
 };
 
 use anyhow::{Context, Result, anyhow};
 use calloop::{
-    EventLoop, LoopHandle, RegistrationToken,
-    channel::{Event, sync_channel},
+    EventLoop, Interest, LoopHandle, Mode, PostAction, RegistrationToken,
+    generic::Generic,
     ping::{PingSource, make_ping},
     signals::Signals,
     timer::{TimeoutAction, Timer},
@@ -25,7 +25,7 @@ use muelle_wayland::{
 use muelle_xdg::{BaseDirs, IconDirs, Locale};
 
 use crate::{
-    apps::{Apps, Catalog, Slot},
+    apps::{Apps, Slot},
     icon::{gallery::Gallery, process},
     label::{
         self, Text,
@@ -36,7 +36,11 @@ use crate::{
     palette::{self, Palette},
     picture::{Picture, Place, Target},
     plate::{self, Painter, Scene},
+    worker::{self, News, Worker},
 };
+
+#[cfg(feature = "dbus")]
+use calloop::channel::{Event, sync_channel};
 
 /// How long the first drawing waits for the desktop's theme. Longer would
 /// show as a late dock, shorter would often show the wrong colors first.
@@ -48,6 +52,10 @@ const DOT_ROOM: f32 = 3.0 + 4.0 + 2.0;
 
 /// How long after the last pictures every dock has been drawn with them.
 const UNUSED_AFTER: Duration = Duration::from_secs(1);
+
+/// How long nothing may happen in the folders of the apps before they are
+/// read again: a package brings many files.
+const SETTLED_AFTER: Duration = Duration::from_millis(300);
 
 /// Sizes whose picture is kept, one for each scale in use.
 const KEPT_BOXES: usize = 4;
@@ -70,12 +78,23 @@ fn show(event_loop: &mut EventLoop<'static, Shell>, signals: Signals) -> Result<
             shell.stop();
         })
         .map_err(|error| anyhow!("cannot watch for signals: {error}"))?;
-    let config = settings();
+    let path = muelle_config::default_path();
+    let (config, keep) = worker::settings(&path, log::line);
     let appearance = config.appearance;
     let desktop = Rc::new(Desktop::default());
     let dirs = BaseDirs::from_env();
     let apps = apps(&config, &dirs);
     let store = store(event_loop, apps.names())?;
+    let (work_ping, worked) = make_ping().context("cannot watch for the installed apps")?;
+    let worker = Worker::new(
+        dirs.clone(),
+        path,
+        config.clone(),
+        keep,
+        apps.lists(),
+        work_ping,
+        log::line,
+    );
     let (ping, pinged) = make_ping().context("cannot watch for icons")?;
     let icon_dirs = IconDirs::new(&dirs, env::home_dir().as_deref());
     let gallery = Gallery::new(apps.icons(), icon_dirs, ping, process::request, log::line);
@@ -84,17 +103,20 @@ fn show(event_loop: &mut EventLoop<'static, Shell>, signals: Signals) -> Result<
         apps: RefCell::new(apps),
         gallery: Rc::clone(&gallery),
         store: Rc::clone(&store),
+        worker: RefCell::new(worker),
         handle: event_loop.handle(),
         tidying: Cell::new(None),
+        settling: Cell::new(None),
     });
     show_icons(event_loop, pinged, Rc::clone(&live))?;
-    read_catalog(event_loop, dirs, Rc::clone(&live))?;
+    follow_apps(event_loop, worked, &live)?;
     // Before the compositor is asked: the answer may then be there for the
     // first drawing, which waits only a moment for it.
     #[cfg(feature = "dbus")]
     let follows = follow_theme(event_loop, appearance, Rc::clone(&desktop), &gallery)?;
     #[cfg(not(feature = "dbus"))]
     let follows = false;
+    let worker = Rc::clone(&live);
     let labels = Names {
         live: Rc::clone(&live),
         appearance,
@@ -128,6 +150,7 @@ fn show(event_loop: &mut EventLoop<'static, Shell>, signals: Signals) -> Result<
     // The event loop keeps it, so its end would not come by itself.
     gallery.borrow_mut().finish();
     store.borrow_mut().finish();
+    worker.worker.borrow_mut().finish();
     Ok(result?)
 }
 
@@ -136,9 +159,12 @@ struct Live {
     apps: RefCell<Apps>,
     gallery: Rc<RefCell<Gallery>>,
     store: Rc<RefCell<Store>>,
+    worker: RefCell<Worker>,
     handle: LoopHandle<'static, Shell>,
     /// The timer of `tidy_later`.
     tidying: Cell<Option<RegistrationToken>>,
+    /// The timer of `scan_later`.
+    settling: Cell<Option<RegistrationToken>>,
 }
 
 impl Live {
@@ -164,12 +190,63 @@ impl Live {
         self.tidying.set(timer.ok());
     }
 
+    /// Reads the installed apps once nothing more happens to them.
+    fn scan_later(self: &Rc<Self>) {
+        if let Some(timer) = self.settling.take() {
+            self.handle.remove(timer);
+        }
+        let live = Rc::clone(self);
+        let timer = Timer::from_duration(SETTLED_AFTER);
+        let timer = self.handle.insert_source(timer, move |_, (), _| {
+            live.settling.set(None);
+            live.worker.borrow_mut().scan();
+            TimeoutAction::Drop
+        });
+        self.settling.set(timer.ok());
+    }
+
+    /// Takes what the worker has found out. Returns whether the docks have
+    /// other items now, as `follow`.
+    fn take_work(self: &Rc<Self>, windows: &Windows) -> bool {
+        let all = self.worker.borrow_mut().take_news();
+        let mut changed = false;
+        for news in all {
+            let mut apps = self.apps.borrow_mut();
+            changed |= match news {
+                News::Catalog(catalog, first) => {
+                    let again = apps.set_catalog(*catalog);
+                    if let Some(lists) = first {
+                        apps.set_lists(lists);
+                        self.worker.borrow_mut().saved(apps.lists());
+                    }
+                    drop(apps);
+                    if again {
+                        // The memory of the one before is free.
+                        self.tidy_later();
+                    }
+                    true
+                }
+                News::NoCatalog => {
+                    apps.give_up();
+                    true
+                }
+                News::Process(window, pid, process) => apps.set_process(window, pid, process),
+            };
+        }
+        changed && self.follow(windows)
+    }
+
     /// Takes the open windows. Returns whether the docks have other items
     /// now; they are then to be arranged anew before anything is drawn.
     fn follow(self: &Rc<Self>, windows: &Windows) -> bool {
         let windows = windows.iter();
-        let windows = windows.map(|(id, window)| (id.number(), window.app_id.as_str()));
+        let windows = windows.map(|(id, window)| (id.number(), window.app_id.as_str(), window.pid));
         let changed = self.apps.borrow_mut().follow(windows);
+        let asks = self.apps.borrow_mut().take_asks();
+        let mut worker = self.worker.borrow_mut();
+        worker.ask(asks);
+        worker.save(self.apps.borrow().lists());
+        drop(worker);
         if changed {
             let apps = self.apps.borrow();
             let (mut gallery, mut store) = (self.gallery.borrow_mut(), self.store.borrow_mut());
@@ -197,41 +274,36 @@ fn apps(config: &Config, dirs: &BaseDirs) -> Apps {
     apps
 }
 
-/// Reads all installed apps on a thread of its own, which then ends. Until
-/// they are there, the docks show only what is pinned and what was used last.
-fn read_catalog(
+/// Has all installed apps read, now and whenever they change. Until they are
+/// there, the docks show only what is pinned and what was used last.
+fn follow_apps(
     event_loop: &EventLoop<'static, Shell>,
-    dirs: BaseDirs,
-    live: Rc<Live>,
+    worked: PingSource,
+    live: &Rc<Live>,
 ) -> Result<()> {
-    let (sender, catalogs) = sync_channel(1);
+    let news = Rc::clone(live);
     event_loop
         .handle()
-        .insert_source(catalogs, move |event, (), shell| {
-            match event {
-                Event::Msg(catalog) => {
-                    live.apps.borrow_mut().set_catalog(catalog);
-                }
-                // The end of the thread; it may have come to nothing.
-                Event::Closed => live.apps.borrow_mut().give_up(),
-            }
-            if live.follow(shell.windows()) {
+        .insert_source(worked, move |(), (), shell| {
+            if news.take_work(shell.windows()) {
                 shell.rearrange();
             }
         })
         .map_err(|error| anyhow!("cannot watch for the installed apps: {error}"))?;
-    let work = move || {
-        let path = env::var_os("PATH").unwrap_or_default();
-        let entries = muelle_xdg::installed(&dirs, &Locale::from_env());
-        let catalog = Catalog::all(&entries, &path);
-        log::line(&format!("installed apps: {}", catalog.len()));
-        // An error means that the dock is about to end.
-        let _ = sender.send(catalog);
-    };
-    let thread = thread::Builder::new().name("muelle-apps".into());
-    if let Err(error) = thread.spawn(work) {
-        log::line(&format!("no thread for the installed apps: {error}"));
+    if let Some(inotify) = live.worker.borrow().inotify() {
+        let live = Rc::clone(live);
+        let source: Generic<Arc<OwnedFd>> = Generic::new(inotify, Interest::READ, Mode::Level);
+        event_loop
+            .handle()
+            .insert_source(source, move |_, _, _| {
+                if live.worker.borrow().noticed() {
+                    live.scan_later();
+                }
+                Ok(PostAction::Continue)
+            })
+            .map_err(|error| anyhow!("cannot watch the folders of the apps: {error}"))?;
     }
+    live.worker.borrow_mut().scan();
     Ok(())
 }
 
@@ -543,17 +615,6 @@ fn describe(theme: &muelle_desktop::Theme) -> String {
     )
 }
 
-/// A file that cannot be read must not keep the dock from starting; it is
-/// left as it is for repair.
-fn settings() -> Config {
-    muelle_config::load(&muelle_config::default_path())
-        .unwrap_or_else(|error| {
-            log::line(&format!("default settings used: {error}"));
-            None
-        })
-        .unwrap_or_default()
-}
-
 /// Space is reserved even when the settings hide the dock: hiding comes with
 /// Phase 4 (plan-linux.md §11), and until then the dock is always there.
 fn placement(config: &Config, slots: &[Slot], output: Option<&str>) -> Placement {
@@ -595,6 +656,7 @@ mod tests {
     use std::ffi::OsStr;
 
     use super::*;
+    use crate::apps::Lists;
 
     /// What the desktop says about itself reaches the look, and only what
     /// changes it counts as a change.
@@ -643,6 +705,16 @@ mod tests {
                 .map_err(std::io::Error::other)?
                 .handle(),
             tidying: Cell::new(None),
+            settling: Cell::new(None),
+            worker: RefCell::new(Worker::new(
+                BaseDirs::new(|_| None, None),
+                "/nonexistent".into(),
+                Config::default(),
+                worker::Keep::Never,
+                Lists::default(),
+                make_ping()?.0,
+                log::line,
+            )),
         }))
     }
 
