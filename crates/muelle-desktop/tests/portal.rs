@@ -205,6 +205,11 @@ impl Watcher {
         self.themes.recv_timeout(SHORT) == Err(mpsc::RecvTimeoutError::Timeout)
     }
 
+    /// Whether it has not even tried to read.
+    fn idle(&self) -> bool {
+        self.silent() && self.unread.try_recv().is_err() && self.lines.try_recv().is_err()
+    }
+
     /// The next line that this watcher has written.
     fn line(&self) -> Result<String, mpsc::RecvTimeoutError> {
         self.lines.recv_timeout(LONG)
@@ -263,10 +268,49 @@ fn kdes_own_signal_for_new_icons_is_heard() -> TestResult {
     let mut settings = bus.service(&["org.example.Settings"])?;
     settings.tell("icons")?;
     assert_eq!(watcher.next()?.icon_theme, "Yaru");
-    // Without a portal there is nothing to read, and none is started.
     portal.quit()?;
+    // The bus may still have to notice that.
+    thread::sleep(SHORT);
     settings.tell("icons")?;
-    assert!(watcher.silent());
+    assert!(watcher.idle());
+    Ok(())
+}
+
+#[test]
+fn without_a_portal_new_icons_cause_no_reading() -> TestResult {
+    let bus = TestBus::start("icons-alone")?;
+    let watcher = bus.watch()?;
+    watcher.unread.recv_timeout(LONG)?;
+    watcher.line()?;
+    let mut settings = bus.service(&["org.example.Settings"])?;
+    settings.tell("icons")?;
+    assert!(watcher.idle());
+    // One that comes is still seen.
+    let mut portal = bus.portal()?;
+    portal.tell(&format!("set {KDE_ICONS} Yaru"))?;
+    while watcher.next()?.icon_theme != "Yaru" {}
+    Ok(())
+}
+
+/// Any program can send the signal, as often as it likes.
+#[test]
+fn a_flood_of_signals_is_a_few_readings() -> TestResult {
+    let bus = TestBus::start("flood")?;
+    let mut portal = bus.portal()?;
+    let watcher = bus.watch()?;
+    watcher.next()?;
+    let mut settings = bus.service(&["org.example.Settings"])?;
+    let before = portal.reads()?;
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(1) {
+        settings.tell("icons")?;
+    }
+    portal.tell(&format!("put {KDE_ICONS} Yaru"))?;
+    settings.tell("icons")?;
+    assert_eq!(watcher.next()?.icon_theme, "Yaru");
+    let most = start.elapsed().as_millis() / 100 + 2;
+    let reads = portal.reads()? - before;
+    assert!(reads as u128 <= most, "{reads} readings, {most} at most");
     Ok(())
 }
 

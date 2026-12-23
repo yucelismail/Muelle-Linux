@@ -59,7 +59,7 @@ impl Frames {
 
 #[cfg(feature = "frame-times")]
 mod on {
-    use std::time::Instant;
+    use std::time::{Duration, Instant};
 
     use smithay_client_toolkit::{
         dispatch2::Dispatch2,
@@ -156,14 +156,18 @@ mod on {
 
         pub fn committed(&mut self) {
             if let Some(since) = self.since.take() {
-                self.spent.push(micros(since));
+                self.spent.push(micros(since.elapsed()));
             }
         }
 
-        /// The dock has committed what these motions changed.
+        /// The dock has committed what these motions changed. With
+        /// magnification off, or when the theme changes meanwhile, that may be
+        /// nothing: then they count all the same.
         pub fn answered(&mut self, motion: &mut Motion) {
-            self.first_motion.extend(motion.first.map(micros));
-            self.last_motion.extend(motion.last.map(micros));
+            let now = Instant::now();
+            let waited = |since| micros(now.duration_since(since));
+            self.first_motion.extend(motion.first.map(waited));
+            self.last_motion.extend(motion.last.map(waited));
             motion.forget();
         }
 
@@ -199,8 +203,8 @@ mod on {
         }
     }
 
-    fn micros(since: Instant) -> u32 {
-        u32::try_from(since.elapsed().as_micros()).unwrap_or(u32::MAX)
+    fn micros(time: Duration) -> u32 {
+        u32::try_from(time.as_micros()).unwrap_or(u32::MAX)
     }
 
     fn summary(times: &[u32]) -> Option<String> {

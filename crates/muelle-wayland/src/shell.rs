@@ -1008,7 +1008,7 @@ impl Shell {
             if due || label != Change::None {
                 dock.layer.commit();
             }
-            if label != Change::None {
+            if label == Change::Ready {
                 frames.answered(&mut dock.motion);
             } else if !dock.waiting {
                 dock.motion.forget();

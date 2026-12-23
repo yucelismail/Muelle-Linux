@@ -183,7 +183,7 @@ print(*(round(int(side) / float(sys.argv[2])) for side in (width, height)))' "$1
   wait "$DOCK"
   grep -q "buffer .* $3" "$LOG" || echo "not drawn as $3"
   echo "$1 at $2, $3: $(grep -o 'frame times: .*' "$LOG" || echo 'nothing measured: build with --features frame-times')"
-  echo "  $(grep -o 'motion to commit: .*' "$LOG" || true)"
+  grep -o 'motion to commit: .*' "$LOG" | sed 's/^/  /' || true
   # shellcheck disable=SC2086 # two numbers each
   python3 - "$SWEEP" $before $after <<'PY'
 import sys
@@ -333,6 +333,6 @@ row("Wake-ups at rest", f"{statistics.median(r[1] for r in rests):.0f} (max {max
 names = max((line.split(",") for line in threads), key=len)
 row("Threads (most seen)", f"{len(names)} ({', '.join(names)})", "<= 6")
 row("Open files", f"{statistics.median(files):.0f}", "<= 64")
-row("Graphics card", "not used" if not max(gpu) else f"{max(gpu)} files", "no memory on it")
+row("Graphics card", "not used" if not max(gpu) else f"{max(gpu)} open or mapped", "no memory on it")
 row("Program", f"{size / 2**20:.2f} MiB", "< 8 MB (7.63 MiB)")
 PY

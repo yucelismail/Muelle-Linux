@@ -194,6 +194,46 @@ stop_dock
 ipc output "$second" unplug >/dev/null
 expect "$FIRST" outputs
 
+begin "an output comes and goes 20 times: nothing piles up"
+# At another scale each time, for which icons and names are drawn anew.
+at_scale() { grep -c "dock .* at $1, buffer" "$LOG" || true; }
+come_and_go() { # times
+  local count drawn scale
+  for count in $(seq "$1"); do
+    printf -v scale '%d.%02d' $((1 + count / 20)) $((count % 20 * 5))
+    scale=${scale%0} scale=${scale%.0}
+    drawn=$(at_scale "$scale")
+    ipc create_output >/dev/null
+    eventually two_outputs || fail "no second output"
+    second=$(outputs | tr ' ' '\n' | grep -vx "$FIRST")
+    ipc output "$second" scale "$scale" >/dev/null
+    more() { (($(at_scale "$scale") > drawn)); }
+    eventually more || fail "not drawn at $scale"
+    expect "red blue" colors "$second"
+    ipc output "$second" unplug >/dev/null
+    expect "$FIRST" outputs
+  done
+  expect_clean
+  # Longer than what is no longer used is kept.
+  sleep 1.5
+}
+start_dock "$(pins red blue)"
+expect 1 ready
+# The memory for the largest scale stays, so each comes once before.
+come_and_go 20
+before=$(held) sets=$(ready)
+come_and_go 20
+after=$(held) sets=$(($(ready) - sets))
+echo "  private KiB, shm KiB, files, threads: $before, then $after; icons drawn $sets times"
+((sets >= 20)) || fail "icons drawn only $sets times"
+# shellcheck disable=SC2086 # four numbers each
+python3 - $before $after <<'PY' || fail "$before, then $after"
+import sys
+before, after = [list(map(int, sys.argv[i:i + 4])) for i in (1, 5)]
+sys.exit(not (after[0] <= before[0] + 256 and after[1:] == before[1:]))
+PY
+stop_dock
+
 begin "40 icons, one file"
 for number in {0..39}; do
   sed -i '/^Icon=/d; $a Icon=red' "$DATA/applications/$number.desktop"

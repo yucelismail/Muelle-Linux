@@ -8,7 +8,11 @@
 //! KDE's portal has a new icon theme at once, but does not tell it (6.6.7).
 //! So the signal that KDE's own programs use for it is heard too.
 
-use std::{future::Future, io, thread, time::Duration};
+use std::{
+    future::Future,
+    io, thread,
+    time::{Duration, Instant},
+};
 
 use async_io::Timer;
 use futures_lite::{
@@ -37,6 +41,9 @@ const KDE_ICONS: &str = "org.kde.KIconLoader";
 const WAITING: usize = 8;
 /// The longest wait for one answer.
 const PATIENCE: Duration = Duration::from_secs(5);
+/// Between two readings: any program can send the signal for new icons, as
+/// often as it likes.
+const PACE: Duration = Duration::from_millis(100);
 
 /// Calls `on_theme` with the desktop's theme, and again after each change,
 /// on a thread of its own; with `None` when it cannot be read, such as
@@ -92,6 +99,7 @@ async fn read_and_wait(
         messages: MessageStream::from(connection),
         stale: true,
         running: true,
+        told: false,
     };
     for rule in rules() {
         let path = "/org/freedesktop/DBus";
@@ -111,9 +119,18 @@ async fn read_and_wait(
     // needed before some other program starts it.
     let mut flags = None;
     let mut last = None;
+    let mut read: Option<Instant> = None;
     loop {
         news.gather().await?;
+        if let Some(rest) = read.and_then(|read| PACE.checked_sub(read.elapsed())) {
+            news.during(Timer::after(rest)).await?;
+            // The portal may have ended meanwhile.
+            if !news.stale {
+                continue;
+            }
+        }
         news.stale = false;
+        news.told = false;
         let answer = portal.call_with_flags::<_, _, Settings>(
             "ReadAll",
             flags.into_iter().collect(),
@@ -130,10 +147,17 @@ async fn read_and_wait(
             }
             Err(error) if lost(&error) => return Err(error),
             Err(error) => {
+                // Nobody tells of a portal that was never there. A newer word
+                // from the bus counts more than this answer.
+                if absent(&error) && !news.told {
+                    news.running = false;
+                    news.stale = false;
+                }
                 on_theme(None);
                 log(&format!("cannot read the desktop's theme: {error}"));
             }
         }
+        read = Some(Instant::now());
         while !news.stale {
             news.next().await?;
         }
@@ -169,6 +193,8 @@ struct News {
     stale: bool,
     /// Whether the portal runs, as far as is known.
     running: bool,
+    /// The bus has said so since the last reading began.
+    told: bool,
 }
 
 impl News {
@@ -199,6 +225,7 @@ impl News {
             (Some(BUS), Some("NameOwnerChanged")) if sender == Some(BUS) => {
                 let body = message.body();
                 if let Ok((PORTAL, _, owner)) = body.deserialize::<(&str, &str, &str)>() {
+                    self.told = true;
                     self.running = !owner.is_empty();
                     self.stale = self.running;
                 }
@@ -237,6 +264,17 @@ impl News {
 /// Whether the bus is gone, and not only an answer late.
 fn lost(error: &zbus::Error) -> bool {
     matches!(error, zbus::Error::InputOutput(error) if error.kind() != io::ErrorKind::TimedOut)
+}
+
+/// Whether nobody has the portal's name.
+fn absent(error: &zbus::Error) -> bool {
+    let zbus::Error::MethodError(name, ..) = error else {
+        return false;
+    };
+    matches!(
+        name.as_str(),
+        "org.freedesktop.DBus.Error.ServiceUnknown" | "org.freedesktop.DBus.Error.NameHasNoOwner"
+    )
 }
 
 fn closed() -> zbus::Error {

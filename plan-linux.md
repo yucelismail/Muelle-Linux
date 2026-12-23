@@ -1086,7 +1086,7 @@ Decision: accepted, with a condition on `zbus`. Its first use (Phase 2, the port
 Alternatives: `zbus` inside the UI loop; libdbus or sd-bus bindings (a C library, less code of our own in the process).
 Consequences: one measurement gate in Phase 2.
 Result (2026-12-22): confirmed. With `zbus` the dock uses 1.5 MiB more private memory, two more threads (its own and the one of `async-io`), five more open files and a program 1.38 MiB larger; no CPU time and no wake-ups at rest (§20). The program is the tight one: 1.45 of the 1.5 MB that were set as its limit. Measured again with the complete dock at the end of Phase 2.
-Result (2026-12-23): confirmed with the complete dock, against a build without `zbus`: 1.62 MiB more private memory, two more threads, five more open files, a program 1.40 MB larger, no CPU time and no wake-ups at rest (§20).
+Result (2026-12-23): confirmed with the complete dock, against a build without `zbus`: 1.67 MiB more private memory, two more threads, five more open files, a program 1.40 MB larger, no CPU time and no wake-ups at rest (§20).
 Status: accepted
 
 ### D-06 — One workspace, binary `muelle-linux` (2026-12-18, Linux port)
@@ -1135,7 +1135,7 @@ Status: accepted
 Context: icon files come from any installed program. resvg has no limit of time or memory, and the dock is built with `panic = "abort"`, so one file could end it.
 Decision: (1) SVG and PNG files are drawn by the dock's own program, started again with an argument that is not documented: 512 MiB of address space and 2 s of CPU time (or less, where the dock itself has less), 3 s in all, an empty environment, ended with the dock. Only pixels of exactly the expected size are taken. (2) resvg without text, fonts and compressed files; nothing outside of the file is read. (3) An app that is not installed (`TryExec` and `Exec` are both checked) has no place in the dock; the settings keep it. (4) No cache on disk for now: 12 icons are there after 0.1 s without one. It comes if 12 icons take more than 500 ms or 40 more than 1 s on a computer that is not slowed down, or if the gray boxes disturb in a real session. (5) At rest, with 12 icons at 4K/2x, private memory without the program's own file stays within 3.0 MiB, and all of it within 7 MiB.
 Alternatives: a thread in the dock (less code, but a file can end the dock); a second program for the drawing (less of the program mapped, but two files that must match); the limit of 6 MiB for everything that was planned first (the pages of the program file, about 3.5 MiB, move by half a MiB from start to start, whatever the code does).
-Result (2026-12-23): the gray boxes did not disturb in a real Plasma session, so there is still no cache. At 4K/2x the dock has 2.77 MiB without the program's own file and 6.14 MiB in all without a session bus, as the limits were set, and 2.89 and 7.10 MiB with bus and portal (§20).
+Result (2026-12-23): the gray boxes did not disturb in a real Plasma session, so there is still no cache. At 4K/2x the dock has 2.77 MiB without the program's own file and 6.08 MiB in all without a session bus, as the limits were set, and 2.89 and 7.15 MiB with bus and portal (§20).
 Consequences: 26 new packages, for the Linux dock only, and 1.7 MiB more program. Each icon costs a process of about 4 ms per size in use. Icons and apps that are installed later are seen at the next start, or for icons with the next theme.
 Status: accepted
 
@@ -1387,10 +1387,10 @@ Release build with everything in it, synced with 0.1.49; 12 real icons and names
 
 | Row of §10.1 | 1080p/1x, 60 Hz | 4K/2x, 144 Hz | Limit |
 |---|---|---|---|
-| Private memory / PSS, without shm | 5.59 / 5.61 MiB | 7.10 / 7.12 MiB | 16 / 25 MB (15.3 / 23.8 MiB) |
+| Private memory / PSS, without shm | 5.59 / 5.61 MiB | 7.15 / 7.17 MiB | 16 / 25 MB (15.3 / 23.8 MiB) |
 | CPU and wake-ups in 30 s of rest | 0, 0 | 0, 0 | 0, 0 |
 | Frame p99 | 1.66 ms | 4.06 ms | 4 / 6.9 ms |
-| First motion to commit, p50 / p99, highest run | 16.2 / 16.8 ms | 6.7 / 8.3 ms | 16.7 / 18.3 and 6.9 / 10.9 ms |
+| First motion to commit, p50 / p99, highest run | 16.2 / 16.8 ms | 6.7 / 8.3 ms | 16.7 / 18.3 and 6.9 / 11.0 ms |
 | Last motion to commit, p99, highest run | 3.3 ms | 6.0 ms | 16.7 / 6.9 ms |
 | Late frames | 0 | 0 | |
 | First frame, median of 15 / most | 59 / 75 ms | | 250 ms |
@@ -1404,11 +1404,11 @@ The gate of D-05, at 4K/2x: a build without `zbus` against the complete one.
 
 | | Without `zbus` | With it, no bus | With it, bus and portal | Difference | Limit |
 |---|---|---|---|---|---|
-| Private memory | 5.48 MiB | 6.14 MiB | 7.10 MiB | +1.62 MiB | +3 MB |
+| Private memory | 5.48 MiB | 6.08 MiB | 7.15 MiB | +1.67 MiB | +3 MB |
 | without the program's own file | 2.77 MiB | 2.77 MiB | 2.89 MiB | +0.12 MiB | |
 | Threads / open files | 2 / 11 | 2 / 11 | 4 / 16 | +2 / +5 | +2 / 64 in all |
 | CPU and wake-ups in 30 s of rest | 0, 0 | 0, 0 | 0, 0 | 0 | 0 |
-| Program | 4.95 MiB | 6.28 MiB | 6.28 MiB | +1.34 MiB (1.40 MB) | +1.5 MB |
+| Program | 4.95 MiB | 6.28 MiB | 6.28 MiB | +1.40 MB | +1.5 MB |
 
 A real session of Plasma 6.6.7, on the laptop's own display, 1920x1080, 144 Hz:
 
@@ -1419,9 +1419,9 @@ A real session of Plasma 6.6.7, on the laptop's own display, 1920x1080, 144 Hz:
 | Frame p99 / motion to commit p99, first and last | 1.44 / 4.59 and 4.41 ms |
 | Threads / open files / GPU | 4 / 16 / not opened |
 
-By eye there: place, icons, cursor, smooth growth, still ends of the bar, names that keep up, blur and clean corners in all four materials, sharp at 1.25x, and the left and right edges. `wp_presentation` reported 386 late frames beside 2473 shown: together 2859 refreshes in 19.9 s, so the pointer moved 125 times a second on a screen that refreshes 144 times, and nothing is drawn where nothing moved.
+By eye there: place, icons, cursor, smooth growth, still ends of the bar, names that keep up, blur and clean corners in all four materials, sharp at 1.25x, and the left and right edges. By `wp_presentation` 386 of the 2473 frames came late, that is, after a gap. If each gap was one refresh, these are 2859 refreshes or 19.9 s of motion, 125 frames a second: what a mouse that reports 125 times a second gives on a screen that refreshes 144 times, because nothing is drawn where nothing moved. The rate of that mouse was not measured.
 
-In a virtual KWin 6.6.7 with two outputs, 1x and 1.25x: a dock on each, right by eye at rest and magnified, no wake-ups, and after 8 times off and on the same memory, files and threads, and the same picture to the pixel. With KDE's real portal the dock followed light, dark and the icon theme. In headless Sway an output that comes and goes 20 times leaves nothing behind (`test-headless.sh`).
+In a virtual KWin 6.6.7 with two outputs, 1x and 1.25x: a dock on each, right by eye at rest and magnified, no wake-ups, and after 8 times off and on the same memory, files and threads, and the same picture to the pixel. With KDE's real portal the dock followed light, dark and the icon theme. In headless Sway an output that comes and goes 20 times, at 20 scales, leaves nothing behind once each scale has been there (`test-icons.sh`). The memory for the largest scale stays until the dock ends: with two icons 1.7 MiB of shm instead of 0.2, and about 2.8 MiB of private memory.
 
 Not tested:
 
@@ -1471,7 +1471,7 @@ Known limits: a panel that opens later is seen only when the output changes. Swa
 `muelle-desktop` reads light or dark, accent, contrast and the icon theme from the settings portal with one `ReadAll`, and again after each change. The bar is light or dark; the other three are only logged until something uses them. The appearance chosen in the settings wins. Without a preference, a portal or a bus the dock is dark, as on Windows.
 
 - **Signals.** The value in `SettingChanged` is not used: the portal joins several backends and passes on the signal of one whose value another one overrides. It only means "read again"; signals that arrive together become one reading, or a few. Signals sent to the dock alone, which any program can do, are ignored unless they come from the bus itself.
-- **Icon theme.** KDE's portal (6.6.7) has a new icon theme at once, but does not tell it. So the dock also hears `org.kde.KIconLoader` `iconChanged`, which KDE's own programs send, and then reads the portal again. Not a standard key: `org.kde.kdeglobals.Icons` `Theme`, else `org.gnome.desktop.interface` `icon-theme`, else `hicolor`. A name longer than 255 bytes, more than a folder can have, counts as none.
+- **Icon theme.** KDE's portal (6.6.7) has a new icon theme at once, but does not tell it. So the dock also hears `org.kde.KIconLoader` `iconChanged`, which KDE's own programs send, and then reads the portal again. Any program can send that signal, so there are 100 ms between two readings, and none without a portal. Not a standard key: `org.kde.kdeglobals.Icons` `Theme`, else `org.gnome.desktop.interface` `icon-theme`, else `hicolor`. A name longer than 255 bytes, more than a folder can have, counts as none.
 - **Portal.** Only the first reading may start it. An answer is waited for 5 s, on the D-Bus thread; the first drawing waits at most 50 ms (see "The plate"). If the portal ends, the last theme stays; if it comes back, it is read again. If the bus ends, so does the D-Bus thread; the one of `async-io` stays, asleep.
 - **Threads.** `zbus` connects to a socket on a thread of the `blocking` crate, which then stays and wakes up twice a second. The dock connects itself and passes the socket on, which avoids that thread. Later services must not bring it back; the check at rest in `test-theme.sh` would show it.
 
