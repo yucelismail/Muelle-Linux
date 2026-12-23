@@ -213,6 +213,7 @@ come_and_go() { # times
     ipc output "$second" unplug >/dev/null
     expect "$FIRST" outputs
   done
+  expect_clean
   # Longer than what is no longer used is kept.
   sleep 1.5
   expect_clean

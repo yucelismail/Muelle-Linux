@@ -487,6 +487,18 @@ fn a_portal_that_does_not_answer_is_given_up() -> TestResult {
     Ok(())
 }
 
+/// The text is kept, to know the same failure again.
+#[test]
+fn a_long_failure_is_cut() -> TestResult {
+    let bus = TestBus::start("long")?;
+    let mut portal = bus.portal()?;
+    portal.tell("fail 1000000")?;
+    let line = bus.watch()?.line()?;
+    assert!(line.ends_with("xxx"), "{line:.300}");
+    assert!(line.len() < 400, "{} bytes", line.len());
+    Ok(())
+}
+
 #[test]
 fn a_portal_is_started_once_and_not_again() -> TestResult {
     let folder = env::temp_dir().join(format!("muelle-started-{}", std::process::id()));

@@ -41,6 +41,8 @@ const KDE_ICONS: &str = "org.kde.KIconLoader";
 const WAITING: usize = 8;
 /// The longest wait for one answer.
 const PATIENCE: Duration = Duration::from_secs(5);
+/// How much of the text of an error counts, in characters.
+const LONGEST_ERROR: usize = 256;
 /// Between two readings: any program can send the signal for new icons, as
 /// often as it likes.
 const PACE: Duration = Duration::from_millis(100);
@@ -155,7 +157,8 @@ async fn read_and_wait(
                     news.running = false;
                     news.stale = false;
                 }
-                let error = error.to_string();
+                // It is kept, and the text may be any program's.
+                let error: String = error.to_string().chars().take(LONGEST_ERROR).collect();
                 if failure.as_ref() != Some(&error) {
                     on_theme(None);
                     log(&format!("cannot read the desktop's theme: {error}"));

@@ -10,6 +10,7 @@
 //! - `tell ...`: only tells, so that the signal lies.
 //! - `hold`: `ReadAll` takes its answer, but does not send it.
 //! - `release`: sends what was held.
+//! - `fail LENGTH`: from now on `ReadAll` fails, with a text of that length.
 //! - `reads`: answers with the number of `ReadAll` calls so far.
 //! - `starters`: how many of them would have started a portal that was not
 //!   there.
@@ -60,6 +61,8 @@ mod linux {
         reads: usize,
         starters: usize,
         held: bool,
+        /// The text of the error to answer with.
+        failure: Option<String>,
         waiting: Vec<Waker>,
     }
 
@@ -78,7 +81,7 @@ mod linux {
             &self,
             namespaces: Vec<String>,
             #[zbus(header)] header: Header<'_>,
-        ) -> Settings {
+        ) -> zbus::fdo::Result<Settings> {
             let starts = !header.primary().flags().contains(Flags::NoAutoStart);
             let answer = {
                 let mut state = self.state();
@@ -100,7 +103,10 @@ mod linux {
                 }
             })
             .await;
-            answer
+            match self.state().failure.clone() {
+                Some(text) => Err(zbus::fdo::Error::Failed(text)),
+                None => Ok(answer),
+            }
         }
     }
 
@@ -142,6 +148,10 @@ mod linux {
                 }
                 ["hold"] => {
                     portal.state().held = true;
+                    answer("done")?;
+                }
+                ["fail", length] => {
+                    portal.state().failure = Some("x".repeat(length.parse()?));
                     answer("done")?;
                 }
                 ["release"] => {
