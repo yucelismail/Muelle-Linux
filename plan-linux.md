@@ -1652,9 +1652,9 @@ Not tried: Hyprland, a real Plasma session, and two outputs in KWin.
 
 #### The live dock (2026-12-23)
 
-Open apps have a place and a dot, and closed ones stay as the last used until the dock ends. The order and the separators are those of Windows (`current_entries`), with `show_indicators`, `show_recents` and `separate_pinned`. `apps/dock-linux/src/apps.rs` makes one list out of `Roster`, the installed apps and the windows; layout, drawing and labels all follow it.
+Open apps have a place and a dot, and closed ones stay as the last used. The order and the separators are those of Windows (`current_entries`), with `show_indicators`, `show_recents` and `separate_pinned`. `apps/dock-linux/src/apps.rs` makes one list out of `Roster`, the installed apps and the windows; layout, drawing and labels all follow it.
 
-- **Which app:** `AppMatcher`, by app ID or the class of an X11 window. All installed apps are read once, on a thread that then ends; until then the dock has only what is pinned and what the settings list as used last, and the first frame does not wait. A window of no app has the icon `application-x-executable` and its app ID for a name (D-16), and is not remembered once it closes. Neither is one whose entry says `NoDisplay`, or whose program is gone.
+- **Which app:** `AppMatcher`, by app ID or the class of an X11 window. All installed apps are read on a thread that then ends, and again when they change (see below); until then the dock has only what is pinned and what the settings list as used last, and the first frame does not wait. A window of no app has the icon `application-x-executable` and its app ID for a name (D-16), and is not remembered once it closes. Neither is one whose entry says `NoDisplay`, or whose program is gone.
 - **A new list:** `Shell::rearrange` asks for the placement of each dock again. No dock is drawn between the new list and the layout for it. A pointer that rests on the dock keeps its place on the screen while the bar changes around its middle. Between the request for a new size and its first picture, places of the pointer do not count: they may be for either size. One that came meanwhile counts once the picture is there.
 - **Pictures** are kept by the name of the icon, and labels by their text, instead of by number: only what is new is drawn, once and in the size of the new list, and what is gone is dropped. A name that cannot be drawn no longer ends the others; only a missing font or fontconfig does (D-19).
 - **Memory:** a second after the last picture or the last change of the list the dock lets go of sizes and scales it no longer shows, and calls `malloc_trim` (§5.7). Without it glibc kept about twice as much after apps had come and gone.
@@ -1677,7 +1677,24 @@ The first frame comes after 45 ms (52 before this part), and frames of magnifica
 
 Open: a new size takes a commit of its own before its picture. From the code, Sway may place the old picture for the new size for the 3 ms or so between them, so that the dock could be shown beside its place for one frame when an app opens. This was not seen, and not tried in KWin.
 
-Not tried: Hyprland and a real Plasma session. An app that is installed while the dock runs is not known yet.
+Not tried: Hyprland and a real Plasma session.
+
+#### Apps that come and go, and the settings (2026-12-24)
+
+The dock notices apps that are installed or removed, saves what it changes, and pins something on the first start. What takes long is done by one thread (`apps/dock-linux/src/worker.rs`), which is only there while it has work: reading the desktop entries and `/proc`, and writing the settings.
+
+- **Installed and removed apps:** inotify on every `applications` folder and those below it, 64 at most. For a folder that is not there, the nearest one above it is watched for its name only. The dock reads all entries again 300 ms after the last change. The worker sets the watches before it reads, so that nothing falls between the two.
+- **An app that is gone is hidden, not forgotten:** an update takes its entry away for a moment. A last used app leaves the settings only when another one needs its place.
+- **Whose window:** if the app ID says nothing, the worker reads the program and up to 8 KiB of the command line of the window's process. Only KWin tells the process. Until the answer the window is shown as one of no app. Nothing of it is logged.
+- **Saved:** `pinned`, `groups` and `recent`, when they change, into the file as it is then; other settings are not touched. If it fails it is tried once more, and again with the next change and at the end of the dock.
+- **A file that cannot be read** stays as it is, unlike on Windows, where it is set aside (`muelle_config::update_intact`). If that was so at the start, nothing is saved until the dock starts again: its empty lists would replace those of the repaired file.
+- **First start,** only without a settings file: the browser, the file manager and the terminal that the lists of the user, the distribution or the desktop name first (`mimeapps.list`, `xdg-terminals.list`), else one by its category.
+
+`scripts/linux/test-apps.sh` passes in headless Sway 1.11 (9 cases) and in virtual KWin 6.6.7 (10).
+
+Measured with `measure.sh`, 6 icons and 30 windows, before and after: 4.78 and 4.70 MiB of private memory (1.31 and 1.28 without the program's own file), no CPU time and no wake-ups in 20 s of rest, 35 and 34 ms to the first frame, 2 threads. The program grows from 6.53 to 6.63 MiB, and two more files are open. In `test-apps.sh` the event loop is busy for 0.38 ms at most in a round without drawing, new lists of apps included.
+
+Open: a settings file that is a symbolic link is replaced by a file, as `muelle-config` does everywhere. An `applications` folder that is a link and is pointed elsewhere, as on NixOS, is not noticed. An icon that a package brings more than 300 ms after its entry is only seen at the next start if the app is already in the dock.
 
 ## 21. Glossary
 

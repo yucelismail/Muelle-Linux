@@ -75,7 +75,8 @@ cd Muelle
 scripts/linux/dev.sh
 ```
 
-It starts without pinned apps. To see some, put their desktop file names in
+The first start pins a browser, a file manager and a terminal, if they are
+installed. For others, stop it, put their desktop file names in
 `target/linux-dev/config/muelle/config.json`, then start it again:
 
 ```json
