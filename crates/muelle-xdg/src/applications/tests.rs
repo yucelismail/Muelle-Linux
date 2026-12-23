@@ -267,6 +267,9 @@ fn names_come_from_the_catalog_that_the_entry_names() -> io::Result<()> {
         "own",
         &format!("Name[tr]=Benim\n{}", domain("Ubuntu", "pack")),
     )?;
+    app("debian", &domain("Debian", "files"))?;
+    let both = [domain("Ubuntu", "missing"), domain("GNOME", "files")];
+    app("both", &both.join("\n"))?;
     app("none", "")?;
     app("missing", &domain("Ubuntu", "missing"))?;
     let locale = |value: &str| Locale::new(|name| (name == "LANG").then(|| value.to_owned()));
@@ -276,6 +279,8 @@ fn names_come_from_the_catalog_that_the_entry_names() -> io::Result<()> {
         ("ubuntu", "Dosyalar", "Yeni Pencere"),
         ("gnome", "Dosyalar", "Yeni Pencere"),
         ("own", "Benim", "Yeni Pencere"),
+        ("debian", "Dosyalar", "Yeni Pencere"),
+        ("both", "Dosyalar", "Yeni Pencere"),
         ("none", "Files", "New Window"),
         ("missing", "Files", "New Window"),
     ] {

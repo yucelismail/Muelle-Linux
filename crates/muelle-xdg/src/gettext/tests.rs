@@ -34,7 +34,9 @@ struct Folder(PathBuf);
 
 impl Folder {
     fn new(name: &str) -> Self {
-        Self(env::temp_dir().join(format!("muelle-xdg-{}-mo-{name}", std::process::id())))
+        let folder = env::temp_dir().join(format!("muelle-xdg-{}-mo-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        Self(folder)
     }
 
     fn write(&self, tag: &str, bytes: &[u8]) -> io::Result<()> {
@@ -102,7 +104,16 @@ fn the_better_language_wins_and_the_next_one_fills_gaps() -> io::Result<()> {
 fn a_domain_cannot_lead_elsewhere() -> io::Result<()> {
     let folder = Folder::new("elsewhere");
     folder.write("tr", &catalog(&TEXTS, false))?;
-    for domain in ["", ".", "..", "../LC_MESSAGES/app", "/app", "a\\app"] {
+    for domain in [
+        "",
+        ".",
+        "..",
+        "../LC_MESSAGES/app",
+        "/app",
+        "a\\app",
+        "C:app",
+        "app\0",
+    ] {
         assert_eq!(folder.find(&["tr"], domain, "Files"), None, "{domain}");
     }
     assert_eq!(folder.find(&["../tr"], "app", "Files"), None);
@@ -125,8 +136,46 @@ fn damaged_catalogs_are_only_no_help() -> io::Result<()> {
         folder.write("tr", &damaged)?;
         folder.find(&["tr"], "app", "Files");
     }
+    let mut later = whole.clone();
+    later[6] = 2;
+    folder.write("tr", &later)?;
+    assert_eq!(folder.find(&["tr"], "app", "Files"), None);
+    // Not UTF-8: the next language is asked.
+    let mut other = whole;
+    let at = other.windows(8).position(|text| text == b"Dosyalar");
+    other[at.unwrap_or_default()] = 0xFF;
+    folder.write("tr", &other)?;
+    folder.write("de", &catalog(&[("Files", "Dateien")], false))?;
+    let found = folder.find(&["tr", "de"], "app", "Files");
+    assert_eq!(found.as_deref(), Some("Dateien"));
+    // Only the first form counts, however long the others are.
     let long = "a".repeat(MAX_TEXT + 1);
+    let forms = format!("Dosyalar\0{long}");
+    folder.write("tr", &catalog(&[("Files", &forms)], false))?;
+    let found = folder.find(&["tr"], "app", "Files");
+    assert_eq!(found.as_deref(), Some("Dosyalar"));
     folder.write("tr", &catalog(&[("Files", &long)], false))?;
     assert_eq!(folder.find(&["tr"], "app", "Files"), None);
+    Ok(())
+}
+
+#[test]
+fn a_better_language_wins_over_a_better_folder() -> io::Result<()> {
+    let (first, second) = (Folder::new("first"), Folder::new("second"));
+    first.write(
+        "pt",
+        &catalog(&[("Files", "Ficheiros"), ("Text", "Texto")], false),
+    )?;
+    second.write("pt_BR", &catalog(&[("Files", "Arquivos")], false))?;
+    second.write(
+        "pt",
+        &catalog(&[("Text", "Outro"), ("File", "Ficheiro")], false),
+    )?;
+    let folders = [first.0.clone(), second.0.clone()];
+    let tags = ["pt_BR".to_owned(), "pt".to_owned()];
+    let find = |text| translate(&folders, &tags, "app", text);
+    assert_eq!(find("Files").as_deref(), Some("Arquivos"));
+    assert_eq!(find("Text").as_deref(), Some("Texto"));
+    assert_eq!(find("File").as_deref(), Some("Ficheiro"));
     Ok(())
 }

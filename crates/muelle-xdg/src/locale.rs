@@ -5,7 +5,9 @@ use std::{env, path::PathBuf};
 use crate::{BaseDirs, gettext};
 
 /// Locale tags to look for, best first, such as `pt_BR` and then `pt`. Empty
-/// means the value without a translation.
+/// means the value without a translation. The catalogs that some entries name
+/// are only used after [`Locale::with_catalogs`], which `installed` and `find`
+/// call themselves.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Locale {
     tags: Vec<String>,

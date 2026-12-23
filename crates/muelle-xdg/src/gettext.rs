@@ -37,9 +37,9 @@ pub(crate) fn translate(
         })
 }
 
-/// Whether it stays in the folder it is joined to.
+/// Whether it stays in the folder it is joined to, also on Windows.
 fn is_file_name(name: &str) -> bool {
-    !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', '\0'])
+    !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', ':', '\0'])
 }
 
 fn look_up(path: &Path, text: &[u8]) -> io::Result<Option<String>> {
@@ -55,16 +55,26 @@ fn look_up(path: &Path, text: &[u8]) -> io::Result<Option<String>> {
             std::cmp::Ordering::Greater => end = middle,
             std::cmp::Ordering::Equal => {
                 let translation = catalog.text(catalog.translations, middle, MAX_TEXT + 1)?;
+                let translation = before_nul(&translation);
                 if translation.len() > MAX_TEXT {
                     return Ok(None);
                 }
-                let translation = std::str::from_utf8(before_nul(&translation));
+                // Catalogs in other encodings are no longer made.
+                let translation = std::str::from_utf8(translation);
                 let translation = translation.ok().filter(|text| !text.is_empty());
                 return Ok(translation.map(str::to_owned));
             }
         }
     }
     Ok(None)
+}
+
+const fn number(bytes: [u8; 4], big_endian: bool) -> u32 {
+    if big_endian {
+        u32::from_be_bytes(bytes)
+    } else {
+        u32::from_le_bytes(bytes)
+    }
 }
 
 /// Plural forms follow after a zero byte.
@@ -74,7 +84,7 @@ fn before_nul(text: &[u8]) -> &[u8] {
 
 struct Catalog<F> {
     file: F,
-    /// Written on a machine with the other byte order.
+    /// Of the numbers in the file.
     big_endian: bool,
     count: u32,
     /// Where the tables with the length and the place of each text begin.
@@ -83,41 +93,36 @@ struct Catalog<F> {
 }
 
 impl<F: Read + Seek> Catalog<F> {
-    fn open(file: F) -> io::Result<Self> {
-        let mut catalog = Self {
-            file,
-            big_endian: false,
-            count: 0,
-            originals: 0,
-            translations: 0,
+    fn open(mut file: F) -> io::Result<Self> {
+        let mut header = [[0; 4]; 5];
+        file.read_exact(header.as_flattened_mut())?;
+        let [magic, revision, count, originals, translations] = header;
+        let big_endian = match u32::from_le_bytes(magic) {
+            MAGIC => false,
+            swapped if swapped == MAGIC.swap_bytes() => true,
+            _ => return Err(io::ErrorKind::InvalidData.into()),
         };
-        let [magic, _] = catalog.pair(0)?;
-        catalog.big_endian = magic == MAGIC.swap_bytes();
-        if magic != MAGIC && !catalog.big_endian {
+        let number = |bytes| number(bytes, big_endian);
+        // The tables of a later major revision may be others.
+        if number(revision) >> 16 > 1 {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        [catalog.count, catalog.originals] = catalog.pair(8)?;
-        [catalog.translations, _] = catalog.pair(16)?;
-        Ok(catalog)
-    }
-
-    fn pair(&mut self, at: u64) -> io::Result<[u32; 2]> {
-        let mut bytes = [0; 8];
-        self.file.seek(SeekFrom::Start(at))?;
-        self.file.read_exact(&mut bytes)?;
-        let [a, b, c, d, e, f, g, h] = bytes;
-        Ok([[a, b, c, d], [e, f, g, h]].map(|bytes| {
-            if self.big_endian {
-                u32::from_be_bytes(bytes)
-            } else {
-                u32::from_le_bytes(bytes)
-            }
-        }))
+        Ok(Self {
+            file,
+            big_endian,
+            count: number(count),
+            originals: number(originals),
+            translations: number(translations),
+        })
     }
 
     /// At most `most` bytes of a text.
     fn text(&mut self, table: u32, index: u32, most: usize) -> io::Result<Vec<u8>> {
-        let [length, at] = self.pair(u64::from(table) + u64::from(index) * 8)?;
+        let mut place = [[0; 4]; 2];
+        let entry = u64::from(table) + u64::from(index) * 8;
+        self.file.seek(SeekFrom::Start(entry))?;
+        self.file.read_exact(place.as_flattened_mut())?;
+        let [length, at] = place.map(|bytes| number(bytes, self.big_endian));
         let mut text = vec![0; most.min(length as usize)];
         self.file.seek(SeekFrom::Start(at.into()))?;
         self.file.read_exact(&mut text)?;

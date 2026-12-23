@@ -212,12 +212,12 @@ fn actions(
             continue;
         };
         let exec = group.text("Exec");
-        let Some(name) = group.name(main, locale) else {
-            continue;
-        };
         if exec.is_none() && !dbus_activatable {
             continue;
         }
+        let Some(name) = group.name(main, locale) else {
+            continue;
+        };
         actions.push(DesktopAction {
             id,
             name,
@@ -281,8 +281,14 @@ impl Group<'_> {
     fn name(&self, main: &Group<'_>, locale: &Locale) -> Option<String> {
         self.translated("Name", locale).or_else(|| {
             let name = self.text("Name")?;
-            let mut domains = CATALOG_KEYS.iter().filter_map(|key| main.text(key));
-            let translated = domains.find_map(|domain| locale.translate(&domain, &name));
+            let mut domains: Vec<_> = CATALOG_KEYS
+                .iter()
+                .filter_map(|key| main.text(key))
+                .collect();
+            // Usually the same one, if there are several.
+            domains.dedup();
+            let mut domains = domains.iter();
+            let translated = domains.find_map(|domain| locale.translate(domain, &name));
             Some(translated.unwrap_or(name))
         })
     }
