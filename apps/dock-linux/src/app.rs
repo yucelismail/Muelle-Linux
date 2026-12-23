@@ -109,13 +109,14 @@ fn show(event_loop: &mut EventLoop<'static, Shell>, signals: Signals) -> Result<
         settling: Cell::new(None),
     });
     show_icons(event_loop, pinged, Rc::clone(&live))?;
-    follow_apps(event_loop, worked, &live)?;
     // Before the compositor is asked: the answer may then be there for the
     // first drawing, which waits only a moment for it.
     #[cfg(feature = "dbus")]
     let follows = follow_theme(event_loop, appearance, Rc::clone(&desktop), &gallery)?;
     #[cfg(not(feature = "dbus"))]
     let follows = false;
+    // Last of all that can fail: from here on the worker is ended below.
+    follow_apps(event_loop, worked, &live)?;
     let worker = Rc::clone(&live);
     let labels = Names {
         live: Rc::clone(&live),

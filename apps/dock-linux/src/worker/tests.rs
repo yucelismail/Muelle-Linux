@@ -118,6 +118,24 @@ fn the_first_start_pins_what_is_there_and_only_once() -> TestResult {
     Ok(())
 }
 
+/// One that is not even text is no parse error.
+#[test]
+fn a_file_that_cannot_be_read_stops_the_first_start() -> TestResult {
+    let scratch = Scratch::new("unreadable")?;
+    let mut worker = scratch.worker()?;
+    scratch.write("")?;
+    fs::write(scratch.settings(), b"\xff")?;
+    worker.scan();
+    assert_eq!(first(&news(&mut worker)), Some(None));
+    // Not even once it is repaired: the dock does not have its lists.
+    let text = r#"{"pinned": ["mine.desktop"]}"#;
+    scratch.write(text)?;
+    worker.save(recent("a"));
+    worker.finish();
+    assert_eq!(fs::read_to_string(scratch.settings())?, text);
+    Ok(())
+}
+
 #[test]
 fn a_change_during_the_first_scan_does_not_start_anew() -> TestResult {
     let scratch = Scratch::new("twice")?;

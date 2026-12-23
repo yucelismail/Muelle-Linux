@@ -19,19 +19,19 @@ pub fn pins(
             .is_some_and(|entry| entry.is_shown(current_desktop) && entry.is_installed(path))
     };
     let of_type = |kind| defaults::for_type(dirs, current_desktop, kind);
+    let terminals = defaults::terminals(dirs, current_desktop);
     let wanted = [
         (of_type("x-scheme-handler/http"), "WebBrowser"),
         (of_type("inode/directory"), "FileManager"),
-        (
-            defaults::terminals(dirs, current_desktop),
-            "TerminalEmulator",
-        ),
+        (terminals.preferred, "TerminalEmulator"),
     ];
     let mut pins = Vec::new();
     for (preferred, category) in wanted {
         let any = || {
             let kin = entries.iter().filter(|(id, entry)| {
-                entry.categories.iter().any(|name| name == category) && usable(id)
+                entry.categories.iter().any(|name| name == category)
+                    && !terminals.excluded.contains(id)
+                    && usable(id)
             });
             // The main one of several usually has the shortest name.
             kin.map(|(id, _)| id).min_by_key(|id| id.len()).cloned()
@@ -69,6 +69,7 @@ mod tests {
             "[Default Applications]\nx-scheme-handler/http=no.desktop;gone.desktop;web.desktop\n\
             inode/directory=hidden.desktop\n",
         )?;
+        fs::write(home.join("xdg-terminals.list"), "-tty.desktop\n")?;
         let dirs = BaseDirs {
             config_home: home.clone(),
             config_dirs: Vec::new(),
@@ -89,6 +90,7 @@ mod tests {
             ("files", &files),
             ("term-server", &terminal),
             ("term", &terminal),
+            ("tty", &terminal),
         ];
         let pinned = |apps: &[_]| pins(&dirs, &entries(apps), OsStr::new(""), "KDE");
         assert_eq!(

@@ -1687,14 +1687,14 @@ The dock notices apps that are installed or removed, saves what it changes, and 
 - **An app that is gone is hidden, not forgotten:** an update takes its entry away for a moment. A last used app leaves the settings only when another one needs its place.
 - **Whose window:** if the app ID says nothing, the worker reads the program and up to 8 KiB of the command line of the window's process. Only KWin tells the process. Until the answer the window is shown as one of no app. Nothing of it is logged.
 - **Saved:** `pinned`, `groups` and `recent`, when they change, into the file as it is then; other settings are not touched. If it fails it is tried once more, and again with the next change and at the end of the dock.
-- **A file that cannot be read** stays as it is, unlike on Windows, where it is set aside (`muelle_config::update_intact`). If that was so at the start, nothing is saved until the dock starts again: its empty lists would replace those of the repaired file.
-- **First start,** only without a settings file: the browser, the file manager and the terminal that the lists of the user, the distribution or the desktop name first (`mimeapps.list`, `xdg-terminals.list`), else one by its category.
+- **A file that cannot be read** stays as it is (`muelle_config::update_intact`). Windows sets one with broken JSON aside. If that was so at the start or during the first start, nothing is saved until the dock starts again: its empty lists would replace those of the repaired file.
+- **First start,** only without a settings file: the browser, the file manager and the terminal that the lists of the user, the distribution or the desktop name first (`mimeapps.list`, `xdg-terminals.list`), else one by its category. If it finds none of them, or cannot write the file, nothing is saved until the next start.
 
 `scripts/linux/test-apps.sh` passes in headless Sway 1.11 (9 cases) and in virtual KWin 6.6.7 (10).
 
 Measured with `measure.sh`, 6 icons and 30 windows, before and after: 4.78 and 4.70 MiB of private memory (1.31 and 1.28 without the program's own file), no CPU time and no wake-ups in 20 s of rest, 35 and 34 ms to the first frame, 2 threads. The program grows from 6.53 to 6.63 MiB, and two more files are open. In `test-apps.sh` the event loop is busy for 0.38 ms at most in a round without drawing, new lists of apps included.
 
-Open: a settings file that is a symbolic link is replaced by a file, as `muelle-config` does everywhere. An `applications` folder that is a link and is pointed elsewhere, as on NixOS, is not noticed. An icon that a package brings more than 300 ms after its entry is only seen at the next start if the app is already in the dock.
+Open: a settings file that is a symbolic link is replaced by a file, as `muelle-config` does everywhere. An `applications` folder that is a link and is pointed elsewhere, as on NixOS, is not noticed, nor is a link to a folder that comes or goes in one. An icon that a package brings more than 300 ms after its entry is only seen at the next start if the app is already in the dock.
 
 ## 21. Glossary
 

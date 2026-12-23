@@ -232,6 +232,8 @@ impl Worker {
             Ok(thread) => self.running = Some(Running { stop, thread }),
             Err(error) => {
                 (self.context.log)(&format!("no thread for apps and settings: {error}"));
+                // With the next work.
+                self.save = save;
                 if scan {
                     let _ = self.sender.send(Message::News(News::NoCatalog));
                     self.ping.ping();
@@ -279,6 +281,7 @@ struct Work {
 impl Work {
     /// An error of the sender means that the dock is about to end.
     fn run(mut self) {
+        let asked = !self.asks.is_empty();
         for (window, pid) in std::mem::take(&mut self.asks) {
             if self.is_stopped() {
                 break;
@@ -296,7 +299,9 @@ impl Work {
             && !self.is_stopped()
         {
             // Windows that wait for it need not wait for all the apps.
-            self.ping.ping();
+            if asked {
+                self.ping.ping();
+            }
             self.scan(&scan);
         }
         self.send(Message::End);
@@ -356,7 +361,8 @@ impl Context {
             lists.put_into(&mut config);
             Some(config)
         });
-        if let Err(ConfigError::Parse { .. }) = written {
+        // What the file has, if there is one, is not known.
+        if written.is_err() {
             return None;
         }
         if let Some(found) = found {
