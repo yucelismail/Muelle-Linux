@@ -103,8 +103,10 @@ width, height = int(header[1]), int(header[2])
 pixels = data[header.end():]
 def near(pixel, color):
     return all(abs(a - b) <= 1 for a, b in zip(pixel, color))
-# On the black screen.
-plate = {"dark": (28, 28, 31), "light": (226, 226, 228)}[theme]
+# The plate lets some of the empty screen through, which is black in Sway 1.11
+# and gray in 1.9. The first pixel is always empty.
+color, alpha = {"dark": ((33, 33, 36), 219), "light": ((245, 245, 247), 235)}[theme]
+plate = [round((c * alpha + back * (255 - alpha)) / 255) for c, back in zip(color, pixels)]
 exact = [bytes(c) for c in {(r, g, b) for r in range(plate[0] - 1, plate[0] + 2)
          for g in range(plate[1] - 1, plate[1] + 2) for b in range(plate[2] - 1, plate[2] + 2)}]
 left, top, right, bottom = width, height, 0, 0
@@ -247,7 +249,11 @@ import re, sys
 data = open(sys.argv[1], "rb").read()
 header = re.match(rb"P6\s+(\d+)\s+(\d+)\s+255\s", data)
 width, pixels = int(header[1]), data[header.end():]
-rows = [[x for x in range(width) if pixels[(y * width + x) * 3:(y * width + x) * 3 + 3] == b"\x1c\x1c\x1f"] for y in range(120)]
+# As in label.py.
+plate = [round((c * 219 + back * 36) / 255) for c, back in zip((33, 33, 36), pixels)]
+def is_plate(at):
+    return all(abs(a - b) <= 1 for a, b in zip(pixels[at:at + 3], plate))
+rows = [[x for x in range(width) if is_plate((y * width + x) * 3)] for y in range(120)]
 rows = [row for row in rows if len(row) >= 6]
 first, last = min(row[0] for row in rows), max(row[-1] for row in rows)
 # The arrow: the last lines, over the grown first icon at about 87.
