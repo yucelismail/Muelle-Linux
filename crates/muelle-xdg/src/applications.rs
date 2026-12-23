@@ -68,13 +68,16 @@ pub enum Place {
 #[must_use]
 pub fn places(dirs: &BaseDirs, most: usize) -> Vec<Place> {
     let mut places = Vec::new();
-    let mut pending: VecDeque<_> = dirs.data_paths("applications").collect();
+    let roots = dirs.data_paths("applications").map(|root| (root, true));
+    let mut pending: VecDeque<_> = roots.collect();
     let mut visited = HashSet::new();
     while places.len() < most
-        && let Some(folder) = pending.pop_front()
+        && let Some((folder, is_root)) = pending.pop_front()
     {
         if !folder.is_dir() {
-            let above = nearest(&folder);
+            // One further down has gone just now, from a folder that is
+            // among the places.
+            let above = is_root.then(|| nearest(&folder)).flatten();
             places.extend(above.filter(|above| !places.contains(above)));
             continue;
         }
@@ -91,7 +94,7 @@ pub fn places(dirs: &BaseDirs, most: usize) -> Vec<Place> {
             .filter(|path| path.is_dir())
             .collect();
         below.sort();
-        pending.extend(below);
+        pending.extend(below.into_iter().map(|path| (path, false)));
         places.push(Place::Folder(folder));
     }
     places

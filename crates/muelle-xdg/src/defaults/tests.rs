@@ -91,13 +91,12 @@ fn terminals_may_have_an_action() -> io::Result<()> {
             ),
             (
                 "usr/xdg-terminal-exec/one-xdg-terminals.list",
-                "a.desktop:new-window\nb.desktop\n",
+                "a.desktop:new-window\nb.desktop\nout.desktop\n-kept.desktop\n-b.desktop\n",
             ),
         ],
     )?;
-    assert_eq!(
-        terminals(&scratch.dirs(), "One"),
-        ["b.desktop", "a.desktop"]
-    );
+    let terminals = terminals(&scratch.dirs(), "One");
+    assert_eq!(terminals.preferred, ["b.desktop", "a.desktop"]);
+    assert_eq!(terminals.excluded, ["out.desktop"]);
     Ok(())
 }

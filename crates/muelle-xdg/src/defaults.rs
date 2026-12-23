@@ -42,23 +42,49 @@ pub fn for_type(dirs: &BaseDirs, current_desktop: &str, content_type: &str) -> V
     ids
 }
 
-/// The desktop file IDs of terminals, from the lists of `xdg-terminal-exec`.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Terminals {
+    /// Desktop file IDs, best first.
+    pub preferred: Vec<String>,
+    /// Those not to be taken even if there is no other.
+    pub excluded: Vec<String>,
+}
+
+/// From the lists of `xdg-terminal-exec`. What the first of them says about a
+/// terminal counts.
 #[must_use]
-pub fn terminals(dirs: &BaseDirs, current_desktop: &str) -> Vec<String> {
+pub fn terminals(dirs: &BaseDirs, current_desktop: &str) -> Terminals {
     let settings = dirs.config_paths().map(Path::to_owned);
     let folders = settings.chain(dirs.data_paths("xdg-terminal-exec"));
-    let mut ids = Vec::new();
+    let mut terminals = Terminals::default();
+    // Not to be excluded by a later list.
+    let mut kept = Vec::new();
     for text in lists(folders, current_desktop, "xdg-terminals.list") {
-        // An action may follow. Other lines start with a sign: comments,
-        // options, and entries that are only to be left out or kept.
-        let lines = text.lines().map(str::trim);
-        let lines = lines.filter(|line| !line.starts_with(['#', '/', '-', '+']));
-        add(
-            &mut ids,
-            lines.map(|line| line.split_once(':').map_or(line, |(id, _)| id)),
-        );
+        for line in text.lines().map(str::trim) {
+            if line.starts_with(['#', '/']) {
+                continue;
+            }
+            let Terminals {
+                preferred,
+                excluded,
+            } = &mut terminals;
+            let has = |ids: &[String], id: &str| ids.iter().any(|known| known == id);
+            if let Some(id) = line.strip_prefix('-') {
+                if !has(preferred, id) && !has(&kept, id) {
+                    add(excluded, [id].into_iter());
+                }
+            } else if let Some(id) = line.strip_prefix('+') {
+                add(&mut kept, [id].into_iter());
+            } else {
+                // An action may follow.
+                let id = line.split_once(':').map_or(line, |(id, _)| id).trim();
+                if !has(excluded, id) {
+                    add(preferred, [id].into_iter());
+                }
+            }
+        }
     }
-    ids
+    terminals
 }
 
 fn add<'a>(ids: &mut Vec<String>, more: impl Iterator<Item = &'a str>) {
