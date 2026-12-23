@@ -1666,10 +1666,12 @@ Open apps have a place and a dot, and closed ones stay as the last used until th
 
 | | Private memory (without the file) | CPU | Wake-ups |
 |---|---|---|---|
-| no windows | 1.49 (1.07) MiB | 0 | 0 |
-| 30 windows | 1.92 (1.63) MiB | 0 | 0 |
-| 30 windows, 10 titles a second | 1.87 (1.64) MiB | 15 ms | 303 |
-| 30 windows, 3840x2160 at 2 | 4.2 (3.9) MiB, once 7.6 (4.1) | 0 | 0 |
+| no windows | 3.8 (1.1) MiB | 0 | 0 |
+| 30 windows | 5.3 (1.6) MiB | 0 | 0 |
+| 30 windows, 10 titles a second | 5.1 (1.7) MiB | 15 ms | 303 |
+| 30 windows, 3840x2160 at 2 | 7.2 (3.7) MiB | 0 | 0 |
+
+Each of these ran a copy of the program of its own: docks that run the same file at once share its pages, and then seem to take less.
 
 The first frame comes after 45 ms (52 before this part), and frames of magnification take as long as before. With `frame-times` the dock also logs how long each round of events took without drawing: at most 0.53 ms while 50 apps come and go, below the limit of 1 ms. The program has 6.51 MiB.
 
