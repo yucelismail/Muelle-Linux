@@ -100,6 +100,23 @@ impl Hover {
         self.amount.target = if reach.rise > 0.0 { 1.0 } else { 0.0 };
     }
 
+    /// The bar is another one, and starts this much earlier, while the pointer
+    /// stays where it is on the screen.
+    pub fn refit(&mut self, earlier: f32, after: &Reach) {
+        // Also after it has left: magnification fades around that place.
+        self.cursor += earlier;
+        let Some(pointer) = self.by else {
+            return;
+        };
+        let side = after.side + LEAVE_HALO;
+        if self.cursor < -side || self.cursor >= after.length + side {
+            self.left(pointer);
+            self.beside.push(pointer);
+        } else {
+            self.amount.target = if after.rise > 0.0 { 1.0 } else { 0.0 };
+        }
+    }
+
     /// A pointer has left the surface, or is gone altogether.
     pub fn left(&mut self, pointer: u32) {
         self.beside.retain(|&other| other != pointer);
@@ -249,6 +266,27 @@ mod tests {
         // The other one never left.
         hover.moved(1, false, (120.0, 30.0), REACH);
         assert_eq!(hover.by, Some(1));
+    }
+
+    #[test]
+    fn a_resting_pointer_keeps_its_place_on_the_screen() {
+        let shorter = Reach {
+            length: 500.0,
+            ..REACH
+        };
+        let mut hover = Hover::default();
+        hover.moved(1, true, (300.0, 30.0), REACH);
+        hover.refit(-100.0, &shorter);
+        assert_eq!(hover.along(), Some(200.0));
+        hover.refit(100.0, &REACH);
+        assert_eq!(hover.along(), Some(300.0));
+        // The end of the bar has gone from under it.
+        hover.moved(1, false, (20.0, 30.0), REACH);
+        hover.refit(-100.0, &shorter);
+        assert_eq!(hover.along(), None);
+        // It is still on the surface, and may come back.
+        hover.moved(1, false, (10.0, 30.0), shorter);
+        assert_eq!(hover.along(), Some(10.0));
     }
 
     #[test]

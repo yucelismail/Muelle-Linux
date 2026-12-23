@@ -369,7 +369,7 @@ case_texts() {
   resize 2
   local id pinned=()
   for id in {0..15}; do
-    printf '%s\n' '[Desktop Entry]' Type=Application "Name=$(printf '😀%.0s' {1..60})" Exec=true \
+    printf '%s\n' '[Desktop Entry]' Type=Application "Name=$id$(printf '😀%.0s' {1..60})" Exec=true \
       >"$WORK/home/applications/$id.desktop"
     pinned+=("\"$id.desktop\"")
   done

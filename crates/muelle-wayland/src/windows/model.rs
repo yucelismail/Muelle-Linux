@@ -17,6 +17,12 @@ const MOST_WINDOWS: usize = 512;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct WindowId(NonZeroU64);
 
+impl WindowId {
+    pub const fn number(self) -> u64 {
+        self.0.get()
+    }
+}
+
 /// Where a window is, in the terms of the protocol that tells it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Place {

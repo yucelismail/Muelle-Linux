@@ -1650,6 +1650,31 @@ The titles draw and commit nothing, but each wakes the dock for 40 µs. The prog
 
 Not tried: Hyprland, a real Plasma session, and two outputs in KWin.
 
+#### The live dock (2026-12-23)
+
+Open apps have a place and a dot, and closed ones stay as the last used until the dock ends. The order and the separators are those of Windows (`current_entries`), with `show_indicators`, `show_recents` and `separate_pinned`. `apps/dock-linux/src/apps.rs` makes one list out of `Roster`, the installed apps and the windows; layout, drawing and labels all follow it.
+
+- **Which app:** `AppMatcher`, by app ID or the class of an X11 window. All installed apps are read once, on a thread that then ends; until then the dock has only what is pinned, and the first frame does not wait. A window of no app has the icon `application-x-executable` and its app ID for a name (D-16), and is not remembered once it closes.
+- **A new list:** `Shell::rearrange` asks for the placement of each dock again. No dock is drawn between the new list and the layout for it. A pointer that rests on the dock keeps its place on the screen while the bar changes around its middle.
+- **Pictures** are kept by the name of the icon, and labels by their text, instead of by number: only what is new is drawn, once, and what is gone is dropped. A name that cannot be drawn no longer ends the others; only a missing font or fontconfig does (D-19).
+- **Memory:** a second after the last picture the dock calls `malloc_trim` (§5.7). Without it glibc kept about twice as much after apps had come and gone.
+- A separator at an end of the dock, or next to another, is not shown, as on Windows.
+
+`scripts/linux/test-live.sh` passes in headless Sway 1.11, on the screen (12 cases), and in virtual KWin 6.6.7, from the log (9): among them an X11 window, 100 open apps, and 50 apps that come and go. After 60 such rounds in KWin the dock has about 2.1 MiB, 0.3 more than after the first.
+
+`measure.sh`, release, no bus, 30 s of rest, 12 real apps pinned, 30 windows of 18 real apps:
+
+| | Private memory (without the file) | CPU | Wake-ups |
+|---|---|---|---|
+| no windows | 1.36 (1.06) MiB | 0 | 0 |
+| 30 windows | 1.90 (1.61) MiB | 0 | 0 |
+| 30 windows, 10 titles a second | 1.95 (1.66) MiB | 19 ms | 300 |
+| 30 windows, 3840x2160 at 2 | 7.62 (3.98) MiB | 0 | 0 |
+
+The first frame comes after 46 ms (52 before this part), and frames of magnification take as long as before. With `frame-times` the dock also logs how long each round of events took without drawing: at most 0.64 ms while 50 apps come and go, below the limit of 1 ms. The program has 6.50 MiB.
+
+Not tried: Hyprland and a real Plasma session. An app that is installed while the dock runs is not known yet.
+
 ## 21. Glossary
 
 | Term | Meaning |

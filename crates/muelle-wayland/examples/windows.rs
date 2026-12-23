@@ -61,7 +61,7 @@ mod linux {
         words.join(" ")
     }
 
-    fn tell(windows: &Windows, news: &News) {
+    fn tell(windows: &Windows, news: &News) -> bool {
         if news.first {
             println!("first {}", news.opened.len());
         }
@@ -83,6 +83,7 @@ mod linux {
                 println!("{what}");
             }
         }
+        false
     }
 
     fn run(shell: &Shell, command: &str) {

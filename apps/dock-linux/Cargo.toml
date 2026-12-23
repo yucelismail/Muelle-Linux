@@ -28,7 +28,8 @@ muelle-desktop = { workspace = true, optional = true }
 muelle-wayland.workspace = true
 muelle-xdg.workspace = true
 # Without its "fontconfig" feature, which loads every installed font. Only the
-# process that draws the labels uses it, as it does libc, to open fontconfig.
+# process that draws the labels uses it. It also needs libc, to open fontconfig;
+# the dock itself only to give memory back.
 cosmic-text = { version = "0.19", default-features = false, features = ["std", "swash"] }
 libc = "0.2"
 # As resvg has it, to know a picture's size before resvg decodes it.

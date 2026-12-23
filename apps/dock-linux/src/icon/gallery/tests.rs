@@ -72,9 +72,8 @@ impl Icons {
             themes: vec![self.0.path().to_owned()],
             pixmaps: Vec::new(),
         };
-        let names = names.iter().map(|name| Some((*name).to_owned()));
         let (ping, _) = make_ping()?;
-        Ok(Gallery::new(names.collect(), dirs, ping, request, |_| {}))
+        Ok(Gallery::new(named(names), dirs, ping, request, |_| {}))
     }
 
     /// How often this file was drawn.
@@ -86,8 +85,12 @@ impl Icons {
     }
 }
 
+fn named(names: &[&str]) -> Vec<Arc<str>> {
+    names.iter().map(|&name| name.into()).collect()
+}
+
 /// The first part of the color, or `None` for a gray box.
-fn seen(gallery: &Gallery, icon: usize, sides: Sides) -> Option<u8> {
+fn seen(gallery: &Gallery, icon: &str, sides: Sides) -> Option<u8> {
     let mut pixels = [[0; 4]; 16];
     let mut target = Target {
         pixels: pixels.as_flattened_mut(),
@@ -126,7 +129,7 @@ fn pictures_that_come_in_time_are_there_at_once() -> TestResult {
     let mut gallery = icons.gallery(&["a", "bad", "missing"])?;
     gallery.need(SMALL);
     assert!(until(&mut gallery, &[SMALL], Gallery::is_idle));
-    let all = [0, 1, 2].map(|icon| seen(&gallery, icon, SMALL));
+    let all = ["a", "bad", "missing"].map(|icon| seen(&gallery, icon, SMALL));
     assert_eq!(all, [Some(b'A'), None, None]);
     Ok(())
 }
@@ -138,7 +141,7 @@ fn the_first_drawing_waits_only_a_moment() -> TestResult {
     let start = Instant::now();
     gallery.need(SMALL);
     assert!(start.elapsed() >= FIRST_WAIT);
-    assert_eq!(seen(&gallery, 0, SMALL), None);
+    assert_eq!(seen(&gallery, "slow", SMALL), None);
     // And only once.
     let start = Instant::now();
     gallery.need(LARGE);
@@ -157,7 +160,7 @@ fn two_sizes_come_one_after_the_other() -> TestResult {
     // Until its own is there.
     assert!(until(&mut gallery, &[SMALL, LARGE], Gallery::is_idle));
     for sides in [SMALL, LARGE] {
-        let picture = gallery.picture(0, sides).ok_or("no picture")?;
+        let picture = gallery.picture("a", sides).ok_or("no picture")?;
         assert!(picture.is_for(sides.0, sides.1));
     }
     assert_eq!(icons.count("hicolor/48/a.png"), 2);
@@ -174,7 +177,7 @@ fn another_size_stands_in_until_its_own_is_there() -> TestResult {
     assert!(until(&mut gallery, &[SMALL], Gallery::is_idle));
     icons.write("hicolor/48/a.png", "?")?;
     gallery.need(LARGE);
-    assert!(gallery.picture(1, LARGE).is_some_and(|b| b.is_for(4, 8)));
+    assert!(gallery.picture("b", LARGE).is_some_and(|b| b.is_for(4, 8)));
     gallery.finish();
     Ok(())
 }
@@ -193,14 +196,14 @@ fn a_new_theme_replaces_the_pictures_one_by_one() -> TestResult {
     gallery.need(SMALL);
     assert!(until(&mut gallery, &[SMALL], Gallery::is_idle));
     gallery.set_theme("other");
-    assert_eq!(seen(&gallery, 0, SMALL), Some(b'A'), "not kept");
-    let new = |gallery: &Gallery| seen(gallery, 0, SMALL) == Some(b'a');
+    assert_eq!(seen(&gallery, "a", SMALL), Some(b'A'), "not kept");
+    let new = |gallery: &Gallery| seen(gallery, "a", SMALL) == Some(b'a');
     assert!(until(&mut gallery, &[SMALL], new));
-    assert_eq!(seen(&gallery, 2, SMALL), Some(b'S'));
+    assert_eq!(seen(&gallery, "slow", SMALL), Some(b'S'));
     // Back while the slow one is still being drawn.
     gallery.set_theme("hicolor");
     assert!(until(&mut gallery, &[SMALL], Gallery::is_idle));
-    let all = [0, 1, 2].map(|icon| seen(&gallery, icon, SMALL));
+    let all = ["a", "only", "slow"].map(|icon| seen(&gallery, icon, SMALL));
     assert_eq!(all, [Some(b'A'), Some(b'O'), Some(b'S')]);
     gallery.set_theme("hicolor");
     assert!(gallery.is_idle(), "the same theme");
@@ -219,7 +222,7 @@ fn a_file_that_failed_is_tried_again_only_when_it_has_changed() -> TestResult {
     icons.write("hicolor/48/a.png", "A")?;
     gallery.need((12, 24));
     assert!(until(&mut gallery, &[(12, 24)], Gallery::is_idle));
-    assert_eq!(seen(&gallery, 0, (12, 24)), Some(b'A'));
+    assert_eq!(seen(&gallery, "a", (12, 24)), Some(b'A'));
     Ok(())
 }
 
@@ -245,7 +248,7 @@ fn a_size_that_is_no_longer_used_gives_way() -> TestResult {
     gallery.need(LARGE);
     gallery.round += 3;
     gallery.need(LARGE);
-    let _ = gallery.sender.send(News::Picture(0, None));
+    let _ = gallery.sender.send(News::Picture("a".into(), None));
     assert!(until(&mut gallery, &[LARGE], |gallery| {
         gallery
             .running
@@ -349,5 +352,46 @@ fn a_dock_without_icons_needs_no_thread() -> TestResult {
     let mut gallery = Icons::new(&[])?.gallery(&[])?;
     gallery.need(SMALL);
     assert!(gallery.is_idle() && gallery.sets.is_empty());
+    Ok(())
+}
+
+#[test]
+fn only_a_new_icon_is_drawn_and_one_that_is_gone_goes() -> TestResult {
+    let icons = Icons::new(&[
+        ("hicolor/48/a.png", "A"),
+        ("hicolor/48/b.png", "B"),
+        ("hicolor/48/c.png", "C"),
+        ("hicolor/48/bad.png", ""),
+    ])?;
+    let mut gallery = icons.gallery(&["a", "b", "bad"])?;
+    gallery.need(SMALL);
+    assert!(until(&mut gallery, &[SMALL], Gallery::is_idle));
+    gallery.set_icons(named(&["c", "a", "bad"]));
+    assert_eq!(seen(&gallery, "a", SMALL), Some(b'A'), "not kept");
+    assert_eq!(seen(&gallery, "b", SMALL), None);
+    assert!(until(&mut gallery, &[SMALL], Gallery::is_idle));
+    assert_eq!(seen(&gallery, "c", SMALL), Some(b'C'));
+    for name in ["a", "b", "c", "bad"] {
+        assert_eq!(icons.count(&format!("hicolor/48/{name}.png")), 1, "{name}");
+    }
+    assert_eq!(gallery.sets[0].pictures.len(), 3);
+    gallery.set_icons(named(&["a"]));
+    assert!(gallery.is_idle(), "nothing is new");
+    Ok(())
+}
+
+/// The thread knows only the icons that were there when it started.
+#[test]
+fn icons_that_change_while_others_are_drawn_come_after_them() -> TestResult {
+    let icons = Icons::new(&[("hicolor/48/a.png", "A"), ("hicolor/48/b.png", "B")])?;
+    let mut gallery = icons.gallery(&["a"])?;
+    // The first has been waited for, so this one has a thread at once.
+    gallery.waited = true;
+    gallery.need(SMALL);
+    assert!(!gallery.is_idle());
+    gallery.set_icons(named(&["b"]));
+    assert!(until(&mut gallery, &[SMALL], Gallery::is_idle));
+    assert_eq!(seen(&gallery, "b", SMALL), Some(b'B'));
+    assert_eq!(gallery.sets[0].pictures.len(), 1);
     Ok(())
 }

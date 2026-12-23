@@ -97,12 +97,16 @@ pub enum Error {
 pub type PlacementFor = Box<dyn Fn(Option<&str>) -> Placement>;
 
 /// Told what is new about the open windows, after each round of events.
-pub type FollowWindows = Box<dyn FnMut(&Windows, &News)>;
+/// Returns whether the docks now have other items, as `Shell::rearrange`.
+pub type FollowWindows = Box<dyn FnMut(&Windows, &News) -> bool>;
 
 pub struct Options {
     /// A dock on every output. Otherwise there is one, and the compositor
     /// chooses its output.
     pub every_output: bool,
+    /// Asked again after each `Shell::rearrange`, for the items; the edge
+    /// stays as it was. Whatever `draw` and `labels` know of the items must
+    /// always be what this returns: between the two no dock is drawn.
     pub placement: PlacementFor,
     pub draw: Draw,
     pub labels: Box<dyn Labels>,
@@ -220,6 +224,8 @@ struct Drawn {
     scale: Scale,
     /// Counts the calls of `Shell::redraw`.
     version: u64,
+    /// And those of `Shell::rearrange`.
+    arrangement: u64,
     /// Whether it could be blurred.
     blur: bool,
 }
@@ -260,6 +266,8 @@ struct Dock {
     /// Measures the edge again while the dock stays as it is.
     probe: Option<LayerSurface>,
     placement: Placement,
+    /// For which `Shell::arrangement` that is.
+    arrangement: u64,
     phase: Phase,
     room: Room,
     geometry: Geometry,
@@ -298,9 +306,15 @@ impl Dock {
         Geometry::new(&self.placement, self.room.span, self.room.scale)
     }
 
-    /// Takes the geometry for the room there is.
+    /// Takes the geometry for the room and the items there are.
     fn fit(&mut self) {
-        self.geometry = self.wanted();
+        let geometry = self.wanted();
+        if geometry != self.geometry {
+            // The pointer rests while the bar changes around its middle.
+            let earlier = geometry.middle() - self.geometry.middle();
+            self.hover.refit(earlier, &geometry.reach());
+        }
+        self.geometry = geometry;
         self.fitted = self.room;
     }
 
@@ -427,6 +441,8 @@ pub struct Shell {
     retry: Retry,
     retry_timer: Option<RegistrationToken>,
     version: u64,
+    /// Counts the calls of `rearrange`.
+    arrangement: u64,
     /// Counts the calls of `relabel`.
     label_version: u64,
     hold: Hold,
@@ -454,6 +470,7 @@ impl Shell {
         let registry_state = RegistryState::new(&globals);
         let mut shell = Self {
             version: 0,
+            arrangement: 0,
             label_version: 0,
             hold: options.hold.map_or(Hold::Released, Hold::Held),
             options,
@@ -501,6 +518,7 @@ impl Shell {
     pub fn run(mut self, event_loop: &mut EventLoop<'static, Self>) -> Result<(), Error> {
         // What came while connecting: without an output nothing may follow.
         self.settle();
+        self.frames.watch(&self.handle)?;
         while !self.stopping {
             if let Err(error) = event_loop.dispatch(None, &mut self) {
                 return match self.connection.backend().last_error() {
@@ -514,9 +532,14 @@ impl Shell {
             }
             self.settle();
             self.frames.end();
+            self.frames.slept();
         }
         self.docks.clear();
-        let reports = [self.frames.report(), self.frames.delays()];
+        let reports = [
+            self.frames.report(),
+            self.frames.delays(),
+            self.frames.rounds(),
+        ];
         for report in reports.iter().flatten() {
             self.log(report);
         }
@@ -534,6 +557,14 @@ impl Shell {
     pub fn redraw(&mut self) {
         self.version += 1;
         self.touch();
+        self.relabel();
+    }
+
+    /// Asks for the placement of every dock again: other items are in it, or
+    /// something about them is new.
+    pub const fn rearrange(&mut self) {
+        self.arrangement += 1;
+        // Another item may now be where the one with the label was.
         self.relabel();
     }
 
@@ -762,6 +793,7 @@ impl Shell {
             output,
             probe: None,
             placement,
+            arrangement: self.arrangement,
             phase: Phase::Probing,
             room,
             geometry,
@@ -848,8 +880,10 @@ impl Shell {
     /// Called once all events at hand have been read: a change of the output's
     /// scale changes all of them, and is to be drawn once.
     fn settle(&mut self) {
-        if let Some(news) = self.windows.take_news(&self.output_state) {
-            (self.options.windows)(&self.windows, &news);
+        if let Some(news) = self.windows.take_news(&self.output_state)
+            && (self.options.windows)(&self.windows, &news)
+        {
+            self.rearrange();
         }
         for index in 0..self.docks.len() {
             if self.stopping {
@@ -871,8 +905,23 @@ impl Shell {
             if dock.probe.is_some() || dock.phase == Phase::Probing {
                 continue;
             }
-            if dock.room != dock.fitted {
-                if dock.wanted().size != dock.geometry.size {
+            let rearranged = dock.arrangement != self.arrangement;
+            if rearranged {
+                let name = self.output_name(self.docks[index].output.as_ref());
+                let placement = (self.options.placement)(name.as_deref());
+                let dock = &mut self.docks[index];
+                dock.placement = Placement {
+                    edge: dock.placement.edge,
+                    ..placement
+                };
+                dock.arrangement = self.arrangement;
+            }
+            let dock = &mut self.docks[index];
+            if rearranged || dock.room != dock.fitted {
+                let wanted = dock.wanted();
+                if wanted.size != dock.geometry.size
+                    || wanted.exclusive_zone() != dock.geometry.exclusive_zone()
+                {
                     dock.request(&self.connection, &self.qh);
                     continue;
                 }
@@ -959,6 +1008,7 @@ impl Shell {
     }
 
     fn draw_or_fail(&mut self, index: usize) {
+        self.frames.drawing();
         // Not a line for each frame of magnification.
         let due = std::mem::take(&mut self.docks[index].due);
         match self.draw(index, due) {
@@ -969,6 +1019,7 @@ impl Shell {
             }
             Err(error) => self.fail(error),
         }
+        self.frames.drew();
     }
 
     /// Puts a buffer for the dock's size, scale and magnification on its
@@ -1006,6 +1057,7 @@ impl Shell {
             // Not a newer one: `settle` first finds the size for that.
             scale: dock.fitted.scale,
             version: *version,
+            arrangement: dock.arrangement,
             blur: capabilities.blur.protocol().is_some(),
         };
         let input = dock.geometry.input_area(drawn.size, dock.grows());

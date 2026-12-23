@@ -4,12 +4,15 @@ use std::{
     cell::{Cell, RefCell},
     env,
     rc::Rc,
+    sync::Arc,
+    thread,
     time::Duration,
 };
 
 use anyhow::{Context, Result, anyhow};
 use calloop::{
     EventLoop,
+    channel::{Event, sync_channel},
     ping::make_ping,
     signals::Signals,
     timer::{TimeoutAction, Timer},
@@ -17,22 +20,22 @@ use calloop::{
 use muelle_config::{Appearance, Config, DockPosition, Look};
 use muelle_core::{frame::DockEdge, layout::Metrics};
 use muelle_wayland::{
-    Canvas, Draw, Item, LabelCanvas, Labels, Options, PixelOrder, Placement, Shell,
+    Canvas, Draw, Item, LabelCanvas, Labels, Options, PixelOrder, Placement, Shell, Windows,
 };
 use muelle_xdg::{BaseDirs, IconDirs, Locale};
 
 use crate::{
+    apps::{Apps, Catalog, Slot},
     icon::{gallery::Gallery, process},
     label::{
         self, Text,
         pill::{self, Pill},
         store::Store,
     },
-    log,
+    log, memory,
     palette::{self, Palette},
     picture::{Picture, Place, Target},
     plate::{self, Painter, Scene},
-    slots::{Slot, Slots},
 };
 
 /// How long the first drawing waits for the desktop's theme. Longer would
@@ -71,43 +74,45 @@ fn show(event_loop: &mut EventLoop<'static, Shell>, signals: Signals) -> Result<
     let appearance = config.appearance;
     let desktop = Rc::new(Desktop::default());
     let dirs = BaseDirs::from_env();
-    let slots = slots(&config, &dirs);
-    let store = store(event_loop, slots.names)?;
-    let gallery = gallery(event_loop, slots.icons, &dirs, &store)?;
-    let list: Rc<[Slot]> = slots.list.into();
+    let apps = apps(&config, &dirs);
+    let store = store(event_loop, apps.names())?;
+    let gallery = gallery(event_loop, apps.icons(), &dirs, &store)?;
+    let live = Rc::new(Live {
+        apps: RefCell::new(apps),
+        gallery: Rc::clone(&gallery),
+        store: Rc::clone(&store),
+    });
+    read_catalog(event_loop, dirs, Rc::clone(&live))?;
     // Before the compositor is asked: the answer may then be there for the
     // first drawing, which waits only a moment for it.
     #[cfg(feature = "dbus")]
     let follows = follow_theme(event_loop, appearance, Rc::clone(&desktop), &gallery)?;
     #[cfg(not(feature = "dbus"))]
     let follows = false;
-    let drawn = Rc::clone(&list);
     let labels = Names {
-        slots: Rc::clone(&list),
-        store: Rc::clone(&store),
+        live: Rc::clone(&live),
         appearance,
         desktop: Rc::clone(&desktop),
     };
     let options = Options {
         every_output: config.dock_all_displays,
-        placement: Box::new(move |output| placement(&config, &list, output)),
+        placement: {
+            let live = Rc::clone(&live);
+            Box::new(move |output| placement(&config, live.apps.borrow().list(), output))
+        },
         draw: if plain() {
             Box::new(move |canvas| draw_plain(canvas, desktop.look(appearance).light))
         } else {
-            drawing(
-                appearance,
-                desktop,
-                drawn,
-                Rc::clone(&gallery),
-                Rc::clone(&store),
-            )
+            drawing(appearance, desktop, Rc::clone(&live))
         },
         labels: Box::new(labels),
-        // Not shown yet: that comes with the next part of Phase 3.
-        windows: Box::new(|windows, news| {
+        windows: Box::new(move |windows, news| {
             if news.first {
                 log::line(&format!("windows at the start: {}", windows.iter().count()));
             }
+            // Nothing else about them is shown yet.
+            let shown = [&news.opened, &news.closed, &news.changed];
+            shown.iter().any(|ids| !ids.is_empty()) && live.follow(windows)
         }),
         hold: follows.then_some(THEME_WAIT),
         log: log::line,
@@ -120,24 +125,91 @@ fn show(event_loop: &mut EventLoop<'static, Shell>, signals: Signals) -> Result<
     Ok(result?)
 }
 
-/// What has a place in the dock, as the disk has it at the start.
-fn slots(config: &Config, dirs: &BaseDirs) -> Slots {
+/// What is in the docks, and its pictures.
+struct Live {
+    apps: RefCell<Apps>,
+    gallery: Rc<RefCell<Gallery>>,
+    store: Rc<RefCell<Store>>,
+}
+
+impl Live {
+    /// Takes the open windows. Returns whether the docks have other items
+    /// now; they are then to be arranged anew before anything is drawn.
+    fn follow(&self, windows: &Windows) -> bool {
+        let windows = windows.iter();
+        let windows = windows.map(|(id, window)| (id.number(), window.app_id.as_str()));
+        let changed = self.apps.borrow_mut().follow(windows);
+        if changed {
+            let apps = self.apps.borrow();
+            let (mut gallery, mut store) = (self.gallery.borrow_mut(), self.store.borrow_mut());
+            gallery.set_icons(apps.icons());
+            store.set_names(apps.names());
+            // Otherwise it starts when the last icon is there.
+            if gallery.is_idle() {
+                store.start_next();
+            }
+        }
+        changed
+    }
+}
+
+/// The apps in the dock as the disk has them at the start.
+fn apps(config: &Config, dirs: &BaseDirs) -> Apps {
     let locale = Locale::from_env();
     let path = env::var_os("PATH").unwrap_or_default();
-    let slots = Slots::new(&config.pinned, &path, |id| {
+    let catalog = Catalog::pinned(&config.pinned, &path, |id| {
         muelle_xdg::applications::find(dirs, &locale, id)
     });
-    if !slots.hidden.is_empty() {
-        let hidden = slots.hidden.join(", ");
+    let apps = Apps::new(config, catalog);
+    let hidden = apps.hidden().join(", ");
+    if !hidden.is_empty() {
         log::line(&format!("pinned but not installed: {hidden}"));
     }
-    slots
+    apps
+}
+
+/// Reads all installed apps on a thread of its own, which then ends. Until
+/// they are there, the docks show only what is pinned.
+fn read_catalog(
+    event_loop: &EventLoop<'static, Shell>,
+    dirs: BaseDirs,
+    live: Rc<Live>,
+) -> Result<()> {
+    let (sender, catalogs) = sync_channel(1);
+    event_loop
+        .handle()
+        .insert_source(catalogs, move |event, (), shell| {
+            match event {
+                Event::Msg(catalog) => {
+                    live.apps.borrow_mut().set_catalog(catalog);
+                }
+                // The end of the thread; it may have come to nothing.
+                Event::Closed => live.apps.borrow_mut().give_up(),
+            }
+            if live.follow(shell.windows()) {
+                shell.rearrange();
+            }
+        })
+        .map_err(|error| anyhow!("cannot watch for the installed apps: {error}"))?;
+    let work = move || {
+        let path = env::var_os("PATH").unwrap_or_default();
+        let entries = muelle_xdg::installed(&dirs, &Locale::from_env());
+        let catalog = Catalog::all(&entries, &path);
+        log::line(&format!("installed apps: {}", catalog.len()));
+        // An error means that the dock is about to end.
+        let _ = sender.send(catalog);
+    };
+    let thread = thread::Builder::new().name("muelle-apps".into());
+    if let Err(error) = thread.spawn(work) {
+        log::line(&format!("no thread for the installed apps: {error}"));
+    }
+    Ok(())
 }
 
 /// The icons, whose pictures come while the dock is already there.
 fn gallery(
     event_loop: &EventLoop<'static, Shell>,
-    icons: Vec<Option<String>>,
+    icons: Vec<Arc<str>>,
     dirs: &BaseDirs,
     store: &Rc<RefCell<Store>>,
 ) -> Result<Rc<RefCell<Gallery>>> {
@@ -162,6 +234,7 @@ fn gallery(
                 // Without it, sizes that are no longer used stay a while.
                 let _ = handle.insert_source(timer, move |_, (), _| {
                     gallery.borrow_mut().forget_unused(round);
+                    memory::give_back();
                     TimeoutAction::Drop
                 });
             }
@@ -171,7 +244,10 @@ fn gallery(
 }
 
 /// The pictures of the names, which come after those of the icons.
-fn store(event_loop: &EventLoop<'static, Shell>, names: Vec<String>) -> Result<Rc<RefCell<Store>>> {
+fn store(
+    event_loop: &EventLoop<'static, Shell>,
+    names: Vec<Arc<str>>,
+) -> Result<Rc<RefCell<Store>>> {
     let (ping, pinged) = make_ping().context("cannot watch for labels")?;
     let store = Store::new(names, ping, label::process::request, log::line);
     let store = Rc::new(RefCell::new(store));
@@ -188,20 +264,20 @@ fn store(event_loop: &EventLoop<'static, Shell>, names: Vec<String>) -> Result<R
     Ok(store)
 }
 
-/// The names of the pinned apps as the labels of the docks.
+/// The names of the apps as the labels of the docks.
 struct Names {
-    slots: Rc<[Slot]>,
-    store: Rc<RefCell<Store>>,
+    live: Rc<Live>,
     appearance: Appearance,
     desktop: Rc<Desktop>,
 }
 
 impl Names {
     fn with<T>(&self, item: usize, scale: u32, use_it: impl FnOnce(&Text) -> T) -> Option<T> {
-        let &Slot::App(name) = self.slots.get(item)? else {
+        let apps = self.live.apps.borrow();
+        let Slot::App { name, .. } = apps.list().get(item)? else {
             return None;
         };
-        self.store.borrow().text(name, scale).map(use_it)
+        self.live.store.borrow().text(name, scale).map(use_it)
     }
 }
 
@@ -260,13 +336,7 @@ impl Desktop {
     }
 }
 
-fn drawing(
-    appearance: Appearance,
-    desktop: Rc<Desktop>,
-    slots: Rc<[Slot]>,
-    gallery: Rc<RefCell<Gallery>>,
-    store: Rc<RefCell<Store>>,
-) -> Draw {
+fn drawing(appearance: Appearance, desktop: Rc<Desktop>, live: Rc<Live>) -> Draw {
     let mut painter = Painter::default();
     let mut boxes: Vec<Picture> = Vec::new();
     let mut trials: Vec<Picture> = Vec::new();
@@ -300,7 +370,7 @@ fn drawing(
         };
         let sides = canvas.icon_sides;
         let sides = (sides.0 as usize, sides.1 as usize);
-        let mut gallery = gallery.borrow_mut();
+        let mut gallery = live.gallery.borrow_mut();
         if cfg!(feature = "frame-times") && gallery.is_empty() {
             // As expensive to draw as icons, where there are none.
             trials.retain(|trial| trial.is_for(sides.0, sides.1));
@@ -308,21 +378,24 @@ fn drawing(
             trials.resize_with(canvas.items.len(), trial);
         }
         gallery.need(sides);
-        let mut store = store.borrow_mut();
+        let mut store = live.store.borrow_mut();
         store.need((canvas.scale * 120.0).round() as u32);
         // Otherwise it starts when the last icon is there.
         if gallery.is_idle() {
             store.start_next();
         }
-        for (index, (&(_, place), &slot)) in canvas.items.iter().zip(slots.iter()).enumerate() {
-            if slot != Slot::Separator {
+        let apps = live.apps.borrow();
+        for (index, (&(_, place), slot)) in canvas.items.iter().zip(apps.list()).enumerate() {
+            if *slot != Slot::Separator {
                 let place = Place {
                     x: place.x,
                     y: place.y,
                     side: place.width,
                 };
                 let icon = match slot {
-                    Slot::App(icon) => gallery.picture(icon, sides),
+                    Slot::App {
+                        icon: Some(icon), ..
+                    } => gallery.picture(icon, sides),
                     _ => None,
                 };
                 let picture = icon
@@ -403,8 +476,6 @@ fn follow_theme(
     desktop: Rc<Desktop>,
     gallery: &Rc<RefCell<Gallery>>,
 ) -> Result<bool> {
-    use calloop::channel::{Event, sync_channel};
-
     let Some(bus) = muelle_desktop::Bus::session() else {
         log::line("no session bus: default theme");
         return Ok(false);
@@ -469,11 +540,11 @@ fn settings() -> Config {
 /// Phase 4 (plan-linux.md §11), and until then the dock is always there.
 fn placement(config: &Config, slots: &[Slot], output: Option<&str>) -> Placement {
     let (gap, padding) = config.dock_density.spacing();
-    // Nothing runs yet as far as the dock knows: that comes with Phase 3.
-    const ICON: Item = Item::Icon { running: false };
     let items = slots.iter().map(|slot| match slot {
         Slot::Separator => Item::Separator,
-        Slot::Box | Slot::App(_) => ICON,
+        Slot::Box { running } | Slot::App { running, .. } => Item::Icon {
+            running: *running && config.show_indicators,
+        },
     });
     Placement {
         edge: match config.dock_position_for(output) {
@@ -535,20 +606,20 @@ mod tests {
         assert!(desktop.take(&theme(false, true), Appearance::Light));
     }
 
-    fn no_icons() -> std::io::Result<Rc<RefCell<Gallery>>> {
+    fn nothing() -> std::io::Result<Rc<Live>> {
         let dirs = IconDirs {
             themes: Vec::new(),
             pixmaps: Vec::new(),
         };
         let (ping, _) = make_ping()?;
         let gallery = Gallery::new(Vec::new(), dirs, ping, process::request, log::line);
-        Ok(Rc::new(RefCell::new(gallery)))
-    }
-
-    fn no_names() -> std::io::Result<Rc<RefCell<Store>>> {
         let (ping, _) = make_ping()?;
         let store = Store::new(Vec::new(), ping, label::process::request, log::line);
-        Ok(Rc::new(RefCell::new(store)))
+        Ok(Rc::new(Live {
+            apps: RefCell::new(Apps::new(&Config::default(), Catalog::default())),
+            gallery: Rc::new(RefCell::new(gallery)),
+            store: Rc::new(RefCell::new(store)),
+        }))
     }
 
     fn drawn(draw: &mut Draw, blur: bool) -> (Vec<u8>, Option<f32>) {
@@ -577,13 +648,7 @@ mod tests {
     #[test]
     fn glass_is_only_drawn_where_it_can_be_blurred() -> std::io::Result<()> {
         let desktop = Rc::new(Desktop::default());
-        let mut draw = drawing(
-            Appearance::Frosted,
-            Rc::clone(&desktop),
-            Rc::new([]),
-            no_icons()?,
-            no_names()?,
-        );
+        let mut draw = drawing(Appearance::Frosted, Rc::clone(&desktop), nothing()?);
         let alpha = |pixels: &[u8]| pixels[(90 * 200 + 100) * 4 + 3];
         let (glass, radius) = drawn(&mut draw, true);
         assert_eq!((alpha(&glass), radius), (144, Some(66.0 * 0.36)));
@@ -629,14 +694,20 @@ mod tests {
     #[test]
     fn the_dock_has_a_place_for_every_slot() {
         let config = Config::default();
-        let slots = [Slot::App(0), Slot::Separator, Slot::Box];
+        let app = Slot::App {
+            icon: None,
+            name: "A".into(),
+            running: true,
+        };
+        let slots = [app, Slot::Separator, Slot::Box { running: false }];
         let placement = placement(&config, &slots, None);
         let metrics = Metrics {
             edge_padding: 9.0,
             ..Metrics::DEFAULT
         };
-        let icon = Item::Icon { running: false };
-        assert_eq!(placement.items, [icon, Item::Separator, icon]);
+        let icon = |running| Item::Icon { running };
+        let expected = [icon(true), Item::Separator, icon(false)];
+        assert_eq!(placement.items, expected);
         assert_eq!(placement.metrics, metrics);
         assert_eq!((placement.edge_gap, placement.window_gap), (8, 8));
         assert_eq!(placement.max_scale, 77.0 / 48.0);
@@ -645,9 +716,14 @@ mod tests {
     #[test]
     fn the_dots_have_room_only_when_they_are_wanted() {
         let mut config = Config::default();
-        assert_eq!(placement(&config, &[], None).metrics.edge_padding, 9.0);
+        let open = [Slot::Box { running: true }];
+        let shown = |config: &Config| {
+            let placement = placement(config, &open, None);
+            (placement.metrics.edge_padding, placement.items[0])
+        };
+        assert_eq!(shown(&config), (9.0, Item::Icon { running: true }));
         config.show_indicators = false;
-        assert_eq!(placement(&config, &[], None).metrics.edge_padding, 0.0);
+        assert_eq!(shown(&config), (0.0, Item::Icon { running: false }));
     }
 
     #[test]

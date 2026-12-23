@@ -22,7 +22,8 @@ jobs:
       # The text spike (spikes/linux) links fontconfig. The headless tests
       # run Sway, read its screen with grim and give it a background with
       # swaybg; those of the theme start a bus of their own with dbus-daemon,
-      # and those of the labels need fonts for some languages.
+      # and those of the labels need fonts for some languages. One of the live
+      # dock opens a window of X11.
       - name: Install Linux system libraries
         run: |
           sudo apt-get update
@@ -30,7 +31,7 @@ jobs:
             pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev \
             libjavascriptcoregtk-4.1-dev libayatana-appindicator3-dev \
             librsvg2-dev libxdo-dev libssl-dev libdbus-1-dev \
-            libfontconfig-dev sway swaybg grim dbus-daemon \
+            libfontconfig-dev sway swaybg grim dbus-daemon xwayland \
             fonts-noto-core fonts-noto-color-emoji fonts-dejavu-core
 
       - run: cargo fmt -p muelle-core -p muelle-config -p muelle-weather -p muelle-xdg -p muelle-wayland -p muelle-desktop -p muelle-linux --check
@@ -47,6 +48,7 @@ jobs:
       - run: cargo build -p muelle-wayland --example pointer --example windows --example client
       - run: scripts/linux/test-headless.sh
       - run: scripts/linux/test-windows.sh
+      - run: scripts/linux/test-live.sh
       - run: scripts/linux/test-geometry.sh
       - run: scripts/linux/test-theme.sh
       - run: scripts/linux/test-glass.sh

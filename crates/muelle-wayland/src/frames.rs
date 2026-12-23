@@ -1,5 +1,6 @@
 //! How long the frames of magnification take, and how long a motion of the
 //! pointer waits for the commit that shows it, for `scripts/linux/measure.sh`.
+//! Also how long everything but drawing keeps the thread of the docks.
 //! Only with the feature `frame-times`; without it nothing is measured.
 
 #[cfg(feature = "frame-times")]
@@ -55,12 +56,37 @@ impl Frames {
     pub const fn delays(&self) -> Option<String> {
         None
     }
+
+    #[expect(clippy::unnecessary_wraps, reason = "the other one can fail")]
+    pub const fn watch(
+        &self,
+        _: &calloop::LoopHandle<'static, crate::Shell>,
+    ) -> Result<(), calloop::Error> {
+        Ok(())
+    }
+
+    pub const fn drawing(&mut self) {}
+
+    pub const fn drew(&mut self) {}
+
+    pub const fn slept(&mut self) {}
+
+    pub const fn rounds(&self) -> Option<String> {
+        None
+    }
 }
 
 #[cfg(feature = "frame-times")]
 mod on {
-    use std::time::{Duration, Instant};
+    use std::{
+        cell::Cell,
+        rc::Rc,
+        time::{Duration, Instant},
+    };
 
+    use calloop::{
+        EventIterator, EventSource, LoopHandle, Poll, PostAction, Readiness, Token, TokenFactory,
+    };
     use smithay_client_toolkit::{
         dispatch2::Dispatch2,
         globals::GlobalData,
@@ -120,6 +146,50 @@ mod on {
         late: u32,
         /// Replaced by a newer one before it was on the screen.
         discarded: u32,
+        woken: Rc<Cell<Option<Instant>>>,
+        /// The drawing that goes on.
+        drawing: Option<Instant>,
+        /// All of this round.
+        drawn: Duration,
+        /// From waking up until the thread may sleep again, without drawing.
+        busy: Vec<u32>,
+    }
+
+    /// Has no events of its own: the loop tells it when it has woken up.
+    struct Woken(Rc<Cell<Option<Instant>>>);
+
+    impl EventSource for Woken {
+        type Event = ();
+        type Metadata = ();
+        type Ret = ();
+        type Error = std::convert::Infallible;
+
+        const NEEDS_EXTRA_LIFECYCLE_EVENTS: bool = true;
+
+        fn process_events<F: FnMut((), &mut ())>(
+            &mut self,
+            _: Readiness,
+            _: Token,
+            _: F,
+        ) -> Result<PostAction, Self::Error> {
+            Ok(PostAction::Continue)
+        }
+
+        fn register(&mut self, _: &mut Poll, _: &mut TokenFactory) -> calloop::Result<()> {
+            Ok(())
+        }
+
+        fn reregister(&mut self, _: &mut Poll, _: &mut TokenFactory) -> calloop::Result<()> {
+            Ok(())
+        }
+
+        fn unregister(&mut self, _: &mut Poll) -> calloop::Result<()> {
+            Ok(())
+        }
+
+        fn before_handle_events(&mut self, _: EventIterator<'_>) {
+            self.0.set(Some(Instant::now()));
+        }
     }
 
     impl Frames {
@@ -135,7 +205,45 @@ mod on {
                 shown: 0,
                 late: 0,
                 discarded: 0,
+                woken: Rc::default(),
+                drawing: None,
+                drawn: Duration::ZERO,
+                busy: Vec::with_capacity(60 * 144),
             }
+        }
+
+        pub fn watch(&self, handle: &LoopHandle<'static, Shell>) -> Result<(), calloop::Error> {
+            let woken = Woken(Rc::clone(&self.woken));
+            handle.insert_source(woken, |(), (), _| ())?;
+            Ok(())
+        }
+
+        pub fn drawing(&mut self) {
+            self.drawing = Some(Instant::now());
+        }
+
+        pub fn drew(&mut self) {
+            self.drawn += self
+                .drawing
+                .take()
+                .map_or(Duration::ZERO, |at| at.elapsed());
+        }
+
+        /// The loop is about to wait for the next events.
+        pub fn slept(&mut self) {
+            let drawn = std::mem::take(&mut self.drawn);
+            if let Some(woken) = self.woken.take() {
+                self.busy
+                    .push(micros(woken.elapsed().saturating_sub(drawn)));
+            }
+        }
+
+        pub fn rounds(&self) -> Option<String> {
+            Some(format!(
+                "rounds without drawing: {}, {}",
+                self.busy.len(),
+                summary(&self.busy)?
+            ))
         }
 
         pub fn begin(&mut self) {

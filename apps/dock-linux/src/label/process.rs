@@ -6,7 +6,7 @@ use std::{
     io::{self, Write},
     os::unix::process::ExitStatusExt,
     process::{ExitCode, ExitStatus},
-    sync::atomic::AtomicBool,
+    sync::{Arc, atomic::AtomicBool},
     time::{Duration, Instant},
 };
 
@@ -30,9 +30,9 @@ const LIMITS: Limits = Limits {
     cpu_at_most: 11,
 };
 const PATIENCE: Duration = Duration::from_secs(15);
-/// For all pictures of one scale. Names past it get no label.
+/// For all pictures of one call. Names past it get no label.
 const BYTES: usize = 1024 * 1024;
-/// More than a dock has room for.
+/// At once.
 const NAMES: usize = 256;
 /// Names that are tried one by one after a crash.
 const TRIES: usize = 8;
@@ -184,17 +184,19 @@ impl Failure {
     }
 }
 
-/// The picture of each name, `None` for one that cannot be drawn. Waits for
-/// them: not on the thread of the docks. `scale` is in 120ths.
+/// The pictures of the names, `None` for one that cannot be drawn. There may
+/// be fewer than names, but not none: the rest is to be asked for again. Waits
+/// for them: not on the thread of the docks. `scale` is in 120ths.
 pub fn request(
-    names: &[String],
+    names: &[Arc<str>],
     scale: u32,
     stop: &AtomicBool,
 ) -> Result<Vec<Option<Text>>, Failure> {
     let deadline = Instant::now() + PATIENCE;
     each_if_crashed(names, |names| {
         let mut command = helper::command(ARGUMENT);
-        command.arg(scale.to_string()).args(names);
+        command.arg(scale.to_string());
+        command.args(names.iter().map(|name| &**name));
         command.envs(env::vars_os().filter(|(name, _)| is_handed_on(name)));
         let most = BYTES + names.len() * HEADER;
         let patience = deadline.saturating_duration_since(Instant::now());
@@ -222,14 +224,14 @@ fn judge(
     }
 }
 
-/// Draws all names together. When that crashes, a few are tried alone, so
-/// that a name or its font costs only that label.
+/// Draws as many names as may be together. When that crashes, the first few
+/// are tried alone, so that a name or its font costs only that label.
 fn each_if_crashed(
-    names: &[String],
-    mut draw: impl FnMut(&[String]) -> Result<Vec<Option<Text>>, Failure>,
+    names: &[Arc<str>],
+    mut draw: impl FnMut(&[Arc<str>]) -> Result<Vec<Option<Text>>, Failure>,
 ) -> Result<Vec<Option<Text>>, Failure> {
     let asked = &names[..names.len().min(NAMES)];
-    let mut texts = match draw(asked) {
+    match draw(asked) {
         Err(crash) if crash.is_crash() && asked.len() > 1 => {
             let mut texts = Vec::new();
             for name in asked.chunks(1).take(TRIES) {
@@ -242,12 +244,10 @@ fn each_if_crashed(
             if texts.iter().all(Option::is_none) {
                 return Err(crash);
             }
-            texts
+            Ok(texts)
         }
-        result => result?,
-    };
-    texts.resize(names.len(), None);
-    Ok(texts)
+        result => result,
+    }
 }
 
 /// What fontconfig needs to find the user's settings and fonts, and what

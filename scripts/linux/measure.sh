@@ -42,7 +42,8 @@
 # rest, 0; needs --bus), PORTAL (see bus.sh), SWEEP (seconds of --hover for
 # each output and pixel format, 10), PINS (icons for --hover without CONFIG,
 # which are trial pictures then, 12), POINTER
-# (see pointer.sh), WINDOWS (open windows, of 18 apps, 0), STORM (how often one
+# (see pointer.sh), WINDOWS (open windows, 0), APPS (their app IDs, by default
+# 18 that belong to no installed app and share one icon), STORM (how often one
 # of them changes its title in a second during the rest, 0; both need
 #   cargo build -p muelle-wayland --example client
 # and not --hover), MODE and SCALE (the output, but for --hover; 1280x720 and 1,
@@ -78,6 +79,7 @@ done
 BIN=$(realpath -m -- "${BIN:-${CARGO_TARGET_DIR:-target}/release/muelle-linux}")
 SWEEP=${SWEEP:-10} PINS=${PINS:-12} MODE=${MODE:-1280x720} SCALE=${SCALE:-1}
 WINDOWS=${WINDOWS:-0} STORM=${STORM:-0}
+read -ra APPS <<<"${APPS:-$(printf 'app%s ' {0..17})}"
 RUNS=${RUNS:-5} WARM=${WARM:-10} REST=${REST:-30} CHANGES=${CHANGES:-0}
 [[ $RUNS =~ ^[1-9][0-9]*$ && $REST =~ ^[1-9][0-9]*$ && $WARM =~ ^[0-9]+$ ]] || {
   echo "RUNS and REST must be whole numbers above 0, WARM a whole number" >&2
@@ -134,7 +136,7 @@ if [[ $WINDOWS != 0 ]]; then
     sh -c 'exec "$1" <>"$2.in" >"$2.out"' sh "$CLIENT" "$WORK/client"
   # That file comes after the pipe is open; what is written before is lost.
   eventually test -e "$WORK/client.out"
-  for ((id = 0; id < WINDOWS; id++)); do echo "open app$((id % 18))"; done 1<>"$WORK/client.in"
+  for ((id = 0; id < WINDOWS; id++)); do echo "open ${APPS[id % ${#APPS[@]}]}"; done 1<>"$WORK/client.in"
   all_open() { [[ $(grep -c '^done$' "$WORK/client.out") == "$WINDOWS" ]]; }
   eventually all_open || {
     echo "the windows did not open" >&2
@@ -271,7 +273,7 @@ for run in $(seq "$RUNS"); do
     echo "this kernel does not count run times (/proc/<pid>/schedstat)" >&2
     exit 1
   }
-  if [[ $STORM != 0 && $rest != 0 ]]; then echo "storm app0 $STORM $rest" 1<>"$WORK/client.in"; fi
+  if [[ $STORM != 0 && $rest != 0 ]]; then echo "storm ${APPS[0]} $STORM $rest" 1<>"$WORK/client.in"; fi
   sleep "$rest"
   after=$(schedule)
   echo "$started|$(grep -m 1 'dock shown' "$LOG")|$rest|$before|$after" >"$WORK/run-$run"

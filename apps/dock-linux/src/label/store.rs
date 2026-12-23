@@ -2,6 +2,7 @@
 //! them drawn (`process`), one scale after the other.
 
 use std::{
+    collections::HashMap,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -18,30 +19,32 @@ use super::{Text, process::Failure};
 const KEPT: usize = 4;
 
 type Texts = Vec<Option<Text>>;
-/// `process::request`, or what a test has instead.
-pub type Request = fn(&[String], u32, &AtomicBool) -> Result<Texts, Failure>;
+/// `process::request`: the pictures of at least the first of the names. Or what a test has instead.
+pub type Request = fn(&[Arc<str>], u32, &AtomicBool) -> Result<Texts, Failure>;
 
 struct Set {
     /// In 120ths.
     scale: u32,
-    /// `None` until they are there.
-    texts: Option<Texts>,
+    /// `None` for a name that cannot be drawn.
+    texts: HashMap<Arc<str>, Option<Text>>,
 }
 
 struct Running {
     scale: u32,
+    names: Arc<[Arc<str>]>,
     stop: Arc<AtomicBool>,
     thread: JoinHandle<()>,
 }
 
 pub struct Store {
-    names: Arc<[String]>,
+    /// Of what is in the dock, each once.
+    names: Vec<Arc<str>>,
     request: Request,
     log: fn(&str),
     /// The last one was needed last.
     sets: Vec<Set>,
     running: Option<Running>,
-    /// It failed, and would again.
+    /// It failed for a reason that all names share, and would again.
     failed: bool,
     sender: Sender<Result<Texts, Failure>>,
     news: Receiver<Result<Texts, Failure>>,
@@ -50,10 +53,10 @@ pub struct Store {
 
 impl Store {
     /// `ping` is told when `take_news` has something to take.
-    pub fn new(names: Vec<String>, ping: Ping, request: Request, log: fn(&str)) -> Self {
+    pub fn new(names: Vec<Arc<str>>, ping: Ping, request: Request, log: fn(&str)) -> Self {
         let (sender, news) = channel();
         Self {
-            names: names.into(),
+            names,
             request,
             log,
             sets: Vec::new(),
@@ -65,12 +68,24 @@ impl Store {
         }
     }
 
+    /// Other names are in the dock now. `start_next` has the new ones drawn;
+    /// the pictures of those that are gone go.
+    pub fn set_names(&mut self, names: Vec<Arc<str>>) {
+        self.names = names;
+        for set in &mut self.sets {
+            set.texts.retain(|name, _| self.names.contains(name));
+        }
+    }
+
     /// A dock is drawn at this scale. `start_next` has the names drawn.
     pub fn need(&mut self, scale: u32) {
         let known = self.sets.iter().position(|set| set.scale == scale);
         let set = match known {
             Some(index) => self.sets.remove(index),
-            None => Set { scale, texts: None },
+            None => Set {
+                scale,
+                texts: HashMap::new(),
+            },
         };
         if self.sets.len() >= KEPT {
             self.sets.remove(0);
@@ -78,26 +93,32 @@ impl Store {
         self.sets.push(set);
     }
 
-    pub fn text(&self, name: usize, scale: u32) -> Option<&Text> {
+    pub fn text(&self, name: &str, scale: u32) -> Option<&Text> {
         let set = self.sets.iter().find(|set| set.scale == scale)?;
-        set.texts.as_ref()?.get(name)?.as_ref()
+        set.texts.get(name)?.as_ref()
     }
 
     /// One at a time; whoever calls `take_news` then calls this again.
     pub fn start_next(&mut self) {
-        if self.failed || self.running.is_some() || self.names.is_empty() {
+        if self.failed || self.running.is_some() {
             return;
         }
-        let Some(set) = self.sets.iter().find(|set| set.texts.is_none()) else {
+        let lacking = |set: &Set| -> Arc<[Arc<str>]> {
+            let names = self.names.iter();
+            let lacking = names.filter(|&name| !set.texts.contains_key(name));
+            lacking.map(Arc::clone).collect()
+        };
+        let sets = self.sets.iter().map(|set| (set.scale, lacking(set)));
+        let Some((scale, names)) = sets.into_iter().find(|(_, names)| !names.is_empty()) else {
             return;
         };
-        let (scale, request) = (set.scale, self.request);
+        let request = self.request;
         let stop = Arc::new(AtomicBool::new(false));
-        let (names, stopped) = (Arc::clone(&self.names), Arc::clone(&stop));
+        let (asked, stopped) = (Arc::clone(&names), Arc::clone(&stop));
         let (sender, ping) = (self.sender.clone(), self.ping.clone());
         let work = move || {
             // An error means that the dock is about to end.
-            let _ = sender.send(request(&names, scale, &stopped));
+            let _ = sender.send(request(&asked, scale, &stopped));
             ping.ping();
         };
         match thread::Builder::new()
@@ -107,6 +128,7 @@ impl Store {
             Ok(thread) => {
                 self.running = Some(Running {
                     scale,
+                    names,
                     stop,
                     thread,
                 });
@@ -131,24 +153,41 @@ impl Store {
         let texts = match result {
             Ok(texts) => texts,
             Err(error) => {
-                self.failed = true;
+                self.failed = matches!(error, Failure::NoFontconfig | Failure::NoFont);
                 (self.log)(&format!("no labels: {error}"));
-                return false;
+                Vec::new()
             }
         };
-        let there = texts.iter().flatten().count();
-        (self.log)(&format!(
-            "labels ready: {there} of {}, at {}",
-            self.names.len(),
-            f64::from(running.scale) / 120.0
-        ));
         let mut sets = self.sets.iter_mut();
         let Some(set) = sets.find(|set| set.scale == running.scale) else {
             return false;
         };
-        // A copy that belongs to this thread, as with the icons: what the
-        // other one held is then free.
-        set.texts = Some(texts.clone());
+        // Those after the last answer are asked for again. Without any answer
+        // none of them is: the next ones would wait behind them for ever.
+        let answered = if texts.is_empty() {
+            running.names.len()
+        } else {
+            texts.len()
+        };
+        for (index, name) in running.names.iter().enumerate().take(answered) {
+            if self.names.contains(name) {
+                // A copy that belongs to this thread, as with the icons: what
+                // the other one held is then free.
+                let text = texts.get(index).cloned().flatten();
+                set.texts.insert(Arc::clone(name), text);
+            }
+        }
+        if texts.is_empty() {
+            return false;
+        }
+        let there = self.names.iter();
+        let there = there.filter(|&name| matches!(set.texts.get(name), Some(Some(_))));
+        (self.log)(&format!(
+            "labels ready: {} of {}, at {}",
+            there.count(),
+            self.names.len(),
+            f64::from(running.scale) / 120.0
+        ));
         true
     }
 
@@ -169,8 +208,9 @@ mod tests {
 
     use super::*;
 
-    /// As wide as the scale says; the name `-` has no picture.
-    fn request(names: &[String], scale: u32, stop: &AtomicBool) -> Result<Texts, Failure> {
+    /// As wide as the scale says; the name `-` has no picture, and `!` ends
+    /// the process. No more than three at once.
+    fn request(names: &[Arc<str>], scale: u32, stop: &AtomicBool) -> Result<Texts, Failure> {
         if scale == 13 {
             return Err(Failure::NoFont);
         }
@@ -180,19 +220,27 @@ mod tests {
             }
             return Err(crate::helper::Failure::Stopped.into());
         }
+        if names.iter().any(|name| &**name == "!") {
+            return Err(crate::helper::Failure::Output.into());
+        }
         let text = Text {
             width: scale as usize,
             height: 1,
             mask: vec![255; scale as usize],
             color: None,
         };
-        let texts = names.iter().map(|name| (name != "-").then(|| text.clone()));
-        Ok(texts.collect())
+        let texts = names
+            .iter()
+            .map(|name| (&**name != "-").then(|| text.clone()));
+        Ok(texts.take(3).collect())
     }
 
     fn store(names: &[&str]) -> std::io::Result<Store> {
-        let names = names.iter().map(|&name| name.to_owned()).collect();
-        Ok(Store::new(names, make_ping()?.0, request, |_| {}))
+        Ok(Store::new(named(names), make_ping()?.0, request, |_| {}))
+    }
+
+    fn named(names: &[&str]) -> Vec<Arc<str>> {
+        names.iter().map(|&name| name.into()).collect()
     }
 
     fn news(store: &mut Store) -> bool {
@@ -207,7 +255,7 @@ mod tests {
     }
 
     fn widths(store: &Store, scale: u32) -> Vec<Option<usize>> {
-        let names = 0..store.names.len();
+        let names = store.names.iter();
         names
             .map(|name| store.text(name, scale).map(|text| text.width))
             .collect()
@@ -230,7 +278,7 @@ mod tests {
         store.need(120);
         store.start_next();
         assert!(store.running.is_none());
-        assert_eq!(store.text(2, 120), None);
+        assert_eq!(store.text("b", 120), None);
         Ok(())
     }
 
@@ -258,7 +306,58 @@ mod tests {
     }
 
     #[test]
-    fn after_a_failure_nothing_is_tried_again() -> std::io::Result<()> {
+    fn only_new_names_are_drawn_and_old_ones_go() -> std::io::Result<()> {
+        let mut store = store(&["a", "b"])?;
+        store.need(120);
+        store.start_next();
+        assert!(news(&mut store));
+        store.set_names(named(&["c", "a"]));
+        assert_eq!(widths(&store, 120), [None, Some(120)]);
+        assert_eq!(store.text("b", 120), None);
+        store.start_next();
+        let asked = store.running.as_ref().map(|now| now.names.len());
+        assert_eq!(asked, Some(1));
+        // Gone before its picture is there.
+        store.set_names(named(&["a"]));
+        news(&mut store);
+        store.start_next();
+        assert!(store.running.is_none());
+        assert_eq!(store.sets[0].texts.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn names_without_an_answer_are_asked_for_again() -> std::io::Result<()> {
+        let mut store = store(&["a", "b", "-", "c", "d"])?;
+        store.need(120);
+        for there in [2, 4] {
+            store.start_next();
+            assert!(news(&mut store));
+            let widths = widths(&store, 120);
+            assert_eq!(widths.iter().flatten().count(), there);
+        }
+        store.start_next();
+        assert!(store.running.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn a_name_that_fails_does_not_stop_the_next_ones() -> std::io::Result<()> {
+        let mut store = store(&["!"])?;
+        store.need(120);
+        store.start_next();
+        assert!(!news(&mut store));
+        store.start_next();
+        assert!(store.running.is_none(), "it is tried again");
+        store.set_names(named(&["!", "a"]));
+        store.start_next();
+        assert!(news(&mut store));
+        assert_eq!(widths(&store, 120), [None, Some(120)]);
+        Ok(())
+    }
+
+    #[test]
+    fn without_a_font_nothing_is_tried_again() -> std::io::Result<()> {
         let mut store = store(&["a"])?;
         store.need(13);
         store.start_next();
