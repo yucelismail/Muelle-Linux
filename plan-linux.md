@@ -1086,7 +1086,7 @@ Decision: accepted, with a condition on `zbus`. Its first use (Phase 2, the port
 Alternatives: `zbus` inside the UI loop; libdbus or sd-bus bindings (a C library, less code of our own in the process).
 Consequences: one measurement gate in Phase 2.
 Result (2026-12-22): confirmed. With `zbus` the dock uses 1.5 MiB more private memory, two more threads (its own and the one of `async-io`), five more open files and a program 1.38 MiB larger; no CPU time and no wake-ups at rest (§20). The program is the tight one: 1.45 of the 1.5 MB that were set as its limit. Measured again with the complete dock at the end of Phase 2.
-Result (2026-12-23): confirmed with the complete dock, against a build without `zbus`: 1.73 MiB more private memory, two more threads, five more open files, a program 1.40 MB larger, no CPU time and no wake-ups at rest (§20).
+Result (2026-12-23): confirmed with the complete dock, against a build without `zbus`: 1.73 MiB more private memory, two more threads, five more open files, a program 1.41 MB larger, no CPU time and no wake-ups at rest (§20).
 Status: accepted
 
 ### D-06 — One workspace, binary `muelle-linux` (2026-12-18, Linux port)
@@ -1396,7 +1396,7 @@ Release build with everything in it, synced with 0.1.49; 12 real icons and names
 | First frame, median of 15 / most | 59 / 75 ms | | 250 ms |
 | Threads / open files | 4 / 16 | 4 / 16 | 6 / 64 |
 | GPU | not opened | not opened | 0 |
-| Program | 6.28 MiB (6.59 MB) | the same | 8 MB |
+| Program | 6.29 MiB (6.59 MB) | the same | 8 MB |
 
 The p50 of the first motion is close to one frame by design of the test: its pointer moves every 2 ms, so the first motion nearly always follows right after a commit. The frames took longer than in the tables below (1.21 and 3.56 ms), but so did the build of that time when both ran in turns (1.61 and 3.98 ms): the computer, not the code.
 
