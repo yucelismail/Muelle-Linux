@@ -20,6 +20,7 @@ use crate::{BaseDirs, DesktopEntry, Locale};
 /// entry behind, or install one for a program that is optional.
 #[must_use]
 pub fn installed(dirs: &BaseDirs, locale: &Locale) -> BTreeMap<String, DesktopEntry> {
+    let locale = &locale.clone().with_catalogs(dirs);
     let mut entries = BTreeMap::new();
     for root in dirs.data_paths("applications") {
         for (id, path) in desktop_files(&root) {
@@ -42,6 +43,7 @@ pub fn installed(dirs: &BaseDirs, locale: &Locale) -> BTreeMap<String, DesktopEn
 /// becomes part of a path, so one from the settings cannot lead elsewhere.
 #[must_use]
 pub fn find(dirs: &BaseDirs, locale: &Locale, id: &str) -> Option<DesktopEntry> {
+    let locale = &locale.clone().with_catalogs(dirs);
     dirs.data_paths("applications")
         .flat_map(|root| desktop_files(&root))
         .filter(|(file_id, _)| file_id == id)
