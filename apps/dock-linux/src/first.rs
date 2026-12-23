@@ -20,17 +20,18 @@ pub fn pins(
     };
     let of_type = |kind| defaults::for_type(dirs, current_desktop, kind);
     let terminals = defaults::terminals(dirs, current_desktop);
+    // The last are those not to be taken by the category.
     let wanted = [
-        (of_type("x-scheme-handler/http"), "WebBrowser"),
-        (of_type("inode/directory"), "FileManager"),
-        (terminals.preferred, "TerminalEmulator"),
+        (of_type("x-scheme-handler/http"), "WebBrowser", Vec::new()),
+        (of_type("inode/directory"), "FileManager", Vec::new()),
+        (terminals.preferred, "TerminalEmulator", terminals.excluded),
     ];
     let mut pins = Vec::new();
-    for (preferred, category) in wanted {
+    for (preferred, category, excluded) in wanted {
         let any = || {
             let kin = entries.iter().filter(|(id, entry)| {
                 entry.categories.iter().any(|name| name == category)
-                    && !terminals.excluded.contains(id)
+                    && !excluded.contains(id)
                     && usable(id)
             });
             // The main one of several usually has the shortest name.
@@ -69,7 +70,10 @@ mod tests {
             "[Default Applications]\nx-scheme-handler/http=no.desktop;gone.desktop;web.desktop\n\
             inode/directory=hidden.desktop\n",
         )?;
-        fs::write(home.join("xdg-terminals.list"), "-tty.desktop\n")?;
+        fs::write(
+            home.join("xdg-terminals.list"),
+            "-tty.desktop\n-files.desktop\n",
+        )?;
         let dirs = BaseDirs {
             config_home: home.clone(),
             config_dirs: Vec::new(),

@@ -8,6 +8,7 @@ pub mod defaults;
 pub mod dirs;
 pub mod entry;
 pub mod exec;
+mod files;
 mod gettext;
 pub mod icons;
 pub mod locale;

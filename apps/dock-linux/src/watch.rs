@@ -20,6 +20,8 @@ use rustix::{
 
 /// Folders below `applications` are few, except for some Wine users.
 const MOST: usize = 64;
+/// The docks wait for no more events than these at once.
+const EVENTS: usize = 1024;
 /// How often the folders are looked at again because they changed meanwhile.
 const TRIES: usize = 3;
 
@@ -94,12 +96,15 @@ fn watch(fd: &OwnedFd, places: &[Place]) -> Watches {
 }
 
 impl Watches {
-    /// Takes all that has happened. Returns whether apps may have changed.
+    /// Takes what has happened, or the first part of much. Returns whether apps may have changed.
     pub fn noticed(&self, fd: &OwnedFd) -> bool {
         let mut buffer = [MaybeUninit::uninit(); 4096];
         let mut events = Reader::new(fd, &mut buffer);
         let mut noticed = false;
-        loop {
+        let mut taken = 0;
+        // What has left the kernel must not be lost.
+        while taken < EVENTS || !events.is_buffer_empty() {
+            taken += 1;
             match events.next() {
                 Ok(event) => {
                     let name = event.file_name().map_or(&[][..], |name| name.to_bytes());
@@ -107,9 +112,10 @@ impl Watches {
                 }
                 Err(Errno::INTR) => {}
                 // Nothing more.
-                Err(_) => return noticed,
+                Err(_) => break,
             }
         }
+        noticed
     }
 
     fn concerns(&self, number: i32, flags: ReadFlags, name: &[u8]) -> bool {

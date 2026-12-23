@@ -258,7 +258,7 @@ fn a_process_tells_whose_window_it_is() {
     }
     let catalog = || Catalog::all(&entries, path());
     let process = |exe: &str| Process {
-        exe: Some(exe.into()),
+        exe: exe.into(),
         args: Vec::new(),
     };
     let mut apps = start(&Config::default());

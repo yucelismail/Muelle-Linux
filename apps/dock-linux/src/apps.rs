@@ -296,7 +296,7 @@ impl Apps {
                 });
                 found = origin.process.as_ref().and_then(|process| {
                     matcher.find(matcher::Window {
-                        exe: process.exe.as_deref(),
+                        exe: Some(&process.exe),
                         args: &process.args,
                         ..window
                     })

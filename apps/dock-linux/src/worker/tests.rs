@@ -254,6 +254,42 @@ fn what_is_not_saved_yet_is_saved_at_the_end() -> TestResult {
 }
 
 #[test]
+fn a_thread_that_hangs_does_not_hold_the_end() -> TestResult {
+    let scratch = Scratch::new("hangs")?;
+    scratch.write("{}")?;
+    let mut worker = scratch.worker()?;
+    let (_open, never) = channel::<()>();
+    worker.running = Some(Running {
+        stop: Arc::default(),
+        thread: thread::spawn(move || {
+            let _ = never.recv();
+        }),
+    });
+    worker.save(recent("a"));
+    worker.finish();
+    assert_eq!(scratch.saved()?.ok_or("no file")?.recent, ["a"]);
+    Ok(())
+}
+
+#[test]
+fn a_window_is_asked_about_once() -> TestResult {
+    let mut worker = Scratch::new("asks")?.worker()?;
+    let (_open, never) = channel::<()>();
+    worker.running = Some(Running {
+        stop: Arc::default(),
+        thread: thread::spawn(move || {
+            let _ = never.recv();
+        }),
+    });
+    worker.ask(vec![(1, 1), (2, 1), (1, 1)]);
+    assert_eq!(worker.asks, [(1, 1), (2, 1)]);
+    worker.ask((3..=600).map(|window| (window, 1)).collect());
+    assert_eq!(worker.asks.len(), MOST_ASKS);
+    assert_eq!(worker.asks.last(), Some(&(600, 1)));
+    Ok(())
+}
+
+#[test]
 fn apps_that_come_and_processes_are_told() -> TestResult {
     let scratch = Scratch::new("news")?;
     let mut worker = scratch.worker()?;
@@ -273,7 +309,7 @@ fn apps_that_come_and_processes_are_told() -> TestResult {
     });
     assert_eq!(apps, Some(2));
     let windows = all.iter().filter_map(|news| match news {
-        News::Process(window, pid, process) => Some((*window, *pid, process.exe.is_some())),
+        News::Process(window, pid, process) => Some((*window, *pid, process.exe.is_absolute())),
         _ => None,
     });
     let expected = [(5, std::process::id(), true)];

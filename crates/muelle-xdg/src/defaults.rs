@@ -4,15 +4,14 @@
 //! is for the caller to check, as the specifications ask.
 
 use std::{
-    fs::File,
     io::Read,
     path::{Path, PathBuf},
 };
 
-use crate::BaseDirs;
+use crate::{BaseDirs, files::open_regular};
 
 /// The lists of a full desktop have some 50 KB.
-const MAX_BYTES: u64 = 1024 * 1024;
+const MAX_BYTES: u64 = 256 * 1024;
 const DEFAULTS: &str = "[Default Applications]";
 
 /// The desktop file IDs for a content type such as `inode/directory`, or for
@@ -69,7 +68,7 @@ pub fn terminals(dirs: &BaseDirs, current_desktop: &str) -> Terminals {
                 excluded,
             } = &mut terminals;
             let has = |ids: &[String], id: &str| ids.iter().any(|known| known == id);
-            if let Some(id) = line.strip_prefix('-') {
+            if let Some(id) = line.strip_prefix('-').map(str::trim) {
                 if !has(preferred, id) && !has(&kept, id) {
                     add(excluded, [id].into_iter());
                 }
@@ -118,7 +117,7 @@ fn lists(
 
 fn read(path: &Path) -> Option<String> {
     let mut bytes = Vec::new();
-    let file = File::open(path).ok()?;
+    let file = open_regular(path).ok()?;
     file.take(MAX_BYTES).read_to_end(&mut bytes).ok()?;
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }

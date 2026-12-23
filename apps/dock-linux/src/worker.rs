@@ -13,6 +13,7 @@ use std::{
         mpsc::{Receiver, Sender, channel},
     },
     thread::{self, JoinHandle},
+    time::{Duration, Instant},
 };
 
 use calloop::ping::Ping;
@@ -25,6 +26,12 @@ use crate::{
     proc::{self, Process},
     watch::{self, Watches},
 };
+
+/// How long the end of the dock waits for the thread. A folder can be huge, or
+/// on a server that does not answer.
+const END_WAIT: Duration = Duration::from_secs(2);
+/// More windows than that are not open at once.
+const MOST_ASKS: usize = 512;
 
 /// What may become of the settings file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -154,7 +161,14 @@ impl Worker {
 
     /// Looks at the processes of these windows.
     pub fn ask(&mut self, asks: Vec<(u64, u32)>) {
-        self.asks.extend(asks);
+        for ask in asks {
+            if !self.asks.contains(&ask) {
+                self.asks.push(ask);
+            }
+        }
+        // The windows of the oldest have closed by now.
+        let excess = self.asks.len().saturating_sub(MOST_ASKS);
+        self.asks.drain(..excess);
         self.start_next();
     }
 
@@ -247,7 +261,17 @@ impl Worker {
     pub fn finish(&mut self) {
         if let Some(running) = self.running.take() {
             running.stop.store(true, Ordering::Relaxed);
-            let _ = running.thread.join();
+            let start = Instant::now();
+            while !running.thread.is_finished() && start.elapsed() < END_WAIT {
+                thread::sleep(Duration::from_millis(2));
+            }
+            if running.thread.is_finished() {
+                let _ = running.thread.join();
+            } else {
+                // It ends with the program. The lock of the settings keeps
+                // the two apart.
+                (self.context.log)("the installed apps are still being read");
+            }
         }
         for message in self.messages.try_iter() {
             if let Message::Saved(lists) = message {
@@ -281,12 +305,13 @@ struct Work {
 impl Work {
     /// An error of the sender means that the dock is about to end.
     fn run(mut self) {
-        let asked = !self.asks.is_empty();
+        let mut answered = false;
         for (window, pid) in std::mem::take(&mut self.asks) {
             if self.is_stopped() {
                 break;
             }
             if let Some(process) = proc::read(pid) {
+                answered = true;
                 self.send(Message::News(News::Process(window, pid, process)));
             }
         }
@@ -299,7 +324,7 @@ impl Work {
             && !self.is_stopped()
         {
             // Windows that wait for it need not wait for all the apps.
-            if asked {
+            if answered {
                 self.ping.ping();
             }
             self.scan(&scan);
@@ -337,6 +362,9 @@ impl Work {
         } else {
             None
         };
+        if self.is_stopped() {
+            return;
+        }
         let catalog = Catalog::all(&entries, path);
         log(&format!("installed apps: {}", catalog.len()));
         self.send(Message::News(News::Catalog(Box::new(catalog), first)));

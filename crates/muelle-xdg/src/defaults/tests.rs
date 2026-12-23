@@ -91,7 +91,7 @@ fn terminals_may_have_an_action() -> io::Result<()> {
             ),
             (
                 "usr/xdg-terminal-exec/one-xdg-terminals.list",
-                "a.desktop:new-window\nb.desktop\nout.desktop\n-kept.desktop\n-b.desktop\n",
+                "a.desktop:new-window\nb.desktop\nout.desktop\n- kept.desktop\n-b.desktop\n",
             ),
         ],
     )?;
