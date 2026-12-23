@@ -42,7 +42,10 @@
 # rest, 0; needs --bus), PORTAL (see bus.sh), SWEEP (seconds of --hover for
 # each output and pixel format, 10), PINS (icons for --hover without CONFIG,
 # which are trial pictures then, 12), POINTER
-# (see pointer.sh), MODE and SCALE (the output, but for --hover; 1280x720 and 1,
+# (see pointer.sh), WINDOWS (open windows, of 18 apps, 0), STORM (how often one
+# of them changes its title in a second during the rest, 0; both need
+#   cargo build -p muelle-wayland --example client
+# and not --hover), MODE and SCALE (the output, but for --hover; 1280x720 and 1,
 # or for example 3840x2160@144Hz and 2).
 set -euo pipefail
 
@@ -74,6 +77,7 @@ for option in "$@"; do
 done
 BIN=$(realpath -m -- "${BIN:-${CARGO_TARGET_DIR:-target}/release/muelle-linux}")
 SWEEP=${SWEEP:-10} PINS=${PINS:-12} MODE=${MODE:-1280x720} SCALE=${SCALE:-1}
+WINDOWS=${WINDOWS:-0} STORM=${STORM:-0}
 RUNS=${RUNS:-5} WARM=${WARM:-10} REST=${REST:-30} CHANGES=${CHANGES:-0}
 [[ $RUNS =~ ^[1-9][0-9]*$ && $REST =~ ^[1-9][0-9]*$ && $WARM =~ ^[0-9]+$ ]] || {
   echo "RUNS and REST must be whole numbers above 0, WARM a whole number" >&2
@@ -82,6 +86,15 @@ RUNS=${RUNS:-5} WARM=${WARM:-10} REST=${REST:-30} CHANGES=${CHANGES:-0}
 [[ $CHANGES =~ ^[0-9]+$ && ($CHANGES == 0 || $WITH_BUS == 1) ]] || {
   echo "CHANGES must be a whole number, and needs --bus" >&2
   exit 2
+}
+[[ $WINDOWS =~ ^[0-9]+$ && $STORM =~ ^[0-9]+$ && ($STORM == 0 || $WINDOWS != 0) ]] || {
+  echo "WINDOWS and STORM must be whole numbers, and STORM needs WINDOWS" >&2
+  exit 2
+}
+CLIENT=$(realpath -m -- "${CARGO_TARGET_DIR:-target}/debug/examples/client")
+[[ $WINDOWS == 0 || -x $CLIENT ]] || {
+  echo "no program at $CLIENT; run: cargo build -p muelle-wayland --example client" >&2
+  exit 1
 }
 [[ -x $BIN ]] || {
   echo "no program at $BIN; run: cargo build --release -p muelle-linux" >&2
@@ -111,6 +124,22 @@ start_sway "$WORK" "${OWN_HOME[@]}" "${HEADLESS[@]}"
 
 if [[ $HOVER != 1 ]]; then
   ipc -- output '*' mode --custom "$MODE" scale "$SCALE" >/dev/null
+fi
+
+if [[ $WINDOWS != 0 ]]; then
+  mkfifo "$WORK/client.in"
+  # As the portal in bus.sh.
+  # shellcheck disable=SC2016 # expanded by that shell
+  isolated_bg env WAYLAND_DISPLAY="$DISPLAY_SOCKET" \
+    sh -c 'exec "$1" <>"$2.in" >"$2.out"' sh "$CLIENT" "$WORK/client"
+  # That file comes after the pipe is open; what is written before is lost.
+  eventually test -e "$WORK/client.out"
+  for ((id = 0; id < WINDOWS; id++)); do echo "open app$((id % 18))"; done 1<>"$WORK/client.in"
+  all_open() { [[ $(grep -c '^done$' "$WORK/client.out") == "$WINDOWS" ]]; }
+  eventually all_open || {
+    echo "the windows did not open" >&2
+    exit 1
+  }
 fi
 
 DOCK_ENV=()
@@ -234,6 +263,7 @@ for run in $(seq "$RUNS"); do
     echo "this kernel does not count run times (/proc/<pid>/schedstat)" >&2
     exit 1
   }
+  if [[ $STORM != 0 && $rest != 0 ]]; then echo "storm app0 $STORM $rest" 1<>"$WORK/client.in"; fi
   sleep "$rest"
   after=$(schedule)
   echo "$started|$(grep -m 1 'dock shown' "$LOG")|$rest|$before|$after" >"$WORK/run-$run"
@@ -257,7 +287,7 @@ power=$(powerprofilesctl get 2>/dev/null || echo unknown)
 governor=$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null || echo unknown)
 bus="no bus"
 if [[ $WITH_BUS == 1 ]]; then bus="bus and portal, $CHANGES changes of the theme"; fi
-echo "$(sway --version), headless, pixman; $bus; power profile $power, governor $governor"
+echo "$(sway --version), headless, pixman; $bus; $WINDOWS windows, $STORM titles/s; power profile $power, governor $governor"
 python3 - "$WORK" "$RUNS" "$(stat -Lc %s "$BIN")" <<'PY'
 import datetime, re, statistics, sys
 

@@ -64,6 +64,7 @@ use crate::{
     retry::Retry,
     ring::Ring,
     scale::{Fractional, Scale},
+    windows::{News, Windows},
 };
 
 /// The name compositors show for the surface, for example in layer rules.
@@ -95,6 +96,9 @@ pub enum Error {
 /// `None` when the compositor chooses the output or does not name it.
 pub type PlacementFor = Box<dyn Fn(Option<&str>) -> Placement>;
 
+/// Told what is new about the open windows, after each round of events.
+pub type FollowWindows = Box<dyn FnMut(&Windows, &News)>;
+
 pub struct Options {
     /// A dock on every output. Otherwise there is one, and the compositor
     /// chooses its output.
@@ -102,6 +106,7 @@ pub struct Options {
     pub placement: PlacementFor,
     pub draw: Draw,
     pub labels: Box<dyn Labels>,
+    pub windows: FollowWindows,
     /// The first drawing waits until [`Shell::release`], but no longer than
     /// this; everything else goes on meanwhile.
     pub hold: Option<Duration>,
@@ -414,6 +419,7 @@ pub struct Shell {
     pool: SlotPool,
     capabilities: Capabilities,
     pub(crate) pointers: Pointers,
+    pub(crate) windows: Windows,
     frames: Frames,
     /// Set once it is known what the compositor can do; no dock before that.
     started: bool,
@@ -453,6 +459,7 @@ impl Shell {
             options,
             capabilities: Capabilities::bind(&globals, &registry_state, &compositor, &qh),
             pointers: Pointers::new(SeatState::new(&globals, &qh)),
+            windows: Windows::bind(&globals, &connection, &qh),
             frames: Frames::bind(&globals, &qh),
             started: false,
             connection: connection.clone(),
@@ -479,6 +486,7 @@ impl Shell {
             shell.capabilities.pixels = PixelFormat::choose(shell.shm.formats());
         }
         shell.log(&shell.capabilities.line());
+        shell.log(&format!("windows: {}", shell.windows.protocol()));
         shell.started = true;
         shell.add_missing(None);
         WaylandSource::new(connection, queue)
@@ -530,6 +538,15 @@ impl Shell {
     /// they are.
     pub const fn relabel(&mut self) {
         self.label_version += 1;
+    }
+
+    pub const fn windows(&self) -> &Windows {
+        &self.windows
+    }
+
+    /// Any seat, for what is done to windows without a click.
+    pub fn seat(&self) -> Option<WlSeat> {
+        self.pointers.seats.seats().next()
     }
 
     /// For what `Frames` measures.
@@ -828,6 +845,9 @@ impl Shell {
     /// Called once all events at hand have been read: a change of the output's
     /// scale changes all of them, and is to be drawn once.
     fn settle(&mut self) {
+        if let Some(news) = self.windows.take_news(&self.output_state) {
+            (self.options.windows)(&self.windows, &news);
+        }
         for index in 0..self.docks.len() {
             if self.stopping {
                 return;
@@ -1413,13 +1433,17 @@ impl OutputHandler for Shell {
     }
 
     fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlOutput) {
+        self.windows.outputs_changed();
         self.outputs_changed(None);
     }
 
     // `settle` looks at what the docks need of it.
-    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlOutput) {}
+    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlOutput) {
+        self.windows.outputs_changed();
+    }
 
     fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, output: WlOutput) {
+        self.windows.output_gone(&output);
         self.docks
             .retain(|dock| dock.output.as_ref() != Some(&output));
         self.outputs_changed(Some(&output));

@@ -103,6 +103,12 @@ fn show(event_loop: &mut EventLoop<'static, Shell>, signals: Signals) -> Result<
             )
         },
         labels: Box::new(labels),
+        // Not shown yet: that comes with the next part of Phase 3.
+        windows: Box::new(|windows, news| {
+            if news.first {
+                log::line(&format!("windows at the start: {}", windows.iter().count()));
+            }
+        }),
         hold: follows.then_some(THEME_WAIT),
         log: log::line,
     };

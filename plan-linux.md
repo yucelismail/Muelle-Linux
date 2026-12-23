@@ -1625,6 +1625,31 @@ Two traps for later tests. KWin's `--virtual --scale N` has no effect with a fre
 
 ---
 
+### Phase 3 (in progress)
+
+#### The window list (2026-12-23)
+
+The dock follows the open windows and logs how many there were at the start; it does not show them yet. `crates/muelle-wayland/src/windows`: `model.rs` holds the rules and knows no protocol, `plasma.rs` and `wlr.rs` fill it on the dock's own connection and thread. News goes out once per round of events, and the windows from before the dock come together and marked, so that later nothing bounces for them.
+
+- **KWin:** `org_kde_plasma_window_management` 16 to 18. From 17 on the order is an object to ask for, from back to front. The current virtual desktop comes from `org_kde_plasma_virtual_desktop_management`. A new window may be told before its place: for a moment it is on no output, and not yet active.
+- **Sway, Hyprland and others:** `zwlr_foreign_toplevel_manager_v1`. No process ID, place, desktop or order; the order is the one in which windows were last active. Sway ignores requests to minimize.
+- **Limits:** app IDs of 256 bytes and titles of 512, cut between characters; 512 windows. Titles are not logged.
+- A window that is dragged is news only on another output, and a new title is apart from all other news.
+
+`scripts/linux/test-windows.sh` passes in headless Sway 1.11 and, with `kwin`, in virtual KWin 6.6.7 (12 cases each; CI runs only Sway). Private memory is the same after 200 and after 1,000 windows that came and went; a build that keeps the handles of closed windows grew by 68 KiB and fails.
+
+`measure.sh`, release, 1280x720, no bus, 20 s of rest:
+
+| Windows | Private memory (without the file) | CPU | Wake-ups | First frame |
+|---|---|---|---|---|
+| 0 | 3.92 (0.27) MiB | 0 | 0 | 11 ms |
+| 30 of 18 apps | 3.93 (0.33) MiB | 0 | 0 | 8 ms |
+| 30, one with 10 titles a second | 4.22 (0.36) MiB | 8 ms | 200 | 12 ms |
+
+The titles draw and commit nothing, but each wakes the dock for 40 µs. The program has 6.40 MiB.
+
+Not tried: Hyprland, a real Plasma session, and two outputs in KWin.
+
 ## 21. Glossary
 
 | Term | Meaning |
