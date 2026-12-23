@@ -1086,7 +1086,7 @@ Decision: accepted, with a condition on `zbus`. Its first use (Phase 2, the port
 Alternatives: `zbus` inside the UI loop; libdbus or sd-bus bindings (a C library, less code of our own in the process).
 Consequences: one measurement gate in Phase 2.
 Result (2026-12-22): confirmed. With `zbus` the dock uses 1.5 MiB more private memory, two more threads (its own and the one of `async-io`), five more open files and a program 1.38 MiB larger; no CPU time and no wake-ups at rest (§20). The program is the tight one: 1.45 of the 1.5 MB that were set as its limit. Measured again with the complete dock at the end of Phase 2.
-Result (2026-12-23): confirmed with the complete dock, against a build without `zbus`: 1.67 MiB more private memory, two more threads, five more open files, a program 1.40 MB larger, no CPU time and no wake-ups at rest (§20).
+Result (2026-12-23): confirmed with the complete dock, against a build without `zbus`: 1.73 MiB more private memory, two more threads, five more open files, a program 1.40 MB larger, no CPU time and no wake-ups at rest (§20).
 Status: accepted
 
 ### D-06 — One workspace, binary `muelle-linux` (2026-12-18, Linux port)
@@ -1135,7 +1135,7 @@ Status: accepted
 Context: icon files come from any installed program. resvg has no limit of time or memory, and the dock is built with `panic = "abort"`, so one file could end it.
 Decision: (1) SVG and PNG files are drawn by the dock's own program, started again with an argument that is not documented: 512 MiB of address space and 2 s of CPU time (or less, where the dock itself has less), 3 s in all, an empty environment, ended with the dock. Only pixels of exactly the expected size are taken. (2) resvg without text, fonts and compressed files; nothing outside of the file is read. (3) An app that is not installed (`TryExec` and `Exec` are both checked) has no place in the dock; the settings keep it. (4) No cache on disk for now: 12 icons are there after 0.1 s without one. It comes if 12 icons take more than 500 ms or 40 more than 1 s on a computer that is not slowed down, or if the gray boxes disturb in a real session. (5) At rest, with 12 icons at 4K/2x, private memory without the program's own file stays within 3.0 MiB, and all of it within 7 MiB.
 Alternatives: a thread in the dock (less code, but a file can end the dock); a second program for the drawing (less of the program mapped, but two files that must match); the limit of 6 MiB for everything that was planned first (the pages of the program file, about 3.5 MiB, move by half a MiB from start to start, whatever the code does).
-Result (2026-12-23): the gray boxes did not disturb in a real Plasma session, so there is still no cache. At 4K/2x the dock has 2.77 MiB without the program's own file and 6.08 MiB in all without a session bus, as the limits were set, and 2.89 and 7.15 MiB with bus and portal (§20).
+Result (2026-12-23): the gray boxes did not disturb in a real Plasma session, so there is still no cache. At 4K/2x the dock has 2.77 MiB without the program's own file and 6.06 MiB in all without a session bus, as the limits were set, and 2.89 and 7.21 MiB with bus and portal (§20).
 Consequences: 26 new packages, for the Linux dock only, and 1.7 MiB more program. Each icon costs a process of about 4 ms per size in use. Icons and apps that are installed later are seen at the next start, or for icons with the next theme.
 Status: accepted
 
@@ -1387,7 +1387,7 @@ Release build with everything in it, synced with 0.1.49; 12 real icons and names
 
 | Row of §10.1 | 1080p/1x, 60 Hz | 4K/2x, 144 Hz | Limit |
 |---|---|---|---|
-| Private memory / PSS, without shm | 5.59 / 5.61 MiB | 7.15 / 7.17 MiB | 16 / 25 MB (15.3 / 23.8 MiB) |
+| Private memory / PSS, without shm | 5.59 / 5.61 MiB | 7.21 / 7.24 MiB | 16 / 25 MB (15.3 / 23.8 MiB) |
 | CPU and wake-ups in 30 s of rest | 0, 0 | 0, 0 | 0, 0 |
 | Frame p99 | 1.66 ms | 4.06 ms | 4 / 6.9 ms |
 | First motion to commit, p50 / p99, highest run | 16.2 / 16.8 ms | 6.7 / 8.3 ms | 16.7 / 18.3 and 6.9 / 11.0 ms |
@@ -1404,11 +1404,11 @@ The gate of D-05, at 4K/2x: a build without `zbus` against the complete one.
 
 | | Without `zbus` | With it, no bus | With it, bus and portal | Difference | Limit |
 |---|---|---|---|---|---|
-| Private memory | 5.48 MiB | 6.08 MiB | 7.15 MiB | +1.67 MiB | +3 MB |
+| Private memory | 5.48 MiB | 6.06 MiB | 7.21 MiB | +1.73 MiB | +3 MB |
 | without the program's own file | 2.77 MiB | 2.77 MiB | 2.89 MiB | +0.12 MiB | |
 | Threads / open files | 2 / 11 | 2 / 11 | 4 / 16 | +2 / +5 | +2 / 64 in all |
 | CPU and wake-ups in 30 s of rest | 0, 0 | 0, 0 | 0, 0 | 0 | 0 |
-| Program | 4.95 MiB | 6.28 MiB | 6.28 MiB | +1.40 MB | +1.5 MB |
+| Program | 4.95 MiB | 6.28 MiB | 6.28 MiB | +1.41 MB | +1.5 MB |
 
 A real session of Plasma 6.6.7, on the laptop's own display, 1920x1080, 144 Hz:
 
