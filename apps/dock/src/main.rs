@@ -29,6 +29,20 @@ mod clock;
 #[cfg(windows)]
 mod desktop_corner;
 #[cfg(windows)]
+mod dock_media;
+#[cfg(windows)]
+mod dock_monitor;
+#[cfg(windows)]
+mod dock_notice;
+#[cfg(windows)]
+mod dock_popup;
+#[cfg(windows)]
+mod dock_shelf;
+#[cfg(windows)]
+mod dock_status;
+#[cfg(windows)]
+mod dock_usage;
+#[cfg(windows)]
 mod drop;
 #[cfg(windows)]
 mod edge_watch;
