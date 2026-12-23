@@ -1,12 +1,18 @@
 //! Which translation of a desktop entry key to use.
 
-use std::env;
+use std::{env, path::PathBuf};
+
+use crate::{BaseDirs, gettext};
 
 /// Locale tags to look for, best first, such as `pt_BR` and then `pt`. Empty
-/// means the value without a translation.
+/// means the value without a translation. The catalogs that some entries name
+/// are only used after [`Locale::with_catalogs`], which `installed` and `find`
+/// call themselves.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Locale {
     tags: Vec<String>,
+    /// Where the catalogs are that some entries name instead.
+    catalogs: Vec<PathBuf>,
 }
 
 impl Locale {
@@ -40,7 +46,26 @@ impl Locale {
                 }
             }
         }
-        Self { tags }
+        Self {
+            tags,
+            catalogs: Vec::new(),
+        }
+    }
+
+    /// Also uses the gettext catalogs in these data folders. Ubuntu keeps
+    /// those of its language packs in a folder of their own.
+    #[must_use]
+    pub fn with_catalogs(mut self, dirs: &BaseDirs) -> Self {
+        self.catalogs = dirs
+            .data_paths("locale")
+            .chain(dirs.data_paths("locale-langpack"))
+            .collect();
+        self
+    }
+
+    /// `text` from the catalog with this name.
+    pub(crate) fn translate(&self, domain: &str, text: &str) -> Option<String> {
+        gettext::translate(&self.catalogs, &self.tags, domain, text)
     }
 
     #[must_use]

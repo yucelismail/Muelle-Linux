@@ -1,6 +1,7 @@
 use std::{env, io};
 
 use super::*;
+use crate::gettext::tests::catalog;
 
 /// A scratch folder with a user (`home`) and two system data folders.
 struct Scratch(PathBuf);
@@ -240,6 +241,60 @@ fn only_a_whole_id_finds_an_application() -> io::Result<()> {
         &absolute.to_string_lossy(),
     ] {
         assert_eq!(scratch.find(id), None, "{id}");
+    }
+    Ok(())
+}
+
+/// As on Ubuntu, where the entries have no translations of their own.
+#[test]
+fn names_come_from_the_catalog_that_the_entry_names() -> io::Result<()> {
+    let scratch = Scratch::new("catalog");
+    let texts = [("Files", "Dosyalar"), ("New Window", "Yeni Pencere")];
+    for (folder, domain) in [("locale", "files"), ("locale-langpack", "pack")] {
+        let folder = scratch.0.join("second").join(folder).join("tr/LC_MESSAGES");
+        fs::create_dir_all(&folder)?;
+        fs::write(folder.join(format!("{domain}.mo")), catalog(&texts, false))?;
+    }
+    let action = "Actions=new;\n[Desktop Action new]\nName=New Window\nExec=a";
+    let domain = |key: &str, domain| format!("X-{key}-Gettext-Domain={domain}");
+    let app = |id: &str, extra: &str| {
+        let file = format!("first/applications/{id}.desktop");
+        scratch.app(&file, "Files", &format!("{extra}\n{action}"))
+    };
+    app("ubuntu", &domain("Ubuntu", "pack"))?;
+    app("gnome", &domain("GNOME", "files"))?;
+    app(
+        "own",
+        &format!("Name[tr]=Benim\n{}", domain("Ubuntu", "pack")),
+    )?;
+    app("debian", &domain("Debian", "files"))?;
+    let both = [domain("Ubuntu", "missing"), domain("GNOME", "files")];
+    app("both", &both.join("\n"))?;
+    app("none", "")?;
+    app("missing", &domain("Ubuntu", "missing"))?;
+    let locale = |value: &str| Locale::new(|name| (name == "LANG").then(|| value.to_owned()));
+    let turkish = locale("tr_TR.UTF-8");
+    let all = installed(&scratch.dirs(), &turkish);
+    for (id, name, action) in [
+        ("ubuntu", "Dosyalar", "Yeni Pencere"),
+        ("gnome", "Dosyalar", "Yeni Pencere"),
+        ("own", "Benim", "Yeni Pencere"),
+        ("debian", "Dosyalar", "Yeni Pencere"),
+        ("both", "Dosyalar", "Yeni Pencere"),
+        ("none", "Files", "New Window"),
+        ("missing", "Files", "New Window"),
+    ] {
+        let id = format!("{id}.desktop");
+        let entry = find(&scratch.dirs(), &turkish, &id);
+        let texts = entry
+            .as_ref()
+            .map(|entry| (&*entry.name, &*entry.actions[0].name));
+        assert_eq!(texts, Some((name, action)), "{id}");
+        assert_eq!(all.get(&id), entry.as_ref());
+    }
+    for other in ["C", "en_US.UTF-8", "de_DE.UTF-8"] {
+        let entry = find(&scratch.dirs(), &locale(other), "ubuntu.desktop");
+        assert_eq!(entry.map(|entry| entry.name).as_deref(), Some("Files"));
     }
     Ok(())
 }

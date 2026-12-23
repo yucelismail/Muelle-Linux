@@ -413,7 +413,7 @@ Rules:
 
 | Crate / app | Content | OS |
 |---|---|---|
-| `crates/muelle-xdg` | Desktop Entry parsing (localized names, `Exec` field codes, `Actions`, `StartupWMClass`, `NoDisplay`/`Hidden`/`OnlyShowIn`), the app-id → desktop-entry matcher, the Icon Theme lookup, the Trash specification, `user-dirs.dirs`, `recently-used.xbel`, XDG base directories, autostart files | **Any** (pure file parsing, so Windows CI tests it too) |
+| `crates/muelle-xdg` | Desktop Entry parsing (localized names, also from the gettext catalog an entry names, `Exec` field codes, `Actions`, `StartupWMClass`, `NoDisplay`/`Hidden`/`OnlyShowIn`), the app-id → desktop-entry matcher, the Icon Theme lookup, the Trash specification, `user-dirs.dirs`, `recently-used.xbel`, XDG base directories, autostart files | **Any** (pure file parsing, so Windows CI tests it too) |
 | `crates/muelle-wayland` | Registry and capability detection, layer-shell surfaces per output, the frame scheduler, shm buffer pool, blur, input region, the `ToplevelBackend` trait with `kde` and `wlr` (+ `cosmic`) implementations, DnD, activation tokens, capture (Phase 7) | Linux |
 | `crates/muelle-desktop` | D-Bus integrations (section 5.7), each a small module with subscribe and unsubscribe | Linux |
 | `apps/dock-linux` | The Linux dock binary: coordinator, scene drawing (tiny-skia), menus, popups, menu bar (Phase 6). Cargo binary name `muelle-linux`, installed as `/usr/bin/muelle` (section 7.3). | Linux |

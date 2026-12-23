@@ -24,6 +24,14 @@ use crate::{
 const MAX_BYTES: u64 = 1024 * 1024;
 const MAIN_GROUP: &str = "Desktop Entry";
 const ACTION_PREFIX: &str = "Desktop Action ";
+/// Which gettext catalog has the texts that the entry itself does not
+/// translate. Not in the specification, but GLib and KDE follow them where
+/// distributions use them.
+const CATALOG_KEYS: [&str; 3] = [
+    "X-Ubuntu-Gettext-Domain",
+    "X-GNOME-Gettext-Domain",
+    "X-Debian-Gettext-Domain",
+];
 
 #[derive(Debug, Error)]
 pub enum EntryError {
@@ -98,7 +106,7 @@ impl DesktopEntry {
         let dbus_activatable = main.flag("DBusActivatable");
         Ok(Self {
             path: path.to_owned(),
-            name: main.localized("Name", locale).ok_or(EntryError::NoName)?,
+            name: main.name(main, locale).ok_or(EntryError::NoName)?,
             icon: main.localized("Icon", locale),
             exec: main.text("Exec"),
             try_exec: main.text("TryExec"),
@@ -204,12 +212,12 @@ fn actions(
             continue;
         };
         let exec = group.text("Exec");
-        let Some(name) = group.localized("Name", locale) else {
-            continue;
-        };
         if exec.is_none() && !dbus_activatable {
             continue;
         }
+        let Some(name) = group.name(main, locale) else {
+            continue;
+        };
         actions.push(DesktopAction {
             id,
             name,
@@ -268,14 +276,34 @@ impl Group<'_> {
             .filter(|value| !value.is_empty())
     }
 
+    /// The entry's own translation comes first, then the one in the catalog
+    /// that its `main` group names.
+    fn name(&self, main: &Group<'_>, locale: &Locale) -> Option<String> {
+        self.translated("Name", locale).or_else(|| {
+            let name = self.text("Name")?;
+            let mut domains: Vec<_> = CATALOG_KEYS
+                .iter()
+                .filter_map(|key| main.text(key))
+                .collect();
+            // Usually the same one, if there are several.
+            domains.dedup();
+            let mut domains = domains.iter();
+            let translated = domains.find_map(|domain| locale.translate(domain, &name));
+            Some(translated.unwrap_or(name))
+        })
+    }
+
     fn localized(&self, key: &str, locale: &Locale) -> Option<String> {
+        self.translated(key, locale).or_else(|| self.text(key))
+    }
+
+    fn translated(&self, key: &str, locale: &Locale) -> Option<String> {
         locale
             .tags()
             .iter()
             .filter_map(|tag| self.raw(key, tag))
             .map(unescape)
             .find(|value| !value.is_empty())
-            .or_else(|| self.text(key))
     }
 
     /// Old entries wrote `1` for `true`.

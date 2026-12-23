@@ -7,6 +7,7 @@ pub mod applications;
 pub mod dirs;
 pub mod entry;
 pub mod exec;
+mod gettext;
 pub mod icons;
 pub mod locale;
 pub mod matcher;
