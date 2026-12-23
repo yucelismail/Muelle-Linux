@@ -603,7 +603,7 @@ Tier column: **K** = KDE, **W** = wlroots family, **C** = COSMIC, **G** = GNOME 
 | CPU at rest | **0 ms over 30 s** | `pidstat -u`, `/proc/<pid>/stat` |
 | Wake-ups at rest | **0 per second** (menu bar clock: 1 per minute) | `perf trace -s`, `powertop`, `strace -c -f` |
 | Frame time while magnifying | **p99 < 4 ms** at 1080p/1×; **< 6.9 ms** (144 Hz) at 4K/2× | Instrumented spans + `perf record` |
-| Pointer move → commit | **< 1 frame** | Presentation-time feedback |
+| Pointer move → commit | **< 1 frame** | From the first motion that is not yet on a frame: p50 < 1 frame, p99 ≤ 1 frame plus the frame time, because a motion that comes right after a commit waits for the next callback. From the last motion: p99 < 1 frame. `measure.sh --hover` |
 | Startup to first frame | **< 250 ms** with a warm cache; < 700 ms cold | `hyperfine`, timestamps in the log |
 | Threads / file descriptors | **≤ 6 / ≤ 64** | `/proc/<pid>/task`, `/proc/<pid>/fd` |
 | GPU memory | **0** | No GPU context (unless design B is chosen) |
@@ -627,6 +627,9 @@ Tier column: **K** = KDE, **W** = wlroots family, **C** = COSMIC, **G** = GNOME 
 cargo build --release -p muelle-linux
 scripts/linux/measure.sh        # 5 starts; waits 10 s, samples 30 s of rest once; prints the 10.1 table
 scripts/linux/measure.sh --full # the same with 5 samples of rest, for the end of a phase
+MODE=3840x2160@144Hz SCALE=2 scripts/linux/measure.sh   # another output
+scripts/linux/measure.sh --hover # frames and the way from the pointer to the commit; needs a build
+                                # with --features frame-times
 scripts/linux/measure.sh --bus  # with a session bus and a settings portal of its own; needs
                                 # cargo build -p muelle-desktop --example fake-portal
 ```
@@ -1083,6 +1086,7 @@ Decision: accepted, with a condition on `zbus`. Its first use (Phase 2, the port
 Alternatives: `zbus` inside the UI loop; libdbus or sd-bus bindings (a C library, less code of our own in the process).
 Consequences: one measurement gate in Phase 2.
 Result (2026-12-22): confirmed. With `zbus` the dock uses 1.5 MiB more private memory, two more threads (its own and the one of `async-io`), five more open files and a program 1.38 MiB larger; no CPU time and no wake-ups at rest (§20). The program is the tight one: 1.45 of the 1.5 MB that were set as its limit. Measured again with the complete dock at the end of Phase 2.
+Result (2026-12-23): confirmed with the complete dock, against a build without `zbus`: 1.62 MiB more private memory, two more threads, five more open files, a program 1.40 MB larger, no CPU time and no wake-ups at rest (§20).
 Status: accepted
 
 ### D-06 — One workspace, binary `muelle-linux` (2026-12-18, Linux port)
@@ -1131,6 +1135,7 @@ Status: accepted
 Context: icon files come from any installed program. resvg has no limit of time or memory, and the dock is built with `panic = "abort"`, so one file could end it.
 Decision: (1) SVG and PNG files are drawn by the dock's own program, started again with an argument that is not documented: 512 MiB of address space and 2 s of CPU time (or less, where the dock itself has less), 3 s in all, an empty environment, ended with the dock. Only pixels of exactly the expected size are taken. (2) resvg without text, fonts and compressed files; nothing outside of the file is read. (3) An app that is not installed (`TryExec` and `Exec` are both checked) has no place in the dock; the settings keep it. (4) No cache on disk for now: 12 icons are there after 0.1 s without one. It comes if 12 icons take more than 500 ms or 40 more than 1 s on a computer that is not slowed down, or if the gray boxes disturb in a real session. (5) At rest, with 12 icons at 4K/2x, private memory without the program's own file stays within 3.0 MiB, and all of it within 7 MiB.
 Alternatives: a thread in the dock (less code, but a file can end the dock); a second program for the drawing (less of the program mapped, but two files that must match); the limit of 6 MiB for everything that was planned first (the pages of the program file, about 3.5 MiB, move by half a MiB from start to start, whatever the code does).
+Result (2026-12-23): the gray boxes did not disturb in a real Plasma session, so there is still no cache. At 4K/2x the dock has 2.77 MiB without the program's own file and 6.14 MiB in all without a session bus, as the limits were set, and 2.89 and 7.10 MiB with bus and portal (§20).
 Consequences: 26 new packages, for the Linux dock only, and 1.7 MiB more program. Each icon costs a process of about 4 ms per size in use. Icons and apps that are installed later are seen at the next start, or for icons with the next theme.
 Status: accepted
 
@@ -1370,7 +1375,61 @@ Deviations: D-14 (no hotkey migration), D-15 (parts of `muelle-xdg` left for lat
 
 Still open: only a few real applications were matched; Steam, Wine and AppImage were tested with written cases, not with the programs. A `config.json` that is a symbolic link is probably replaced by a plain file on save (read in the code, not tried).
 
-### Phase 2 (in progress)
+### Phase 2 (done, 2026-12-23)
+
+The dock shows the pinned apps on its glass, with the desktop's theme and icons, grows under the pointer and shows names. It starts nothing yet, and does not show which apps run: a dot has its room (see "The plate"), but the dock learns of open windows only in Phase 3. On Plasma it stands beside the panel until Phase 4.
+
+One exit criterion is open: the comparison with pictures of the Windows dock, for which there are none yet. The targets of §10.1 are met, and the pictures at 1x, 1.25x and 2x pass (`apps/dock-linux/tests/plates`).
+
+#### The end of the phase (2026-12-23)
+
+Release build with everything in it, synced with 0.1.49; 12 real icons and names, headless Sway 1.11 with pixman, on mains power, profile balanced, governor powersave. With a session bus and a portal unless noted. Rest: 5 starts, 5 x 30 s, each run with its own copy of the program. Frames: the median of 3 runs in `ABGR8888`; `ARGB8888` was not slower.
+
+| Row of §10.1 | 1080p/1x, 60 Hz | 4K/2x, 144 Hz | Limit |
+|---|---|---|---|
+| Private memory / PSS, without shm | 5.59 / 5.61 MiB | 7.10 / 7.12 MiB | 16 / 25 MB (15.3 / 23.8 MiB) |
+| CPU and wake-ups in 30 s of rest | 0, 0 | 0, 0 | 0, 0 |
+| Frame p99 | 1.66 ms | 4.06 ms | 4 / 6.9 ms |
+| First motion to commit, p50 / p99, highest run | 16.2 / 16.8 ms | 6.7 / 8.3 ms | 16.7 / 18.3 and 6.9 / 10.9 ms |
+| Last motion to commit, p99, highest run | 3.3 ms | 6.0 ms | 16.7 / 6.9 ms |
+| Late frames | 0 | 0 | |
+| First frame, median of 15 / most | 59 / 75 ms | | 250 ms |
+| Threads / open files | 4 / 16 | 4 / 16 | 6 / 64 |
+| GPU | not opened | not opened | 0 |
+| Program | 6.28 MiB (6.59 MB) | the same | 8 MB |
+
+The p50 of the first motion is close to one frame by design of the test: its pointer moves every 2 ms, so the first motion nearly always follows right after a commit. The frames took longer than in the tables below (1.21 and 3.56 ms), but so did the build of that time when both ran in turns (1.61 and 3.98 ms): the computer, not the code.
+
+The gate of D-05, at 4K/2x: a build without `zbus` against the complete one.
+
+| | Without `zbus` | With it, no bus | With it, bus and portal | Difference | Limit |
+|---|---|---|---|---|---|
+| Private memory | 5.48 MiB | 6.14 MiB | 7.10 MiB | +1.62 MiB | +3 MB |
+| without the program's own file | 2.77 MiB | 2.77 MiB | 2.89 MiB | +0.12 MiB | |
+| Threads / open files | 2 / 11 | 2 / 11 | 4 / 16 | +2 / +5 | +2 / 64 in all |
+| CPU and wake-ups in 30 s of rest | 0, 0 | 0, 0 | 0, 0 | 0 | 0 |
+| Program | 4.95 MiB | 6.28 MiB | 6.28 MiB | +1.34 MiB (1.40 MB) | +1.5 MB |
+
+A real session of Plasma 6.6.7, on the laptop's own display, 1920x1080, 144 Hz:
+
+| Row | Measured |
+|---|---|
+| Private memory / PSS | 5.68 / 5.72 MiB |
+| CPU and wake-ups in 30 s of rest | 0, 0 |
+| Frame p99 / motion to commit p99, first and last | 1.44 / 4.59 and 4.41 ms |
+| Threads / open files / GPU | 4 / 16 / not opened |
+
+By eye there: place, icons, cursor, smooth growth, still ends of the bar, names that keep up, blur and clean corners in all four materials, sharp at 1.25x, and the left and right edges. `wp_presentation` reported 386 late frames beside 2473 shown: together 2859 refreshes in 19.9 s, so the pointer moved 125 times a second on a screen that refreshes 144 times, and nothing is drawn where nothing moved.
+
+In a virtual KWin 6.6.7 with two outputs, 1x and 1.25x: a dock on each, right by eye at rest and magnified, no wake-ups, and after 8 times off and on the same memory, files and threads, and the same picture to the pixel. With KDE's real portal the dock followed light, dark and the icon theme. In headless Sway an output that comes and goes 20 times leaves nothing behind (`test-headless.sh`).
+
+Not tested:
+
+- a change of the theme in a real Plasma session. The settings portal had been started while GNOME was still closing, and went on giving GNOME's values to every program;
+- a click beside the bar in a real session (it passes in the headless and virtual compositors);
+- several real displays, Plasma 6.7 with `ext-background-effect-v1`, NVIDIA as the only card.
+
+#### The first surface (2026-12-22)
 
 Baseline of the first surface (2026-12-22): one plain 66x66 bar at scale 1, `ARGB8888`, without icons, text, D-Bus or animation. `scripts/linux/measure.sh`, 5 starts, the last one with 10 s of warm-up and 30 s of rest, from which all rows but the first are taken; headless Sway 1.11 with pixman, Ubuntu 26.04, power profile balanced, governor powersave:
 
@@ -1412,7 +1471,7 @@ Known limits: a panel that opens later is seen only when the output changes. Swa
 `muelle-desktop` reads light or dark, accent, contrast and the icon theme from the settings portal with one `ReadAll`, and again after each change. The bar is light or dark; the other three are only logged until something uses them. The appearance chosen in the settings wins. Without a preference, a portal or a bus the dock is dark, as on Windows.
 
 - **Signals.** The value in `SettingChanged` is not used: the portal joins several backends and passes on the signal of one whose value another one overrides. It only means "read again"; signals that arrive together become one reading, or a few. Signals sent to the dock alone, which any program can do, are ignored unless they come from the bus itself.
-- **Icon theme.** Not a standard key: `org.kde.kdeglobals.Icons` `Theme`, else `org.gnome.desktop.interface` `icon-theme`, else `hicolor`. A name longer than 255 bytes, more than a folder can have, counts as none.
+- **Icon theme.** KDE's portal (6.6.7) has a new icon theme at once, but does not tell it. So the dock also hears `org.kde.KIconLoader` `iconChanged`, which KDE's own programs send, and then reads the portal again. Not a standard key: `org.kde.kdeglobals.Icons` `Theme`, else `org.gnome.desktop.interface` `icon-theme`, else `hicolor`. A name longer than 255 bytes, more than a folder can have, counts as none.
 - **Portal.** Only the first reading may start it. An answer is waited for 5 s, on the D-Bus thread; the first drawing waits at most 50 ms (see "The plate"). If the portal ends, the last theme stays; if it comes back, it is read again. If the bus ends, so does the D-Bus thread; the one of `async-io` stays, asleep.
 - **Threads.** `zbus` connects to a socket on a thread of the `blocking` crate, which then stays and wakes up twice a second. The dock connects itself and passes the socket on, which avoids that thread. Later services must not bring it back; the check at rest in `test-theme.sh` would show it.
 
@@ -1433,7 +1492,7 @@ After 100 changes between light and dark: 2.56 MiB private, 14 open files, still
 
 On a light desktop the first frame was still dark in 31 of 40 starts, and the light one followed 1 to 2 ms later. Solved with the plate, below.
 
-Read once from the real portal of a GNOME session, with the right values. Not tested: a real Plasma session, including whether its portal reports a changed icon theme.
+Read once from the real portal of a GNOME session, with the right values. KDE's real portal was tried in a virtual KWin (see the end of the phase).
 
 #### The plate (2026-12-22)
 
@@ -1501,7 +1560,7 @@ Between runs on the same day the p99 went from 1.0 to 1.8 ms and from 3.3 to 4.4
 | 1,000 quick and 40 slow visits of the pointer: private memory, shm, open files and threads as before | the same |
 | Blur follows the bar without a halo, 1x and 1.25x; nothing runs under a pointer that stands; the same picture at rest | virtual KWin 6.6.7, by hand, on single pictures |
 
-Not tested: a real screen, where trembling of the bar's ends would show; a real Plasma session; from the motion to the screen, which needs both. All follow at the end of the phase. The frames are to be measured again with real icons.
+What was left for a real screen, and the frames with real icons, are at the end of the phase.
 
 #### Icons (2026-12-22)
 
