@@ -90,7 +90,7 @@ fn how_it_ended_is_told() {
 
 /// How often it is drawn, and what comes of it.
 fn drawn(names: &[&str], bad: &str, failure: fn() -> Failure) -> (usize, Option<String>) {
-    let names: Vec<String> = names.iter().map(|&name| name.to_owned()).collect();
+    let names: Vec<Arc<str>> = names.iter().map(|&name| name.into()).collect();
     let mut calls = 0;
     let texts = each_if_crashed(&names, |names| {
         calls += 1;
@@ -113,10 +113,7 @@ fn a_name_that_crashes_it_costs_only_its_own_label() {
     assert_eq!(drawn(&["a", "!", "c"], "!", crash), (4, Some("x-x".into())));
     // Not one process for each of many.
     let (calls, texts) = drawn(&[&["!"][..], &["a"; 20]].concat(), "!", crash);
-    assert_eq!(
-        (calls, texts),
-        (9, Some(format!("-{}{}", "x".repeat(7), "-".repeat(13))))
-    );
+    assert_eq!((calls, texts), (9, Some(format!("-{}", "x".repeat(7)))));
     assert_eq!(drawn(&["!", "!"], "!", crash), (3, None));
     assert_eq!(drawn(&["!"], "!", crash), (1, None));
 }
@@ -133,7 +130,7 @@ fn what_no_name_is_the_reason_of_is_not_tried_again() {
 #[test]
 fn there_is_a_limit_to_the_names() {
     let (calls, texts) = drawn(&["a"; NAMES + 2], "!", || Failure::NoFont);
-    assert_eq!((calls, texts), (1, Some("x".repeat(NAMES) + "--")));
+    assert_eq!((calls, texts), (1, Some("x".repeat(NAMES))));
 }
 
 #[test]

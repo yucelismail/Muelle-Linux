@@ -237,16 +237,21 @@ sys.exit(not (after[0] <= before[0] + 1024 and after[1:] == before[1:]))
 PY
 stop_dock
 
-begin "40 icons, one file"
-for number in {0..39}; do
-  sed -i '/^Icon=/d; $a Icon=red' "$DATA/applications/$number.desktop"
+for files in 40 1; do
+  begin "40 icons, $files of them different: each file is drawn once"
+  for number in {0..39}; do
+    icon=red$((number % files))
+    plain hicolor "$icon" '#f00'
+    app "$number" && sed -i "s/^Icon=.*/Icon=$icon/" "$DATA/applications/$number.desktop"
+  done
+  # shellcheck disable=SC2046 # numbers
+  start_dock "$(pins $(seq 0 39))"
+  expect 1 ready
+  grep -q "icons shown: $files of $files," "$LOG" || fail "not in the log"
+  expect "$(printf 'red %.0s' {1..40} | xargs)" colors "$FIRST"
+  expect_clean
+  stop_dock
 done
-# shellcheck disable=SC2046 # numbers
-start_dock "$(pins $(seq 0 39))"
-expect 1 ready
-grep -q "icons shown: 40 of 40" "$LOG" || fail "not in the log"
-expect_clean
-stop_dock
 
 start_bus "$WORK"
 start_portal "$WORK"

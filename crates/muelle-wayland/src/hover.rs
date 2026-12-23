@@ -50,6 +50,8 @@ pub(crate) struct Hover {
     /// larger than the zone in which the effect starts.
     beside: Vec<u32>,
     cursor: f32,
+    /// Where the pointer was last on the dock, from the bar's inner side.
+    across: f32,
     amount: Spring,
 }
 
@@ -59,6 +61,7 @@ impl Default for Hover {
             by: None,
             beside: Vec::new(),
             cursor: 0.0,
+            across: 0.0,
             amount: Spring::at(0.0, OMEGA),
         }
     }
@@ -96,8 +99,29 @@ impl Hover {
         }
         self.by = Some(pointer);
         self.cursor = along;
+        self.across = across;
         // Where nothing grows, only the place counts.
         self.amount.target = if reach.rise > 0.0 { 1.0 } else { 0.0 };
+    }
+
+    /// The bar is another one, which starts this much earlier and is this much
+    /// thicker, while the pointer stays where it is on the screen.
+    pub fn refit(&mut self, (earlier, thicker): (f32, f32), after: &Reach) {
+        // Also after it has left: magnification fades around that place.
+        self.cursor += earlier;
+        self.across += thicker;
+        let Some(pointer) = self.by else {
+            return;
+        };
+        let side = after.side + LEAVE_HALO;
+        let inward = after.rise * self.amount.value + LEAVE_HALO;
+        let along = self.cursor >= -side && self.cursor < after.length + side;
+        if !along || self.across < -inward {
+            self.left(pointer);
+            self.beside.push(pointer);
+        } else {
+            self.amount.target = if after.rise > 0.0 { 1.0 } else { 0.0 };
+        }
     }
 
     /// A pointer has left the surface, or is gone altogether.
@@ -249,6 +273,46 @@ mod tests {
         // The other one never left.
         hover.moved(1, false, (120.0, 30.0), REACH);
         assert_eq!(hover.by, Some(1));
+    }
+
+    #[test]
+    fn a_resting_pointer_keeps_its_place_on_the_screen() {
+        let shorter = Reach {
+            length: 500.0,
+            ..REACH
+        };
+        let mut hover = Hover::default();
+        hover.moved(1, true, (300.0, 30.0), REACH);
+        hover.refit((-100.0, 0.0), &shorter);
+        assert_eq!(hover.along(), Some(200.0));
+        hover.refit((100.0, 0.0), &REACH);
+        assert_eq!(hover.along(), Some(300.0));
+        // The end of the bar has gone from under it.
+        hover.moved(1, false, (20.0, 30.0), REACH);
+        hover.refit((-100.0, 0.0), &shorter);
+        assert_eq!(hover.along(), None);
+        // It is still on the surface, and may come back.
+        hover.moved(1, false, (10.0, 30.0), shorter);
+        assert_eq!(hover.along(), Some(10.0));
+    }
+
+    #[test]
+    fn a_thinner_bar_leaves_the_pointer_behind() {
+        let after = |across, thicker| {
+            let mut hover = Hover::default();
+            hover.moved(1, true, (300.0, 30.0), REACH);
+            settled(&mut hover);
+            hover.moved(1, false, (300.0, across), REACH);
+            let small = Reach {
+                rise: 15.0,
+                ..REACH
+            };
+            hover.refit((0.0, thicker), &small);
+            hover.is_inside()
+        };
+        assert!(after(-25.0, 0.0));
+        assert!(!after(-25.0, -27.0));
+        assert!(after(-3.0, -27.0) && !after(-3.1, -27.0));
     }
 
     #[test]

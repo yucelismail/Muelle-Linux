@@ -22,14 +22,15 @@ has_sway() {
 
 # Starts Sway with one 1280x720 output and waits until it answers. Sets SWAY
 # (its process), DISPLAY_SOCKET (for WAYLAND_DISPLAY) and SOCK (for swaymsg).
+# XWAYLAND=enable is for the tests that need a window of X11.
 start_sway() { # folder for its configuration and log, environment
   local folder=$1
   shift
-  # `-c`: the default configuration would change the user's session. Without
-  # Xwayland, which would be one more process to wait for.
+  # `-c`: the default configuration would change the user's session. Usually
+  # without Xwayland, which would be one more process to wait for.
   # Without a refresh rate: in a window Sway accepts none, and leaves the
   # output off.
-  printf '%s\n' 'xwayland disable' 'output * mode 1280x720' >"$folder/sway.cfg"
+  printf '%s\n' "xwayland ${XWAYLAND:-disable}" 'output * mode 1280x720' >"$folder/sway.cfg"
   # Sway refuses to start where NVIDIA's own driver is loaded, although in a
   # window or without one it does not drive the card.
   isolated_bg env WLR_LIBINPUT_NO_DEVICES=1 "$@" sway --unsupported-gpu -c "$folder/sway.cfg" \

@@ -1,8 +1,10 @@
-//! Muelle for Linux. For now a dock with the icons of the pinned apps, which
-//! does not start them yet (plan-linux.md §11, Phase 2).
+//! Muelle for Linux. For now a dock with the icons of the pinned and the open
+//! apps, which does not start them yet (plan-linux.md §11, Phase 3).
 
 #[cfg(target_os = "linux")]
 mod app;
+#[cfg(target_os = "linux")]
+mod apps;
 #[cfg(target_os = "linux")]
 mod helper;
 #[cfg(target_os = "linux")]
@@ -12,13 +14,13 @@ mod label;
 #[cfg(target_os = "linux")]
 mod log;
 #[cfg(target_os = "linux")]
+mod memory;
+#[cfg(target_os = "linux")]
 mod palette;
 #[cfg(target_os = "linux")]
 mod picture;
 #[cfg(target_os = "linux")]
 mod plate;
-#[cfg(target_os = "linux")]
-mod slots;
 
 #[cfg(target_os = "linux")]
 fn main() -> std::process::ExitCode {

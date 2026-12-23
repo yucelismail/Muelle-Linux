@@ -2,7 +2,7 @@
 //! thread that gets new ones. The thread is only there while it has work.
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs, io,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
@@ -61,15 +61,35 @@ impl Version {
     }
 }
 
+/// What has become of an icon.
+#[derive(Debug)]
+struct Drawn {
+    /// None if it has none that can be drawn.
+    picture: Option<Picture>,
+    /// It is from the theme before.
+    old: bool,
+}
+
 /// The pictures in one pair of sizes.
 #[derive(Debug)]
 struct Set {
     sides: Sides,
     /// When a dock was last drawn with it.
     round: u64,
-    /// Whether all of them are there, in the current theme.
-    done: bool,
-    pictures: Vec<Option<Picture>>,
+    /// The same, in turns.
+    turn: u64,
+    /// By the name of the icon.
+    pictures: HashMap<Arc<str>, Drawn>,
+}
+
+impl Set {
+    fn lacks(&self, icon: &str) -> bool {
+        self.pictures.get(icon).is_none_or(|drawn| drawn.old)
+    }
+
+    fn picture(&self, icon: &str) -> Option<&Picture> {
+        self.pictures.get(icon)?.picture.as_ref()
+    }
 }
 
 #[derive(Debug)]
@@ -87,13 +107,14 @@ impl Running {
 }
 
 enum News {
-    Picture(usize, Option<Picture>),
+    Picture(Arc<str>, Option<Picture>),
     /// The thread ends, and gives back what it was lent.
     End(HashSet<Version>),
 }
 
 pub struct Gallery {
-    icons: Arc<[Option<String>]>,
+    /// The names of those in the dock, each once.
+    icons: Vec<Arc<str>>,
     dirs: IconDirs,
     theme: String,
     request: Request,
@@ -101,6 +122,9 @@ pub struct Gallery {
     sets: Vec<Set>,
     /// Counts how often all docks had to be drawn again.
     round: u64,
+    /// Those and the lists of icons: each has every dock drawn, but only
+    /// pictures may push out a size that is late.
+    turn: u64,
     running: Option<Running>,
     /// Files that are not tried again.
     failed: HashSet<Version>,
@@ -113,7 +137,7 @@ pub struct Gallery {
 impl Gallery {
     /// `ping` is told when `take_news` has something to take.
     pub fn new(
-        icons: Vec<Option<String>>,
+        icons: Vec<Arc<str>>,
         dirs: IconDirs,
         ping: Ping,
         request: Request,
@@ -121,13 +145,14 @@ impl Gallery {
     ) -> Self {
         let (sender, news) = channel();
         Self {
-            icons: icons.into(),
+            icons,
             dirs,
             theme: muelle_xdg::icons::FALLBACK_THEME.to_owned(),
             request,
             log,
             sets: Vec::new(),
             round: 0,
+            turn: 0,
             running: None,
             failed: HashSet::new(),
             waited: false,
@@ -145,25 +170,43 @@ impl Gallery {
         }
         theme.clone_into(&mut self.theme);
         for set in &mut self.sets {
-            set.done = false;
+            for drawn in set.pictures.values_mut() {
+                drawn.old = true;
+            }
         }
         self.stop();
         self.start_next();
     }
 
+    /// Other icons are in the dock now. The next drawing asks for the pictures
+    /// of new ones, since only then the size for them is known; those of icons that are gone go as well.
+    pub fn set_icons(&mut self, icons: Vec<Arc<str>>) {
+        self.icons = icons;
+        self.turn += 1;
+        for set in &mut self.sets {
+            set.pictures.retain(|icon, _| self.icons.contains(icon));
+        }
+    }
+
     /// Whether no app has an icon to look for.
     pub fn is_empty(&self) -> bool {
-        self.icons.iter().all(Option::is_none)
+        self.icons.is_empty()
     }
 
     /// A dock is about to be drawn with pictures of these sizes. The first
     /// time this waits a moment for them.
     pub fn need(&mut self, sides: Sides) {
         if self.is_empty() {
+            // The first app that opens must not hold up a dock that is there.
+            self.waited = true;
             return;
         }
         if let Some(set) = self.sets.iter_mut().find(|set| set.sides == sides) {
             set.round = self.round;
+            set.turn = self.turn;
+            if self.running.is_none() && self.icons.iter().any(|icon| set.lacks(icon)) {
+                self.start(sides);
+            }
             return;
         }
         let sets = self.sets.iter().enumerate();
@@ -184,10 +227,12 @@ impl Gallery {
         self.sets.push(Set {
             sides,
             round: self.round,
-            done: false,
-            pictures: vec![None; self.icons.len()],
+            turn: self.turn,
+            pictures: HashMap::new(),
         });
-        self.start_next();
+        if self.running.is_none() {
+            self.start(sides);
+        }
         if !std::mem::replace(&mut self.waited, true) {
             let deadline = Instant::now() + FIRST_WAIT;
             while self.running.is_some()
@@ -202,14 +247,14 @@ impl Gallery {
 
     /// `None` stands for a gray box. Until its own picture is there, an icon
     /// has the one of another size.
-    pub fn picture(&self, icon: usize, sides: Sides) -> Option<&Picture> {
-        let of = |set: &'_ Set| set.pictures.get(icon).and_then(Option::as_ref).is_some();
+    pub fn picture(&self, icon: &str, sides: Sides) -> Option<&Picture> {
         let own = self.sets.iter().find(|set| set.sides == sides);
-        let set = match own {
-            Some(set) if set.done || of(set) => set,
-            _ => self.sets.iter().rev().find(|set| of(set))?,
-        };
-        set.pictures.get(icon)?.as_ref()
+        match own {
+            Some(set) if !set.lacks(icon) => set.picture(icon),
+            _ => own
+                .and_then(|set| set.picture(icon))
+                .or_else(|| self.sets.iter().rev().find_map(|set| set.picture(icon))),
+        }
     }
 
     /// Takes what the thread has brought. Returns whether the docks have to be
@@ -230,6 +275,7 @@ impl Gallery {
                 self.stop();
             }
             self.round += 1;
+            self.turn += 1;
         }
         changed
     }
@@ -242,10 +288,19 @@ impl Gallery {
         let set = self.sets.iter_mut().find(|set| set.sides == running.sides);
         match news {
             News::Picture(icon, picture) => {
-                if let Some(set) = set.filter(|_| wanted) {
+                // Its app may have been closed meanwhile.
+                if let Some(set) = set.filter(|_| wanted && self.icons.contains(&icon)) {
                     // A copy that belongs to this thread. What the other one
                     // held is then free, and most of it goes back.
-                    set.pictures[icon].clone_from(&picture);
+                    #[expect(clippy::redundant_clone, reason = "the copy is what counts")]
+                    let picture = picture.clone();
+                    set.pictures.insert(
+                        icon,
+                        Drawn {
+                            picture,
+                            old: false,
+                        },
+                    );
                     return true;
                 }
                 false
@@ -253,8 +308,8 @@ impl Gallery {
             News::End(failed) => {
                 self.failed = failed;
                 if let Some(set) = set.filter(|_| wanted) {
-                    set.done = true;
-                    let there = set.pictures.iter().flatten().count();
+                    let there = self.icons.iter();
+                    let there = there.filter(|icon| set.picture(icon).is_some()).count();
                     (self.log)(&format!(
                         "icons shown: {there} of {}, {} and {} pixels",
                         self.icons.len(),
@@ -265,14 +320,17 @@ impl Gallery {
                 if let Some(running) = self.running.take() {
                     let _ = running.thread.join();
                 }
-                self.start_next();
+                // Otherwise every dock is drawn now, and asks for what it lacks.
+                if !wanted {
+                    self.start_next();
+                }
                 wanted
             }
         }
     }
 
-    pub fn round(&self) -> u64 {
-        self.round
+    pub fn turn(&self) -> u64 {
+        self.turn
     }
 
     /// Whether nothing is on its way.
@@ -280,13 +338,15 @@ impl Gallery {
         self.running.is_none()
     }
 
-    /// Lets go of the sizes no dock was drawn with since the last pictures
-    /// came, which was in this round. For a while after that, because a drawing
-    /// may have to wait; when others have come since, it is too early again.
-    pub fn forget_unused(&mut self, round: u64) {
-        if self.is_idle() && self.round == round {
-            self.sets.retain(|set| set.round == round);
+    /// Lets go of the sizes no dock was drawn with in this turn. Called a while
+    /// after it began, because a drawing may have to wait; when another one has
+    /// begun since, it is too early again. Returns whether it was not.
+    pub fn forget_unused(&mut self, turn: u64) -> bool {
+        let rests = self.is_idle() && self.turn == turn;
+        if rests {
+            self.sets.retain(|set| set.turn == turn);
         }
+        rests
     }
 
     fn stop(&self) {
@@ -301,15 +361,25 @@ impl Gallery {
             return;
         }
         // Asked for by a dock that has changed its size since.
-        let round = self.round;
+        let (round, icons) = (self.round, &self.icons);
+        let lacks = |set: &Set| icons.iter().any(|icon| set.lacks(icon));
         self.sets
-            .retain(|set| set.done || set.round + LATE >= round);
-        let Some(set) = self.sets.iter().find(|set| !set.done) else {
+            .retain(|set| set.round + LATE >= round || !lacks(set));
+        if let Some(set) = self.sets.iter().rev().find(|set| lacks(set)) {
+            self.start(set.sides);
+        }
+    }
+
+    /// Has what this size lacks drawn. Nothing else may be on its way.
+    fn start(&mut self, sides: Sides) {
+        let icons = &self.icons;
+        let Some(set) = self.sets.iter().find(|set| set.sides == sides) else {
             return;
         };
+        let missing = icons.iter().filter(|icon| set.lacks(icon));
         let stop = Arc::new(AtomicBool::new(false));
         let work = Work {
-            icons: Arc::clone(&self.icons),
+            icons: missing.map(Arc::clone).collect(),
             dirs: self.dirs.clone(),
             theme: self.theme.clone(),
             sides: set.sides,
@@ -343,7 +413,7 @@ impl Gallery {
 }
 
 struct Work {
-    icons: Arc<[Option<String>]>,
+    icons: Vec<Arc<str>>,
     dirs: IconDirs,
     theme: String,
     sides: Sides,
@@ -360,12 +430,12 @@ impl Work {
     fn run(mut self) {
         let lookup = IconLookup::new(&self.dirs, &self.theme);
         let mut told = Instant::now();
-        for (index, icon) in Arc::clone(&self.icons).iter().enumerate() {
-            let picture = icon.as_ref().and_then(|icon| self.picture(&lookup, icon));
+        for icon in std::mem::take(&mut self.icons) {
+            let picture = self.picture(&lookup, &icon);
             if self.stop.load(Ordering::Relaxed) {
                 break;
             }
-            let _ = self.sender.send(News::Picture(index, picture));
+            let _ = self.sender.send(News::Picture(icon, picture));
             if told.elapsed() >= PACE {
                 self.ping.ping();
                 told = Instant::now();

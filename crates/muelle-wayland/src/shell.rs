@@ -64,6 +64,7 @@ use crate::{
     retry::Retry,
     ring::Ring,
     scale::{Fractional, Scale},
+    windows::{News, Windows},
 };
 
 /// The name compositors show for the surface, for example in layer rules.
@@ -95,13 +96,21 @@ pub enum Error {
 /// `None` when the compositor chooses the output or does not name it.
 pub type PlacementFor = Box<dyn Fn(Option<&str>) -> Placement>;
 
+/// Told what is new about the open windows, after each round of events.
+/// Returns whether the docks now have other items, as `Shell::rearrange`.
+pub type FollowWindows = Box<dyn FnMut(&Windows, &News) -> bool>;
+
 pub struct Options {
     /// A dock on every output. Otherwise there is one, and the compositor
     /// chooses its output.
     pub every_output: bool,
+    /// Asked again after each `Shell::rearrange`, for the items; the edge
+    /// stays as it was. Whatever `draw` and `labels` know of the items must
+    /// always be what this returns: between the two no dock is drawn.
     pub placement: PlacementFor,
     pub draw: Draw,
     pub labels: Box<dyn Labels>,
+    pub windows: FollowWindows,
     /// The first drawing waits until [`Shell::release`], but no longer than
     /// this; everything else goes on meanwhile.
     pub hold: Option<Duration>,
@@ -215,6 +224,8 @@ struct Drawn {
     scale: Scale,
     /// Counts the calls of `Shell::redraw`.
     version: u64,
+    /// And those of `Shell::rearrange`.
+    arrangement: u64,
     /// Whether it could be blurred.
     blur: bool,
 }
@@ -240,6 +251,13 @@ struct Told {
     blur: Option<(Vec<Area>, u64)>,
 }
 
+#[derive(Clone, Copy)]
+struct Missed {
+    pointer: u32,
+    entered: bool,
+    at: (f64, f64),
+}
+
 struct Dock {
     /// These three go before the surface they belong to.
     label: Option<Label>,
@@ -255,6 +273,8 @@ struct Dock {
     /// Measures the edge again while the dock stays as it is.
     probe: Option<LayerSurface>,
     placement: Placement,
+    /// For which `Shell::arrangement` that is.
+    arrangement: u64,
     phase: Phase,
     room: Room,
     geometry: Geometry,
@@ -274,6 +294,9 @@ struct Dock {
     ring: Option<Ring>,
     told: Told,
     hover: Hover,
+    /// The pointer that came or moved between two sizes, and where: it may rest
+    /// there, and nothing more be heard of it.
+    missed: Option<Missed>,
     /// The pointer has moved since the last drawing.
     moved: bool,
     /// The same for `Frames`, which measures how long that is.
@@ -293,9 +316,16 @@ impl Dock {
         Geometry::new(&self.placement, self.room.span, self.room.scale)
     }
 
-    /// Takes the geometry for the room there is.
+    /// Takes the geometry for the room and the items there are.
     fn fit(&mut self) {
-        self.geometry = self.wanted();
+        let geometry = self.wanted();
+        if geometry != self.geometry {
+            // The pointer rests while the bar changes around its middle.
+            let earlier = geometry.middle() - self.geometry.middle();
+            let thicker = geometry.thickness() - self.geometry.thickness();
+            self.hover.refit((earlier, thicker), &geometry.reach());
+        }
+        self.geometry = geometry;
         self.fitted = self.room;
     }
 
@@ -414,6 +444,7 @@ pub struct Shell {
     pool: SlotPool,
     capabilities: Capabilities,
     pub(crate) pointers: Pointers,
+    pub(crate) windows: Windows,
     frames: Frames,
     /// Set once it is known what the compositor can do; no dock before that.
     started: bool,
@@ -421,6 +452,8 @@ pub struct Shell {
     retry: Retry,
     retry_timer: Option<RegistrationToken>,
     version: u64,
+    /// Counts the calls of `rearrange`.
+    arrangement: u64,
     /// Counts the calls of `relabel`.
     label_version: u64,
     hold: Hold,
@@ -448,6 +481,7 @@ impl Shell {
         let registry_state = RegistryState::new(&globals);
         let mut shell = Self {
             version: 0,
+            arrangement: 0,
             label_version: 0,
             hold: options.hold.map_or(Hold::Released, Hold::Held),
             options,
@@ -458,6 +492,8 @@ impl Shell {
             connection: connection.clone(),
             registry_state,
             output_state: OutputState::new(&globals, &qh),
+            // After the outputs, which it names for each window.
+            windows: Windows::bind(&globals, &connection, &qh),
             qh,
             handle: handle.clone(),
             compositor,
@@ -479,8 +515,11 @@ impl Shell {
             shell.capabilities.pixels = PixelFormat::choose(shell.shm.formats());
         }
         shell.log(&shell.capabilities.line());
+        shell.log(&format!("windows: {}", shell.windows.protocol()));
         shell.started = true;
         shell.add_missing(None);
+        // Before that source, so that reading from the socket counts.
+        shell.frames.watch(handle)?;
         WaylandSource::new(connection, queue)
             .insert(handle.clone())
             .map_err(|error| Error::Loop(error.error))?;
@@ -490,6 +529,8 @@ impl Shell {
     /// Runs until [`stop`](Self::stop) or until the compositor is gone, which
     /// is how a session ends and no error. Sleeps while nothing happens.
     pub fn run(mut self, event_loop: &mut EventLoop<'static, Self>) -> Result<(), Error> {
+        // What came while connecting: without an output nothing may follow.
+        self.settle();
         while !self.stopping {
             if let Err(error) = event_loop.dispatch(None, &mut self) {
                 return match self.connection.backend().last_error() {
@@ -503,9 +544,16 @@ impl Shell {
             }
             self.settle();
             self.frames.end();
+            if !self.stopping {
+                self.frames.slept();
+            }
         }
         self.docks.clear();
-        let reports = [self.frames.report(), self.frames.delays()];
+        let reports = [
+            self.frames.report(),
+            self.frames.delays(),
+            self.frames.rounds(),
+        ];
         for report in reports.iter().flatten() {
             self.log(report);
         }
@@ -526,10 +574,27 @@ impl Shell {
         self.relabel();
     }
 
+    /// Asks for the placement of every dock again: other items are in it, or
+    /// something about them is new.
+    pub const fn rearrange(&mut self) {
+        self.arrangement += 1;
+        // Another item may now be where the one with the label was.
+        self.relabel();
+    }
+
     /// The names, or what they are drawn with, are new. The docks stay as
     /// they are.
     pub const fn relabel(&mut self) {
         self.label_version += 1;
+    }
+
+    pub const fn windows(&self) -> &Windows {
+        &self.windows
+    }
+
+    /// Any seat, for what is done to windows without a click.
+    pub fn seat(&self) -> Option<WlSeat> {
+        self.pointers.seats.seats().next()
     }
 
     /// For what `Frames` measures.
@@ -551,11 +616,47 @@ impl Shell {
         surface: &WlSurface,
         pointer: u32,
         entered: bool,
-        (x, y): (f64, f64),
+        at: (f64, f64),
     ) {
         let Some(index) = self.index_of(surface) else {
             return;
         };
+        let dock = &mut self.docks[index];
+        // Between two sizes nobody knows which one this place is for.
+        if dock.phase != Phase::Ready || dock.drawn.is_none_or(|drawn| drawn.size != dock.size) {
+            let before = dock.missed.filter(|missed| missed.pointer == pointer);
+            dock.missed = Some(Missed {
+                pointer,
+                entered: entered || before.is_some_and(|missed| missed.entered),
+                at,
+            });
+            return;
+        }
+        dock.missed = None;
+        self.point(index, pointer, entered, at);
+    }
+
+    /// Once the new size is there: a pointer that is on the dock keeps its
+    /// place, but one that came meanwhile would be lost. Returns whether there
+    /// is one.
+    fn catch_up(&mut self, index: usize) -> bool {
+        let dock = &mut self.docks[index];
+        if dock.phase != Phase::Ready || dock.drawn.is_none_or(|drawn| drawn.size != dock.size) {
+            return false;
+        }
+        let missed = dock.missed.take().filter(|_| !dock.hover.is_inside());
+        if let Some(Missed {
+            pointer,
+            entered,
+            at,
+        }) = missed
+        {
+            self.point(index, pointer, entered, at);
+        }
+        self.docks[index].hover.is_inside() && missed.is_some()
+    }
+
+    fn point(&mut self, index: usize, pointer: u32, entered: bool, (x, y): (f64, f64)) {
         let dock = &mut self.docks[index];
         let geometry = &dock.geometry;
         let bar = geometry.bar(dock.size);
@@ -580,6 +681,9 @@ impl Shell {
         for dock in &mut self.docks {
             let before = dock.hover.along();
             dock.hover.left(pointer);
+            if dock.missed.is_some_and(|missed| missed.pointer == pointer) {
+                dock.missed = None;
+            }
             if dock.hover.along() != before {
                 dock.motion.came();
             }
@@ -742,6 +846,7 @@ impl Shell {
             output,
             probe: None,
             placement,
+            arrangement: self.arrangement,
             phase: Phase::Probing,
             room,
             geometry,
@@ -754,6 +859,7 @@ impl Shell {
             ring: None,
             told: Told::default(),
             hover: Hover::default(),
+            missed: None,
             moved: false,
             motion: Motion::new(),
             clock: None,
@@ -828,6 +934,11 @@ impl Shell {
     /// Called once all events at hand have been read: a change of the output's
     /// scale changes all of them, and is to be drawn once.
     fn settle(&mut self) {
+        if let Some(news) = self.windows.take_news(&self.output_state)
+            && (self.options.windows)(&self.windows, &news)
+        {
+            self.rearrange();
+        }
         for index in 0..self.docks.len() {
             if self.stopping {
                 return;
@@ -848,8 +959,13 @@ impl Shell {
             if dock.probe.is_some() || dock.phase == Phase::Probing {
                 continue;
             }
-            if dock.room != dock.fitted {
-                if dock.wanted().size != dock.geometry.size {
+            let rearranged = self.arrange(index);
+            let dock = &mut self.docks[index];
+            if rearranged || dock.room != dock.fitted {
+                let wanted = dock.wanted();
+                if wanted.size != dock.geometry.size
+                    || wanted.exclusive_zone() != dock.geometry.exclusive_zone()
+                {
                     dock.request(&self.connection, &self.qh);
                     continue;
                 }
@@ -866,10 +982,30 @@ impl Shell {
                 && self.docks[index].relabels(self.label_version, &mut *self.options.labels);
             if draws || relabels {
                 self.draw_or_fail(index);
+                if self.catch_up(index) && self.docks[index].animates() {
+                    self.draw_or_fail(index);
+                }
             } else if !self.docks[index].waiting {
                 self.docks[index].motion.forget();
             }
         }
+    }
+
+    /// Asks for the placement of this dock again if it is no longer the one of
+    /// `rearrange`. Returns whether it did.
+    fn arrange(&mut self, index: usize) -> bool {
+        if self.docks[index].arrangement == self.arrangement {
+            return false;
+        }
+        let name = self.output_name(self.docks[index].output.as_ref());
+        let placement = (self.options.placement)(name.as_deref());
+        let dock = &mut self.docks[index];
+        dock.placement = Placement {
+            edge: dock.placement.edge,
+            ..placement
+        };
+        dock.arrangement = self.arrangement;
+        true
     }
 
     fn put_back_later(&mut self, closed: &Dock) {
@@ -894,27 +1030,29 @@ impl Shell {
 
     /// The compositor's answer to a requested size, or a size of its own.
     fn configured(&mut self, index: usize, size: (u32, u32)) {
+        if self.docks[index].phase == Phase::Probing {
+            // Windows may have come before the answer.
+            self.arrange(index);
+            let dock = &mut self.docks[index];
+            dock.room.span = spanned(dock.placement.edge, size);
+            dock.request(&self.connection, &self.qh);
+            return;
+        }
         let dock = &mut self.docks[index];
-        match dock.phase {
-            Phase::Probing => {
-                dock.room.span = spanned(dock.placement.edge, size);
-                dock.request(&self.connection, &self.qh);
+        let pick = |configured, requested| {
+            if configured == 0 {
+                requested
+            } else {
+                configured
             }
-            // The answer to an older request. The next commit confirms it.
-            Phase::Requested(_) => {}
-            Phase::Sizing | Phase::Ready => {
-                let pick = |configured, requested| {
-                    if configured == 0 {
-                        requested
-                    } else {
-                        configured
-                    }
-                };
-                let requested = dock.geometry.size;
-                dock.size = (pick(size.0, requested.0), pick(size.1, requested.1));
-                dock.phase = Phase::Ready;
-                dock.due = true;
-            }
+        };
+        let requested = dock.geometry.size;
+        dock.size = (pick(size.0, requested.0), pick(size.1, requested.1));
+        // The answer to an older request is not drawn: the next commit confirms
+        // it. But it counts: a newer request for that size gets no other.
+        if !matches!(dock.phase, Phase::Requested(_)) {
+            dock.phase = Phase::Ready;
+            dock.due = true;
         }
     }
 
@@ -936,6 +1074,7 @@ impl Shell {
     }
 
     fn draw_or_fail(&mut self, index: usize) {
+        self.frames.drawing();
         // Not a line for each frame of magnification.
         let due = std::mem::take(&mut self.docks[index].due);
         match self.draw(index, due) {
@@ -946,6 +1085,7 @@ impl Shell {
             }
             Err(error) => self.fail(error),
         }
+        self.frames.drew();
     }
 
     /// Puts a buffer for the dock's size, scale and magnification on its
@@ -983,6 +1123,7 @@ impl Shell {
             // Not a newer one: `settle` first finds the size for that.
             scale: dock.fitted.scale,
             version: *version,
+            arrangement: dock.arrangement,
             blur: capabilities.blur.protocol().is_some(),
         };
         let input = dock.geometry.input_area(drawn.size, dock.grows());
@@ -1413,13 +1554,17 @@ impl OutputHandler for Shell {
     }
 
     fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlOutput) {
+        self.windows.outputs_changed();
         self.outputs_changed(None);
     }
 
     // `settle` looks at what the docks need of it.
-    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlOutput) {}
+    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlOutput) {
+        self.windows.outputs_changed();
+    }
 
     fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, output: WlOutput) {
+        self.windows.output_gone(&output);
         self.docks
             .retain(|dock| dock.output.as_ref() != Some(&output));
         self.outputs_changed(Some(&output));

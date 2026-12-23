@@ -23,7 +23,8 @@ What works today:
   sharp at fractional scales;
 - the four glass materials, with blur where the compositor offers it;
 - light and dark, the accent color and high contrast, followed live;
-- the icons of your pinned apps, from your icon theme;
+- the icons of your pinned and open apps, from your icon theme, with a dot for
+  those that are open;
 - icons that grow smoothly under the pointer, with the name of the app above;
 - no CPU use and no wake-ups while nothing happens.
 
@@ -37,7 +38,7 @@ seen parts of it. Everything else is waiting for you.
 | --- | --- | --- |
 | Foundations | Shared code that builds and is tested on both systems | Done |
 | The dock you see | Glass, theme, magnification, icons, labels | Done; a comparison with the Windows dock is left |
-| Live apps | Start, switch and minimize apps; running dots; pins | Next |
+| Live apps | Start, switch and minimize apps; running dots; pins | Open apps and their dots are there; a click does nothing yet |
 | Living on your desktop | Auto-hide, several displays, start at sign-in, a safe way back | Planned |
 | Beta | Menus, drag and drop, Settings, packages | Planned |
 | After the beta | Menu bar, window previews, search, widgets, more desktops | Planned |
@@ -56,8 +57,8 @@ You do not have to write Rust.
   desktop.
 - **Tell us about your setup.** Several displays, unusual scales, less common
   desktops and icon themes are what we lack most.
-- **Write code.** The next big piece is the list of open windows, on KDE and on
-  the desktops that share the `wlr` protocols.
+- **Write code.** The next big piece is what a click does: start an app, or
+  bring its windows to the front.
 - **Know GNOME Shell extensions, packaging or accessibility?** We will need you,
   and early advice saves us from mistakes.
 - **Question the plan.** If you know a better way, say so.

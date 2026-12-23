@@ -1625,6 +1625,60 @@ Two traps for later tests. KWin's `--virtual --scale N` has no effect with a fre
 
 ---
 
+### Phase 3 (in progress)
+
+#### The window list (2026-12-23)
+
+The dock follows the open windows and logs how many there were at the start; it does not show them yet. `crates/muelle-wayland/src/windows`: `model.rs` holds the rules and knows no protocol, `plasma.rs` and `wlr.rs` fill it on the dock's own connection and thread. News goes out once per round of events, and the windows from before the dock come together and marked, so that later nothing bounces for them.
+
+- **KWin:** `org_kde_plasma_window_management` 16 to 18. From 17 on the order is an object to ask for, from back to front. The current virtual desktop comes from `org_kde_plasma_virtual_desktop_management`. A new window may be told before its place: for a moment it is on no output, and not yet active.
+- **Sway, Hyprland and others:** `zwlr_foreign_toplevel_manager_v1`. No process ID, place, desktop or order; the order is the one in which windows were last active. Sway ignores requests to minimize, and before 1.10 it does not tell an app ID that changes later.
+- **Limits:** app IDs of 256 bytes and titles of 512, cut between characters; 512 windows. Titles are not logged.
+- A window that is dragged is news only on another output, and a new title is apart from all other news.
+
+`scripts/linux/test-windows.sh` passes in headless Sway 1.11 and, with `kwin`, in virtual KWin 6.6.7 (13 and 12 cases; CI runs only Sway). Private memory is the same after 200 and after 1,000 windows that came and went; a build that keeps the handles of closed windows grew by 68 KiB and fails.
+
+`measure.sh`, release, 1280x720, no bus, 20 s of rest:
+
+| Windows | Private memory (without the file) | CPU | Wake-ups | First frame |
+|---|---|---|---|---|
+| 0 | 3.92 (0.27) MiB | 0 | 0 | 11 ms |
+| 30 of 18 apps | 3.93 (0.33) MiB | 0 | 0 | 8 ms |
+| 30, one with 10 titles a second | 4.22 (0.36) MiB | 8 ms | 200 | 12 ms |
+
+The titles draw and commit nothing, but each wakes the dock for 40 µs. The program has 6.40 MiB.
+
+Not tried: Hyprland, a real Plasma session, and two outputs in KWin.
+
+#### The live dock (2026-12-23)
+
+Open apps have a place and a dot, and closed ones stay as the last used until the dock ends. The order and the separators are those of Windows (`current_entries`), with `show_indicators`, `show_recents` and `separate_pinned`. `apps/dock-linux/src/apps.rs` makes one list out of `Roster`, the installed apps and the windows; layout, drawing and labels all follow it.
+
+- **Which app:** `AppMatcher`, by app ID or the class of an X11 window. All installed apps are read once, on a thread that then ends; until then the dock has only what is pinned and what the settings list as used last, and the first frame does not wait. A window of no app has the icon `application-x-executable` and its app ID for a name (D-16), and is not remembered once it closes. Neither is one whose entry says `NoDisplay`, or whose program is gone.
+- **A new list:** `Shell::rearrange` asks for the placement of each dock again. No dock is drawn between the new list and the layout for it. A pointer that rests on the dock keeps its place on the screen while the bar changes around its middle. Between the request for a new size and its first picture, places of the pointer do not count: they may be for either size. One that came meanwhile counts once the picture is there.
+- **Pictures** are kept by the name of the icon, and labels by their text, instead of by number: only what is new is drawn, once and in the size of the new list, and what is gone is dropped. A name that cannot be drawn no longer ends the others; only a missing font or fontconfig does (D-19).
+- **Memory:** a second after the last picture or the last change of the list the dock lets go of sizes and scales it no longer shows, and calls `malloc_trim` (§5.7). Without it glibc kept about twice as much after apps had come and gone.
+- A separator at an end of the dock, or next to another, is not shown, as on Windows.
+
+`scripts/linux/test-live.sh` passes in headless Sway 1.11, on the screen (12 cases), and in virtual KWin 6.6.7, from the log (9): among them an X11 window, 100 open apps, and 50 apps that come and go. After five such rounds, each with other apps, the debug build has at most 170 KiB more than after the first; if it kept the pictures of closed apps, it would have 700.
+
+`measure.sh`, release, no bus, 30 s of rest, 12 real apps pinned, 30 windows of 18 real apps:
+
+| | Private memory (without the file) | CPU | Wake-ups |
+|---|---|---|---|
+| no windows | 3.8 (1.1) MiB | 0 | 0 |
+| 30 windows | 5.3 (1.6) MiB | 0 | 0 |
+| 30 windows, 10 titles a second | 5.1 (1.7) MiB | 15 ms | 303 |
+| 30 windows, 3840x2160 at 2 | 7.2 (3.7) MiB | 0 | 0 |
+
+Each of these ran a copy of the program of its own: docks that run the same file at once share its pages, and then seem to take less.
+
+The first frame comes after 45 ms (52 before this part), and frames of magnification take as long as before. With `frame-times` the dock also logs how long each round of events took without drawing: at most 0.53 ms while 50 apps come and go, below the limit of 1 ms. The program has 6.51 MiB.
+
+Open: a new size takes a commit of its own before its picture. From the code, Sway may place the old picture for the new size for the 3 ms or so between them, so that the dock could be shown beside its place for one frame when an app opens. This was not seen, and not tried in KWin.
+
+Not tried: Hyprland and a real Plasma session. An app that is installed while the dock runs is not known yet.
+
 ## 21. Glossary
 
 | Term | Meaning |
