@@ -235,3 +235,15 @@ fn a_windows_shortcut_is_read_as_super_and_saved_unchanged() -> Result<(), Box<d
     assert_eq!(Config::default().search.hotkey, "Win+S");
     Ok(())
 }
+
+#[test]
+fn the_folder_of_the_settings_is_private() -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let path = scratch("private");
+    assert!(update_intact(&path, |_| Some(Config::default())).is_ok());
+    let folder = path.parent().map(fs::metadata).transpose()?;
+    let mode = folder.map(|folder| folder.permissions().mode() & 0o777);
+    assert_eq!(mode, Some(0o700));
+    Ok(())
+}

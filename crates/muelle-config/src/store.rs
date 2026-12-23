@@ -166,13 +166,30 @@ pub fn update_preferences(
     })
 }
 
+#[cfg(not(unix))]
+fn create_folder(folder: &Path) -> io::Result<()> {
+    fs::create_dir_all(folder)
+}
+
+/// 0700 is what the base directory specification asks for. It keeps other
+/// users from reading the settings and from holding their lock.
+#[cfg(unix)]
+fn create_folder(folder: &Path) -> io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(folder)
+}
+
 fn lock_for_write(path: &Path) -> Result<File, ConfigError> {
     let io_error = |source| ConfigError::Io {
         path: path.to_owned(),
         source,
     };
     if let Some(folder) = path.parent() {
-        fs::create_dir_all(folder).map_err(io_error)?;
+        create_folder(folder).map_err(io_error)?;
     }
     // Lock a separate file so the atomic rename cannot replace the lock.
     // Closing the handle releases it, including when a process exits.
