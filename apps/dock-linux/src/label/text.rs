@@ -24,6 +24,9 @@ const LINE: f32 = 18.0;
 pub const WIDEST: f32 = 320.0 - 2.0 * 11.0;
 /// The user's font for programs.
 const FAMILY: &str = "sans-serif";
+/// Not the one above with a language: a font that the user has chosen for
+/// programs would come first, with its emoji in black and white.
+const EMOJI: (&str, &str) = ("emoji", "und-zsye");
 /// Fonts one name may ask for.
 const SEARCHES: usize = 8;
 
@@ -63,7 +66,7 @@ impl Writer {
             nowhere: BTreeSet::new(),
             scale,
         };
-        let face = writer.find(&writer.language, &[])?;
+        let face = writer.find((FAMILY, &writer.language), &[])?;
         // Without one that works cosmic-text ends the program.
         writer.family = writer.load(face)?;
         Some(writer)
@@ -73,7 +76,7 @@ impl Writer {
         let pieces = emoji::pieces(name);
         if self.emoji.is_none() && pieces.iter().any(|&(_, emoji)| emoji) {
             let family = self
-                .find("und-zsye", &['\u{1F600}'])
+                .find(EMOJI, &['\u{1F600}'])
                 .and_then(|face| self.load(face));
             // Without such a font emoji are letters like others.
             self.emoji = Some(family.unwrap_or_else(|| self.family.clone()));
@@ -89,7 +92,7 @@ impl Writer {
             }
             let language = language_of(&missing, &self.language);
             let known = self.faces.len();
-            if let Some(face) = self.find(language, &missing) {
+            if let Some(face) = self.find((FAMILY, language), &missing) {
                 self.load(face);
             }
             // One name can need several fonts, so only a search that brings
@@ -103,8 +106,8 @@ impl Writer {
         self.drawn(&buffer)
     }
 
-    fn find(&self, language: &str, chars: &[char]) -> Option<Face> {
-        self.fontconfig.find(FAMILY, WEIGHT, language, chars)
+    fn find(&self, (family, language): (&str, &str), chars: &[char]) -> Option<Face> {
+        self.fontconfig.find(family, WEIGHT, language, chars)
     }
 
     /// Adds one face, and returns its family. The other faces of the file go:
