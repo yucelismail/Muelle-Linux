@@ -473,6 +473,12 @@ fn a_portal_that_does_not_answer_is_given_up() -> TestResult {
     );
     assert!(line.contains("no answer"), "{line}");
     watcher.unread.recv_timeout(LONG)?;
+    // The same failure again is not news.
+    let mut settings = bus.service(&["org.example.Settings"])?;
+    settings.tell("icons")?;
+    portal.wait_for_reads(2)?;
+    assert!(watcher.lines.recv_timeout(Duration::from_secs(6)).is_err());
+    assert!(watcher.unread.try_recv().is_err());
     portal.tell("release")?;
     // The late answer is not used.
     assert!(watcher.silent());

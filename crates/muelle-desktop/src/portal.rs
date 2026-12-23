@@ -120,6 +120,7 @@ async fn read_and_wait(
     let mut flags = None;
     let mut last = None;
     let mut read: Option<Instant> = None;
+    let mut failure = None;
     loop {
         news.gather().await?;
         if let Some(rest) = read.and_then(|read| PACE.checked_sub(read.elapsed())) {
@@ -139,6 +140,7 @@ async fn read_and_wait(
         flags = Some(MethodFlags::NoAutoStart);
         match news.during(patient(answer)).await? {
             Ok(settings) => {
+                failure = None;
                 let theme = Theme::read(&settings.unwrap_or_default());
                 if last.as_ref() != Some(&theme) {
                     on_theme(Some(theme.clone()));
@@ -153,8 +155,12 @@ async fn read_and_wait(
                     news.running = false;
                     news.stale = false;
                 }
-                on_theme(None);
-                log(&format!("cannot read the desktop's theme: {error}"));
+                let error = error.to_string();
+                if failure.as_ref() != Some(&error) {
+                    on_theme(None);
+                    log(&format!("cannot read the desktop's theme: {error}"));
+                    failure = Some(error);
+                }
             }
         }
         read = Some(Instant::now());

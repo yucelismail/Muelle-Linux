@@ -95,12 +95,12 @@ ready() { grep -c "icons shown" "$LOG" 2>/dev/null || true; }
 
 children() { pgrep -c -P "$DOCK" || true; }
 
-no_icon_thread() { ! grep -qsx muelle-icons "/proc/$DOCK"/task/*/comm; }
+no_thread() { ! grep -qsxE 'muelle-(icons|labels)' "/proc/$DOCK"/task/*/comm; }
 
 # Nothing is left of the work: no thread and no process.
 expect_clean() {
+  eventually no_thread || fail "the thread for the icons or the names is still there"
   expect 0 children
-  eventually no_icon_thread || fail "the thread for the icons is still there"
 }
 
 start_sway "$WORK" "${OWN_HOME[@]:1}" "${HEADLESS[@]}"
@@ -213,9 +213,9 @@ come_and_go() { # times
     ipc output "$second" unplug >/dev/null
     expect "$FIRST" outputs
   done
-  expect_clean
   # Longer than what is no longer used is kept.
   sleep 1.5
+  expect_clean
 }
 start_dock "$(pins red blue)"
 expect 1 ready
