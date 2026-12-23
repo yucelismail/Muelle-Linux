@@ -72,6 +72,8 @@ pub struct DesktopEntry {
     /// `None` without the key, which is not the same as an empty list.
     pub only_show_in: Option<Vec<String>>,
     pub not_show_in: Vec<String>,
+    /// What kind of application it is, such as `WebBrowser`.
+    pub categories: Vec<String>,
     pub actions: Vec<DesktopAction>,
 }
 
@@ -119,6 +121,7 @@ impl DesktopEntry {
             hidden: main.flag("Hidden"),
             only_show_in: main.list("OnlyShowIn"),
             not_show_in: main.list("NotShowIn").unwrap_or_default(),
+            categories: main.list("Categories").unwrap_or_default(),
             actions: actions(&groups, main, dbus_activatable, locale),
         })
     }
