@@ -36,6 +36,10 @@ impl Scale {
         (self.0 / 120).max(1).cast_signed()
     }
 
+    pub const fn in_120ths(self) -> u32 {
+        self.0
+    }
+
     pub fn factor(self) -> f64 {
         f64::from(self.0) / 120.0
     }

@@ -55,6 +55,8 @@ pub(crate) struct Geometry {
     magnifier: Magnifier,
     /// Side of an icon at rest.
     icon: f32,
+    /// Between two of them.
+    gap: f32,
 }
 
 impl Geometry {
@@ -90,6 +92,7 @@ impl Geometry {
             layout: bar,
             magnifier,
             icon: metrics.icon,
+            gap: metrics.gap,
         }
     }
 
@@ -110,6 +113,11 @@ impl Geometry {
 
     pub fn magnified(&self, pose: Pose) -> Magnified {
         magnify(&self.layout, pose.cursor, pose.amount, &self.magnifier)
+    }
+
+    /// The item whose icon is under a pointer at this place along the bar.
+    pub fn icon_at(&self, pose: Pose, along: f32) -> Option<usize> {
+        self.magnified(pose).icon_at(&self.layout, along, self.gap)
     }
 
     /// How much longer the bar is at each end than at rest.

@@ -6,6 +6,8 @@ use std::ffi::OsStr;
 use muelle_core::roster::{is_group_id, is_separator_id};
 use muelle_xdg::DesktopEntry;
 
+use crate::label::name;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Slot {
     Separator,
@@ -21,6 +23,8 @@ pub struct Slots {
     pub list: Vec<Slot>,
     /// `Icon=` of each app; one that is pinned twice is here once.
     pub icons: Vec<Option<String>>,
+    /// What its label says, for each of `icons`.
+    pub names: Vec<String>,
     /// The pinned apps that are not installed.
     pub hidden: Vec<String>,
 }
@@ -51,6 +55,7 @@ impl Slots {
                 Slot::App(index)
             } else if let Some(entry) = find(id).filter(|entry| entry.is_installed(path)) {
                 slots.icons.push(entry.icon);
+                slots.names.push(name::shown(&entry.name, id));
                 known.push((id, slots.icons.len() - 1));
                 Slot::App(slots.icons.len() - 1)
             } else {

@@ -27,36 +27,9 @@ IDLE=${IDLE:-2} TIMES=${TIMES:-1000}
 # The real drawing: the boxes that stand for icons are what grows.
 PLAIN=()
 W=1280 H=720
-# Three icons of 48 px are a bar of 186x66, 8 px from the edge. Their centers
-# along it:
-FIRST_ICON=33 SECOND_ICON=93
 
 pins() { # edge, more settings
   echo "{\"dockPosition\": \"$1\", \"pinned\": [\"a.desktop\", \"b.desktop\", \"c.desktop\"]${2:+, $2}}"
-}
-
-# From a place on the resting bar, along and across it (0 is the side that
-# faces the screen), to one on the output.
-at() { # edge, along, across
-  case $1 in
-    bottom) echo $(((W - 186) / 2 + $2)) $((H - 74 + $3)) ;;
-    left) echo $((74 - $3)) $(((H - 186) / 2 + $2)) ;;
-    right) echo $((W - 74 + $3)) $(((H - 186) / 2 + $2)) ;;
-  esac
-}
-
-over() { # edge, along, across
-  local place
-  place=$(at "$@")
-  # shellcheck disable=SC2086 # two numbers
-  pointer move $place
-}
-
-# Far from every dock.
-away() { pointer move $((W / 2)) 200; }
-
-picture() { # name
-  isolated env WAYLAND_DISPLAY="$DISPLAY_SOCKET" grim -t ppm -o "$FIRST" "$WORK/$1.ppm" 2>/dev/null
 }
 
 # How long the boxes are along the bar, in logical pixels.
@@ -114,30 +87,7 @@ expect_icons() { # edge, scale, sizes
   eventually grown "$@" || fail "icons: expected ${*:3}, got $(icons "$1" "$2")"
 }
 
-same_as() { # name of an earlier picture
-  picture now && cmp -s "$WORK/now.ppm" "$WORK/$1.ppm"
-}
-
-# Not so if there is no picture.
-differs_from() { # name of an earlier picture
-  picture now && ! cmp -s "$WORK/now.ppm" "$WORK/$1.ppm"
-}
-
 expect_rest() { eventually same_as rest || fail "not the picture of the dock at rest"; }
-
-# Buffers that were put on the screen.
-drawings() { grep -cE -- '-> wl_surface@[0-9]+\.attach\(' "$WORK/dock.log" || true; }
-
-expect_idle() {
-  local before drawn
-  # The last callback, after which nothing follows.
-  sleep 0.5
-  before=$(runs) drawn=$(drawings)
-  [[ $before != "0 0" ]] || fail "the kernel does not count run times (schedstat)"
-  sleep "$IDLE"
-  [[ $before == "$(runs)" ]] || fail "the dock is busy: $before, then $(runs)"
-  [[ $drawn == "$(drawings)" ]] || fail "the dock draws"
-}
 
 start() { # settings
   : >"$WORK/dock.log"
@@ -316,24 +266,6 @@ case_changes() {
   stop_dock
 }
 
-# Private memory and shm in KiB, open files and threads. Only what the dock has
-# written: pages of the program count as private as soon as no other dock runs.
-held() {
-  python3 - "$DOCK" <<'PY'
-import os, re, sys
-process, private, shm, shared = f"/proc/{sys.argv[1]}", 0, 0, False
-for line in open(f"{process}/smaps"):
-    if re.match(r"[0-9a-f]+-[0-9a-f]+ ", line):
-        shared = bool(re.search(r"/memfd:|/dev/shm/", line))
-    elif match := re.match(r"(Private_Dirty|Rss): +(\d+) kB", line):
-        if shared:
-            shm += int(match[2]) if match[1] == "Rss" else 0
-        elif match[1] != "Rss":
-            private += int(match[2])
-print(private, shm, len(os.listdir(f"{process}/fd")), len(os.listdir(f"{process}/task")))
-PY
-}
-
 case_lasts() {
   local on off before after
   # The log of the protocol would be long, and slow the dock down.
@@ -365,24 +297,6 @@ PY
   stop_dock
 }
 
-# Where the cursor is drawn in software it is also in the pictures that grim
-# reads, over the icons, as with Sway 1.9 in CI. So the only
-# cursor in these tests cannot be seen, and every Sway draws it that way.
-invisible_cursor() { # folder of the themes
-  mkdir -p "$1/default/cursors"
-  python3 - "$1/default/cursors" <<'PY'
-import struct, sys
-# A file of Xcursor with one picture: its header, the only entry of its table,
-# the header of the picture (24x24) and its pixels, all of them transparent.
-SIZE, PICTURE = 24, 0xFFFD0002
-data = struct.pack("<4sIII", b"Xcur", 16, 0x10000, 1) + struct.pack("<III", PICTURE, SIZE, 28)
-data += struct.pack("<9I", 36, PICTURE, SIZE, 1, SIZE, SIZE, 0, 0, 0) + bytes(SIZE * SIZE * 4)
-# What the dock asks for, and what Sway starts with.
-for name in ("default", "left_ptr"):
-    with open(f"{sys.argv[1]}/{name}", "wb") as file:
-        file.write(data)
-PY
-}
 invisible_cursor "$WORK/cursors"
 # The dock gets it too: without `cursor-shape-v1` it would draw its own.
 OWN_HOME+=(XCURSOR_PATH="$WORK/cursors" XCURSOR_THEME=default XCURSOR_SIZE=24)

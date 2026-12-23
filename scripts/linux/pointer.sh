@@ -47,3 +47,48 @@ pointer() { # words of the command
   pointer_starts "$@"
   pointer_ends
 }
+
+# Three icons of 48 px are a bar of 186x66, 8 px from the edge. Their centers
+# along it:
+# shellcheck disable=SC2034 # for the scripts
+FIRST_ICON=33 SECOND_ICON=93 THIRD_ICON=153
+
+# From a place on the resting bar, along and across it (0 is the side that
+# faces the screen), to one on the output, which is W x H.
+at() { # edge, along, across
+  case $1 in
+    bottom) echo $(((W - 186) / 2 + $2)) $((H - 74 + $3)) ;;
+    left) echo $((74 - $3)) $(((H - 186) / 2 + $2)) ;;
+    right) echo $((W - 74 + $3)) $(((H - 186) / 2 + $2)) ;;
+  esac
+}
+
+over() { # edge, along, across
+  local place
+  place=$(at "$@")
+  # shellcheck disable=SC2086 # two numbers
+  pointer move $place
+}
+
+# Far from every dock.
+away() { pointer move $((W / 2)) 200; }
+
+
+# Where the cursor is drawn in software it is also in the pictures that grim
+# reads, over the icons, as with Sway 1.9 in CI. So the only
+# cursor in these tests cannot be seen, and every Sway draws it that way.
+invisible_cursor() { # folder of the themes
+  mkdir -p "$1/default/cursors"
+  python3 - "$1/default/cursors" <<'PY'
+import struct, sys
+# A file of Xcursor with one picture: its header, the only entry of its table,
+# the header of the picture (24x24) and its pixels, all of them transparent.
+SIZE, PICTURE = 24, 0xFFFD0002
+data = struct.pack("<4sIII", b"Xcur", 16, 0x10000, 1) + struct.pack("<III", PICTURE, SIZE, 28)
+data += struct.pack("<9I", 36, PICTURE, SIZE, 1, SIZE, SIZE, 0, 0, 0) + bytes(SIZE * SIZE * 4)
+# What the dock asks for, and what Sway starts with.
+for name in ("default", "left_ptr"):
+    with open(f"{sys.argv[1]}/{name}", "wb") as file:
+        file.write(data)
+PY
+}

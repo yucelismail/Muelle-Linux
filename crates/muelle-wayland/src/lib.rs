@@ -1,7 +1,7 @@
 //! The Linux dock's side of the Wayland compositor: layer surfaces, frames,
 //! blur, input and the window list (plan-linux.md §7.2). For now the surfaces,
-//! their blur and magnification: one dock per output, which somebody else
-//! draws.
+//! their blur, magnification and labels: one dock per output, which somebody
+//! else draws.
 
 #![cfg(target_os = "linux")]
 
@@ -10,6 +10,7 @@ mod canvas;
 mod frames;
 mod geometry;
 mod hover;
+mod label;
 mod pixels;
 mod pointer;
 mod retry;
@@ -19,4 +20,5 @@ mod shell;
 
 pub use canvas::{Area, Canvas, Draw, Item, PixelOrder};
 pub use geometry::Placement;
+pub use label::{LabelCanvas, Labels};
 pub use shell::{Error, Options, PlacementFor, Shell};

@@ -1,0 +1,124 @@
+# To everyone who uses Linux: help us build Muelle
+
+Hello,
+
+Muelle is a light, macOS-inspired dock for Windows. We are bringing it to
+Linux, as a native Wayland program and not as a copy that runs through Wine.
+The work happens in the open, on this branch, `linux-port`.
+
+We have come far enough to show it, and not so far that the big decisions are
+all behind us. There are more desktops, graphics cards, screens and icon themes
+out there than we could ever try ourselves. So this is an invitation: **come
+and build it with us.**
+
+## Where we are
+
+**You cannot use it as your dock yet.** It shows your apps, but a click does
+not start them. There is no package and no release date.
+
+What works today:
+
+- a dock on the left, bottom or right edge, on one display or on all of them,
+  sharp at fractional scales;
+- the four glass materials, with blur where the compositor offers it;
+- light and dark, the accent color and high contrast, followed live;
+- the icons of your pinned apps, from your icon theme;
+- icons that grow smoothly under the pointer;
+- no CPU use and no wake-ups while nothing happens.
+
+We test it in a headless Sway on every change, and have tried parts of it by
+hand on KDE Plasma's compositor and Hyprland. The icons have not been tried on
+a real desktop yet. You could be the first.
+
+## Where we are going
+
+| Step | What it brings | State |
+| --- | --- | --- |
+| Foundations | Shared code that builds and is tested on both systems | Done |
+| The dock you see | Glass, theme, magnification, icons, labels | Labels and a check on real desktops are left |
+| Live apps | Start, switch and minimize apps; running dots; pins | Next |
+| Living on your desktop | Auto-hide, several displays, start at sign-in, a safe way back | Planned |
+| Beta | Menus, drag and drop, Settings, packages | Planned |
+| After the beta | Menu bar, window previews, search, widgets, more desktops | Planned |
+
+KDE Plasma 6 on Wayland comes first, then Hyprland, Sway, niri, COSMIC and
+similar desktops. GNOME needs an extension of its own and comes after the beta.
+The whole plan, with the reasons for each decision and what we measured, is in
+[plan-linux.md](plan-linux.md). It is open to discussion.
+
+## How you can help
+
+You do not have to write Rust.
+
+- **Try it and tell us what breaks.** A wrong icon, a blurry edge or a dock in
+  the wrong place is worth a report. So is "it works", with the name of your
+  desktop.
+- **Tell us about your setup.** Several displays, unusual scales, less common
+  desktops and icon themes are what we lack most.
+- **Write code.** The next big piece is the list of open windows, on KDE and on
+  the desktops that share the `wlr` protocols.
+- **Know GNOME Shell extensions, packaging or accessibility?** We will need you,
+  and early advice saves us from mistakes.
+- **Question the plan.** If you know a better way, say so.
+
+## Try it
+
+You need [Rust](https://rustup.rs), a C compiler, `sway` and a Wayland session.
+This opens the dock in a window of its own and leaves your panel and your
+settings alone:
+
+```bash
+git clone --branch linux-port https://github.com/crafter-station/Muelle.git
+cd Muelle
+scripts/linux/dev.sh
+```
+
+It starts without pinned apps. To see some, put their desktop file names in
+`target/linux-dev/config/muelle/config.json`, then start it again:
+
+```json
+{ "pinned": ["org.kde.dolphin.desktop", "firefox.desktop"] }
+```
+
+The names are those of the files in `/usr/share/applications`. Press Ctrl+C in
+the terminal to stop.
+
+## Report a problem
+
+[Open an issue](https://github.com/crafter-station/Muelle/issues/new) with
+"Linux:" at the start of the title, and tell us:
+
+- what you did, what you expected and what happened, with a screenshot if it
+  can be seen;
+- your distribution, your desktop and its version;
+- your displays and their scales;
+- the end of the log, `target/linux-dev/state/muelle/muelle.log`. Read it first
+  and remove anything personal.
+
+If you think you found a security problem, please do not put the details in a
+public issue. Ask there for a way to reach us in private.
+
+## Send a change
+
+1. For anything larger than a small fix, leave a comment in
+   [#232](https://github.com/crafter-station/Muelle/issues/232) first, so that
+   two people do not do the same work.
+2. Open the pull request against **`linux-port`**, not `main`.
+3. Windows must keep working as it does. Code for one system goes behind
+   `cfg`, and the checks run on both.
+4. Run these before you send it:
+
+```bash
+cargo fmt --all --check
+cargo clippy -p muelle-linux -p muelle-wayland -p muelle-desktop -p muelle-xdg --all-targets -- -D warnings
+cargo test -p muelle-linux -p muelle-wayland -p muelle-desktop -p muelle-xdg
+```
+
+[CONTRIBUTING.md](CONTRIBUTING.md) has the rest. A first contribution does not
+have to be perfect; we will finish it together.
+
+Questions and ideas are welcome in
+[#232](https://github.com/crafter-station/Muelle/issues/232). Thank you for
+reading, for trying it and for every bug you find.
+
+*The people working on Muelle for Linux*

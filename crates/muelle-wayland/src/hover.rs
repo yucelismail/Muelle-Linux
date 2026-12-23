@@ -96,7 +96,8 @@ impl Hover {
         }
         self.by = Some(pointer);
         self.cursor = along;
-        self.amount.target = 1.0;
+        // Where nothing grows, only the place counts.
+        self.amount.target = if reach.rise > 0.0 { 1.0 } else { 0.0 };
     }
 
     /// A pointer has left the surface, or is gone altogether.
@@ -106,6 +107,11 @@ impl Hover {
             self.by = None;
             self.amount.target = 0.0;
         }
+    }
+
+    /// Where the pointer is along the resting bar, while it is on the dock.
+    pub fn along(&self) -> Option<f32> {
+        self.by.map(|_| self.cursor)
     }
 
     pub const fn is_inside(&self) -> bool {
@@ -209,6 +215,24 @@ mod tests {
         assert!(!hover.is_inside());
         settled(&mut hover);
         assert_eq!(hover.pose(), Pose::REST);
+    }
+
+    #[test]
+    fn without_magnification_only_the_place_is_known() {
+        let still = Reach {
+            side: 0.0,
+            rise: 0.0,
+            ..REACH
+        };
+        let mut hover = Hover::default();
+        assert_eq!(hover.along(), None);
+        hover.moved(1, true, (300.0, 30.0), still);
+        assert_eq!(hover.along(), Some(300.0));
+        assert!(!hover.is_moving());
+        assert_eq!(hover.pose(), Pose::REST);
+        hover.left(1);
+        assert_eq!(hover.along(), None);
+        assert!(!hover.is_moving());
     }
 
     #[test]

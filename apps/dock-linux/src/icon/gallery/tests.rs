@@ -22,14 +22,17 @@ fn request(path: &Path, sides: Sides, stop: &AtomicBool) -> Result<Pair, Failure
     if let Ok(mut drawn) = DRAWN.lock() {
         drawn.push((path.to_owned(), sides));
     }
-    let gray = match fs::read(path)?.first() {
+    let gray = match fs::read(path).map_err(helper::Failure::from)?.first() {
         None => return Err(Failure::Refused(Refused::Broken)),
         // Nothing is wrong with the file.
-        Some(b'!') => return Err(io::Error::from(io::ErrorKind::WouldBlock).into()),
+        Some(b'!') => {
+            let error = io::Error::from(io::ErrorKind::WouldBlock);
+            return Err(helper::Failure::from(error).into());
+        }
         // Until it is stopped.
         Some(b'?') => loop {
             if stop.load(Ordering::Relaxed) {
-                return Err(Failure::Stopped);
+                return Err(helper::Failure::Stopped.into());
             }
             thread::sleep(Duration::from_millis(1));
         },

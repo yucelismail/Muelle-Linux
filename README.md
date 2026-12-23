@@ -1,3 +1,9 @@
+> [!IMPORTANT]
+> **Do you use Linux? Help us build Muelle for it.** This branch, `linux-port`,
+> is where the Linux version is made. It is not ready for daily use yet, and we
+> are looking for people to try it, report bugs and write code.
+> **[Read our letter to Linux users →](LINUX.md)**
+
 <div align="center">
   
 <img width="50%" height="617" alt="77b5777d-673c-4f5a-86d0-add3f9eb9087" src="https://github.com/user-attachments/assets/f35f4e8a-b0e3-404a-9f08-52dc8670ccde" />

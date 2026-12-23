@@ -19,7 +19,7 @@ use calloop::ping::Ping;
 use muelle_xdg::{IconDirs, IconLookup};
 
 use super::process::{Failure, Pair};
-use crate::picture::Picture;
+use crate::{helper, picture::Picture};
 
 /// Sizes that are kept, one for each scale in use; more only while docks are
 /// drawn with all of them.
@@ -389,10 +389,10 @@ impl Work {
         }
         match (self.request)(&path, self.sides, &self.stop) {
             Ok([small, large]) => Some(Picture::from_pixels((rest, small), (largest, large))),
-            Err(Failure::Stopped) => None,
+            Err(Failure::Helper(helper::Failure::Stopped)) => None,
             Err(error) => {
                 (self.log)(&format!("no icon from {}: {error}", path.display()));
-                if !matches!(error, Failure::Process(_)) {
+                if !matches!(error, Failure::Helper(helper::Failure::Process(_))) {
                     self.failed.insert(version);
                 }
                 None
