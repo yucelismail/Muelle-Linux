@@ -4,6 +4,8 @@
 
 use std::{collections::BTreeMap, num::NonZeroU64};
 
+use wayland_client::backend::ObjectId;
+
 /// Names come from other programs and are kept for as long as their window
 /// is open, so nobody may make them any longer than this. In bytes.
 const LONGEST_APP_ID: usize = 256;
@@ -22,8 +24,8 @@ pub(crate) enum Place {
     Unknown,
     /// Its middle, in the coordinates that the outputs share.
     Middle(i32, i32),
-    /// The protocol numbers of the outputs it is on.
-    On(Vec<u32>),
+    /// The outputs it is on. Not their protocol numbers, which come again.
+    On(Vec<ObjectId>),
 }
 
 /// The part of `Window` that is on or off.
@@ -78,9 +80,10 @@ pub struct News {
     /// Apart from the rest, because some programs change it all the time and
     /// the dock does not show it.
     pub retitled: bool,
-    /// `Windows::order` is another one.
+    /// `Windows::order` is another one. Not told with the first list, nor
+    /// when a window only left it.
     pub reordered: bool,
-    /// The user is on another virtual desktop.
+    /// The user is on another virtual desktop. Not told with the first list.
     pub desktop: bool,
 }
 
@@ -96,6 +99,8 @@ pub(crate) struct Model {
     last: u64,
     /// From back to front.
     order: Vec<WindowId>,
+    /// What `order()` was when `take_news` last looked.
+    told_order: Vec<WindowId>,
     desktop: Option<String>,
     listed: bool,
     news: News,
@@ -130,6 +135,7 @@ impl Model {
             return;
         };
         self.order.retain(|other| *other != id);
+        self.told_order.retain(|other| *other != id);
         if entry.told {
             self.news.closed.push(id);
         }
@@ -265,7 +271,8 @@ impl Model {
         if !self.listed {
             return None;
         }
-        if std::mem::take(&mut self.touched) {
+        let touched = std::mem::take(&mut self.touched);
+        if touched {
             for (&id, entry) in &mut self.entries {
                 if std::mem::take(&mut entry.moved) {
                     let outputs = outputs(&entry.place);
@@ -282,6 +289,15 @@ impl Model {
                 }
                 entry.told = shows;
             }
+        }
+        if touched || self.news.reordered {
+            // Panels and the like also have a place in it.
+            let order: Vec<_> = self.order().collect();
+            self.news.reordered = order != self.told_order;
+            self.told_order = order;
+        }
+        if self.news.first {
+            (self.news.reordered, self.news.desktop) = (false, false);
         }
         let news = std::mem::take(&mut self.news);
         (!news.is_empty()).then_some(news)
@@ -401,6 +417,7 @@ mod tests {
         model.set_state(id, State::default(), true);
         assert_eq!(model.take_news(nowhere), None);
         model.raise(id);
+        assert_eq!(model.take_news(nowhere), None, "nobody sees its place");
         assert_eq!(model.order().count(), 0);
         model.set_state(id, State::default(), false);
         assert_eq!(model.take_news(nowhere).expect("shown").opened, [id]);
@@ -499,6 +516,22 @@ mod tests {
         model.set_order(vec![a, b]);
         assert_eq!(model.take_news(nowhere), None);
         assert_eq!(model.order().collect::<Vec<_>>(), [a]);
+    }
+
+    #[test]
+    fn the_first_list_comes_without_other_news() {
+        let mut model = Model::default();
+        let id = open(&mut model, "a");
+        model.raise(id);
+        model.set_desktop(Some("1".into()));
+        model.set_listed();
+        let first = News {
+            first: true,
+            opened: vec![id],
+            ..News::default()
+        };
+        assert_eq!(model.take_news(nowhere), Some(first));
+        assert_eq!(model.take_news(nowhere), None);
     }
 
     #[test]

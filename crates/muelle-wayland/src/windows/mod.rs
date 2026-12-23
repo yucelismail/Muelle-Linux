@@ -150,7 +150,13 @@ impl Windows {
     pub fn activate(&self, id: WindowId, seat: &WlSeat) {
         match self.handles.get(&id) {
             Some(Handle::Plasma(window)) => plasma::activate(window),
-            Some(Handle::Wlr(window)) => window.activate(seat),
+            Some(Handle::Wlr(window)) => {
+                // Its protocol does not say that `activate` restores.
+                if self.get(id).is_some_and(|window| window.state.minimized) {
+                    window.unset_minimized();
+                }
+                window.activate(seat);
+            }
             None => {}
         }
     }
@@ -185,13 +191,12 @@ impl Windows {
         self.model.outputs_changed();
     }
 
-    /// The number of its object may come again for another output.
     pub(crate) fn output_gone(&mut self, output: &WlOutput) {
-        let number = output.id().protocol_id();
+        let gone = output.id();
         for &id in self.handles.keys() {
             self.model.set_place(id, |place| {
                 if let Place::On(outputs) = place {
-                    outputs.retain(|other| *other != number);
+                    outputs.retain(|other| *other != gone);
                 }
             });
         }
@@ -208,7 +213,7 @@ impl Windows {
 fn names(place: &Place, outputs: &OutputState) -> Vec<String> {
     let on = |output: &WlOutput| match place {
         Place::Unknown => false,
-        Place::On(numbers) => numbers.contains(&output.id().protocol_id()),
+        Place::On(outputs) => outputs.contains(&output.id()),
         Place::Middle(x, y) => outputs.info(output).is_some_and(|info| {
             info.logical_position
                 .zip(info.logical_size)
