@@ -180,6 +180,26 @@ fn an_app_without_its_program_does_not_push_out_a_recent_one() {
 }
 
 #[test]
+fn a_helper_is_shown_but_not_remembered() {
+    let mut apps = apps("A", "B");
+    if let Some(app) = apps.catalog.apps.get_mut("C") {
+        app.lasting = false;
+    }
+    open(&mut apps, &["C"]);
+    assert_eq!(shown(&apps), "A|C.|B");
+    open(&mut apps, &[]);
+    assert_eq!(shown(&apps), "A|B");
+}
+
+#[test]
+fn recent_apps_that_are_gone_take_no_place() {
+    let mut apps = apps("A", "xBC");
+    open(&mut apps, &["D"]);
+    open(&mut apps, &[]);
+    assert_eq!(shown(&apps), "A|DBC");
+}
+
+#[test]
 fn the_first_drawing_has_what_comes_from_a_broken_group_and_the_recent_ones() {
     let mut config = config("Ag", "B");
     config.pinned.pop();

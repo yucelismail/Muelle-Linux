@@ -174,12 +174,9 @@ impl Live {
             let apps = self.apps.borrow();
             let (mut gallery, mut store) = (self.gallery.borrow_mut(), self.store.borrow_mut());
             gallery.set_icons(apps.icons());
+            // The drawing that follows has the new ones drawn.
             store.set_names(apps.names());
             store.next_turn();
-            // Otherwise it starts when the last icon is there.
-            if gallery.is_idle() {
-                store.start_next();
-            }
             drop((gallery, store));
             self.tidy_later();
         }
@@ -247,12 +244,16 @@ fn show_icons(
     event_loop
         .handle()
         .insert_source(pinged, move |(), (), shell| {
-            if live.gallery.borrow_mut().take_news() {
+            let changed = live.gallery.borrow_mut().take_news();
+            if changed {
                 live.store.borrow_mut().next_turn();
                 shell.redraw();
             }
             if live.gallery.borrow().is_idle() {
-                live.store.borrow_mut().start_next();
+                // Otherwise the drawing does it, if no icon is missing then.
+                if !changed {
+                    live.store.borrow_mut().start_next();
+                }
                 live.tidy_later();
             }
         })

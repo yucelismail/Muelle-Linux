@@ -49,7 +49,7 @@ app green '#0f0' StartupWMClass=GreenClass
 # What a window without an app gets.
 app application-x-executable '#f0f'
 rm "$DATA/applications/application-x-executable.desktop"
-for number in {0..99}; do app "many$number" '#0ff'; done
+for ((number = 0; number < 100 || number < 50 * ROUNDS; number++)); do app "many$number" '#0ff'; done
 
 # What the dock shows, from left to right: colors, `.` after one with a dot,
 # and `|` for a separator.
@@ -140,6 +140,14 @@ rests() { quiet_for 1.8; }
 # For a hundred processes one after the other.
 eventually_slowly() { eventually "$@" || eventually "$@" || eventually "$@"; }
 
+# Nothing moves any more, and what was new has its label.
+still() {
+  quiet_for 0.8
+  # shellcheck disable=SC2329 # called by eventually
+  stays() { picture still && sleep 0.3 && same_as still; }
+  eventually stays || fail "the dock does not stand still"
+}
+
 in_order() { # apps, each of whose windows is on the screen before the next one
   local app
   for app in "$@"; do
@@ -220,11 +228,16 @@ grep -q '^.*installed apps: ' "$LOG" || fail "the apps were not read"
 begin "one more window of an open app changes nothing"
 quiet_for 0.6
 before=$(drawn)
+of_blue() { # how many windows
+  [[ $KIND == kwin || $(ipc -t get_tree | grep -c '"app_id": "blue"') == "$1" ]]
+}
 tell "open blue"
+eventually of_blue 2 || fail "there is no second window"
 sleep 0.5
 shows "red. yellow | blue."
 # Of a program with two windows one may go.
 tell "close blue"
+eventually of_blue 1 || fail "the second window stays"
 sleep 0.5
 shows "red. yellow | blue."
 [[ $(drawn) == "$before" ]] || fail "$(($(drawn) - before)) drawings"
@@ -288,15 +301,18 @@ fi
 if [[ $KIND == sway ]]; then
   begin "the pointer rests on the dock while apps come and go"
   # In the middle, where the bar stays below it.
+  still
+  picture before
   pointer move 640 680
-  sleep 0.6
+  still
+  differs_from before || fail "nothing is larger under the pointer"
   same_when_it_comes_again() { # what the dock shows
-    quiet_for 0.8
+    still
     picture rests
     away
     shows "$1"
     pointer move 640 680
-    sleep 0.6
+    still
     same_as rests || { cp "$WORK/rests.ppm" "$WORK/now.ppm" ${LOGS:+"$LOGS"} && false; } || fail "it looks different once the pointer comes again"
   }
   tell "open odd"
@@ -307,14 +323,17 @@ if [[ $KIND == sway ]]; then
   # The end of the bar goes from under it.
   tell "open odd" "open odder" "open oddest"
   shows "red. yellow | blue. program. program. program. | green"
+  still
+  picture before
   pointer move 880 680
-  sleep 0.6
+  still
+  differs_from before || fail "nothing is larger under the pointer"
   tell "close odd" "close odder" "close oddest" "close blue"
   # No longer larger there either.
-  quiet_for 0.8
+  still
   picture left
   away
-  sleep 0.6
+  still
   same_as left || fail "it stays large although the pointer is no longer on it"
   shows "red. yellow | blue green"
 
@@ -374,10 +393,16 @@ start_dock "$(pins red)"
 expect 1 shown
 kept=()
 for ((round = 0; round < ROUNDS; round++)); do
-  tell "${opens[@]:0:50}"
-  eventually_slowly grep -q 'icons shown: 51 of 51' "$LOG" || fail "not all icons are there"
-  eventually grep -q 'labels ready: 51 of 51' "$LOG" || fail "not all names are there"
-  tell "${closes[@]:0:50}"
+  # Others each time: the same ones would hide that they are kept. Three of
+  # the round before are still there as the last used ones.
+  opens=() closes=() all=$((round == 0 ? 51 : 54))
+  for ((number = 50 * round; number < 50 * round + 50; number++)); do
+    opens+=("open many$number") closes+=("close many$number")
+  done
+  tell "${opens[@]}"
+  eventually_slowly grep -q "icons shown: $all of $all" "$LOG" || fail "not all icons are there"
+  eventually grep -q "labels ready: $all of $all" "$LOG" || fail "not all names are there"
+  tell "${closes[@]}"
   shows "red. | many many many"
   rests
   read -r private _ files threads <<<"$(held)"
@@ -388,11 +413,11 @@ for ((round = 0; round < ROUNDS; round++)); do
   : >"$LOG"
 done
 echo "  KiB after each round: ${kept[*]}; $first_threads threads, $first_files files"
-# The first round fills what is kept for later ones. After that it still grows
-# by some 200 KiB, and no more even after 60 rounds. A dock that kept the
-# pictures of closed apps would grow by 460 with each.
+# The first round fills what is kept for later ones. After that it grows by
+# some 100 KiB. A dock that kept the pictures and labels of closed apps grows
+# by some 160 with each.
 grown=$((kept[ROUNDS - 1] - kept[1]))
-((grown <= 400)) || fail "$grown KiB more"
+((grown <= 300)) || fail "$grown KiB more"
 stop_dock
 kill "$WINDOWS"
 

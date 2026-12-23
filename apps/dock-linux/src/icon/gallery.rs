@@ -178,15 +178,14 @@ impl Gallery {
         self.start_next();
     }
 
-    /// Other icons are in the dock now. Only the pictures of new ones are
-    /// drawn; those of icons that are gone go as well.
+    /// Other icons are in the dock now. The next drawing asks for the pictures
+    /// of new ones, since only then the size for them is known; those of icons that are gone go as well.
     pub fn set_icons(&mut self, icons: Vec<Arc<str>>) {
         self.icons = icons;
         self.turn += 1;
         for set in &mut self.sets {
             set.pictures.retain(|icon, _| self.icons.contains(icon));
         }
-        self.start_next();
     }
 
     /// Whether no app has an icon to look for.
@@ -205,6 +204,9 @@ impl Gallery {
         if let Some(set) = self.sets.iter_mut().find(|set| set.sides == sides) {
             set.round = self.round;
             set.turn = self.turn;
+            if self.running.is_none() && self.icons.iter().any(|icon| set.lacks(icon)) {
+                self.start(sides);
+            }
             return;
         }
         let sets = self.sets.iter().enumerate();
@@ -228,7 +230,9 @@ impl Gallery {
             turn: self.turn,
             pictures: HashMap::new(),
         });
-        self.start_next();
+        if self.running.is_none() {
+            self.start(sides);
+        }
         if !std::mem::replace(&mut self.waited, true) {
             let deadline = Instant::now() + FIRST_WAIT;
             while self.running.is_some()
@@ -316,7 +320,10 @@ impl Gallery {
                 if let Some(running) = self.running.take() {
                     let _ = running.thread.join();
                 }
-                self.start_next();
+                // Otherwise every dock is drawn now, and asks for what it lacks.
+                if !wanted {
+                    self.start_next();
+                }
                 wanted
             }
         }
@@ -358,7 +365,15 @@ impl Gallery {
         let lacks = |set: &Set| icons.iter().any(|icon| set.lacks(icon));
         self.sets
             .retain(|set| set.round + LATE >= round || !lacks(set));
-        let Some(set) = self.sets.iter().find(|set| lacks(set)) else {
+        if let Some(set) = self.sets.iter().rev().find(|set| lacks(set)) {
+            self.start(set.sides);
+        }
+    }
+
+    /// Has what this size lacks drawn. Nothing else may be on its way.
+    fn start(&mut self, sides: Sides) {
+        let icons = &self.icons;
+        let Some(set) = self.sets.iter().find(|set| set.sides == sides) else {
             return;
         };
         let missing = icons.iter().filter(|icon| set.lacks(icon));

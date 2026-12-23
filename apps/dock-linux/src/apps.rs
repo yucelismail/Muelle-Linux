@@ -45,6 +45,8 @@ struct App {
     name: Arc<str>,
     /// Whether its program is there.
     installed: bool,
+    /// Not a mere helper of another one, as the menu does not show it either.
+    lasting: bool,
 }
 
 impl App {
@@ -53,6 +55,7 @@ impl App {
             icon: entry.icon.as_deref().map(Into::into),
             name: name::shown(&entry.name, id).into(),
             installed: entry.is_installed(path),
+            lasting: !entry.no_display,
         }
     }
 }
@@ -175,6 +178,12 @@ impl Apps {
     /// `follow` then takes what has changed.
     pub fn set_catalog(&mut self, catalog: Catalog) {
         self.catalog = catalog;
+        // They would take the place of those that can be shown.
+        for id in self.roster.recent().to_vec() {
+            if !self.catalog.apps.get(&id).is_some_and(|app| app.installed) {
+                self.roster.forget_recent(&id);
+            }
+        }
     }
 
     /// All apps cannot be known: windows are shown without.
@@ -195,7 +204,9 @@ impl Apps {
         let known = &self.catalog.apps;
         self.roster
             .sync_with_recent(owners.iter().map(String::as_str), |id| {
-                known.get(id).is_some_and(|app| app.installed)
+                known
+                    .get(id)
+                    .is_some_and(|app| app.installed && app.lasting)
             });
         let list = self.listed();
         let changed = self.list != list;

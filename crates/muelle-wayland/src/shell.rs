@@ -251,6 +251,13 @@ struct Told {
     blur: Option<(Vec<Area>, u64)>,
 }
 
+#[derive(Clone, Copy)]
+struct Missed {
+    pointer: u32,
+    entered: bool,
+    at: (f64, f64),
+}
+
 struct Dock {
     /// These three go before the surface they belong to.
     label: Option<Label>,
@@ -287,6 +294,9 @@ struct Dock {
     ring: Option<Ring>,
     told: Told,
     hover: Hover,
+    /// The pointer that came or moved between two sizes, and where: it may rest
+    /// there, and nothing more be heard of it.
+    missed: Option<Missed>,
     /// The pointer has moved since the last drawing.
     moved: bool,
     /// The same for `Frames`, which measures how long that is.
@@ -606,17 +616,48 @@ impl Shell {
         surface: &WlSurface,
         pointer: u32,
         entered: bool,
-        (x, y): (f64, f64),
+        at: (f64, f64),
     ) {
         let Some(index) = self.index_of(surface) else {
             return;
         };
         let dock = &mut self.docks[index];
-        // Between two sizes nobody knows which one this place is for. The next
-        // motion, or the compositor's look at the new surface, tells more.
+        // Between two sizes nobody knows which one this place is for.
         if dock.phase != Phase::Ready || dock.drawn.is_none_or(|drawn| drawn.size != dock.size) {
+            let before = dock.missed.filter(|missed| missed.pointer == pointer);
+            dock.missed = Some(Missed {
+                pointer,
+                entered: entered || before.is_some_and(|missed| missed.entered),
+                at,
+            });
             return;
         }
+        dock.missed = None;
+        self.point(index, pointer, entered, at);
+    }
+
+    /// Once the new size is there: a pointer that is on the dock keeps its
+    /// place, but one that came meanwhile would be lost. Returns whether there
+    /// is one.
+    fn catch_up(&mut self, index: usize) -> bool {
+        let dock = &mut self.docks[index];
+        if dock.phase != Phase::Ready || dock.drawn.is_none_or(|drawn| drawn.size != dock.size) {
+            return false;
+        }
+        let missed = dock.missed.take().filter(|_| !dock.hover.is_inside());
+        if let Some(Missed {
+            pointer,
+            entered,
+            at,
+        }) = missed
+        {
+            self.point(index, pointer, entered, at);
+        }
+        self.docks[index].hover.is_inside() && missed.is_some()
+    }
+
+    fn point(&mut self, index: usize, pointer: u32, entered: bool, (x, y): (f64, f64)) {
+        let dock = &mut self.docks[index];
         let geometry = &dock.geometry;
         let bar = geometry.bar(dock.size);
         let (_, thickness) = oriented(geometry.edge(), bar.width, bar.height);
@@ -640,6 +681,9 @@ impl Shell {
         for dock in &mut self.docks {
             let before = dock.hover.along();
             dock.hover.left(pointer);
+            if dock.missed.is_some_and(|missed| missed.pointer == pointer) {
+                dock.missed = None;
+            }
             if dock.hover.along() != before {
                 dock.motion.came();
             }
@@ -815,6 +859,7 @@ impl Shell {
             ring: None,
             told: Told::default(),
             hover: Hover::default(),
+            missed: None,
             moved: false,
             motion: Motion::new(),
             clock: None,
@@ -937,6 +982,9 @@ impl Shell {
                 && self.docks[index].relabels(self.label_version, &mut *self.options.labels);
             if draws || relabels {
                 self.draw_or_fail(index);
+                if self.catch_up(index) && self.docks[index].animates() {
+                    self.draw_or_fail(index);
+                }
             } else if !self.docks[index].waiting {
                 self.docks[index].motion.forget();
             }

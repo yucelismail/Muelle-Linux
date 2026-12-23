@@ -397,6 +397,9 @@ fn only_a_new_icon_is_drawn_and_one_that_is_gone_goes() -> TestResult {
     gallery.set_icons(named(&["c", "a", "bad"]));
     assert_eq!(seen(&gallery, "a", SMALL), Some(b'A'), "not kept");
     assert_eq!(seen(&gallery, "b", SMALL), None);
+    // The new one makes the dock change its size.
+    assert!(gallery.is_idle(), "drawn in a size of before");
+    gallery.need(SMALL);
     assert!(until(&mut gallery, &[SMALL], Gallery::is_idle));
     assert_eq!(seen(&gallery, "c", SMALL), Some(b'C'));
     for name in ["a", "b", "c", "bad"] {
@@ -404,6 +407,7 @@ fn only_a_new_icon_is_drawn_and_one_that_is_gone_goes() -> TestResult {
     }
     assert_eq!(gallery.sets[0].pictures.len(), 3);
     gallery.set_icons(named(&["a"]));
+    gallery.need(SMALL);
     assert!(gallery.is_idle(), "nothing is new");
     Ok(())
 }

@@ -238,6 +238,8 @@ fn each_if_crashed(
                 match draw(name) {
                     Ok(text) => texts.extend(text),
                     Err(failure) if failure.is_crash() => texts.push(None),
+                    // The time may be over; what is there is there.
+                    Err(_) if texts.iter().any(Option::is_some) => break,
                     Err(failure) => return Err(failure),
                 }
             }
