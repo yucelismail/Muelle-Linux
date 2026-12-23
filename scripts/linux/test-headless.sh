@@ -106,6 +106,42 @@ FIRST=$(outputs)
 expect "${BAR}x${BAR}+$(((W - BAR) / 2))+$((H - BAR - GAP))" bar "$FIRST"
 stop_dock
 
+begin "an output comes and goes 20 times: nothing piles up"
+mkdir -p "$WORK/home/applications"
+for id in one two three; do
+  printf '%s\n' '[Desktop Entry]' Type=Application "Name=$id" Exec=true >"$WORK/home/applications/$id.desktop"
+done
+# At a scale of its own, for which icons and labels are drawn anew.
+come_and_go() { # times
+  local count second
+  for _ in $(seq "$1"); do
+    count=$(shown)
+    ipc create_output >/dev/null
+    eventually two_outputs || fail "no second output"
+    second=$(outputs | tr ' ' '\n' | grep -vx "$FIRST")
+    ipc output "$second" scale 1.25 >/dev/null
+    expect $((count + 1)) shown
+    ipc output "$second" unplug >/dev/null
+    expect "$FIRST" outputs
+  done
+  # Longer than what is no longer used is kept.
+  sleep 1.5
+}
+start_dock '{"dockAllDisplays": true, "pinned": ["one.desktop", "two.desktop", "three.desktop"]}'
+expect 1 shown
+come_and_go 3
+before=$(held)
+come_and_go 20
+after=$(held)
+echo "  private KiB, shm KiB, files, threads: $before, then $after"
+# shellcheck disable=SC2086 # four numbers each
+python3 - $before $after <<'PY' || fail "$before, then $after"
+import sys
+before, after = [list(map(int, sys.argv[i:i + 4])) for i in (1, 5)]
+sys.exit(not (after[0] <= before[0] + 256 and after[1:] == before[1:]))
+PY
+stop_dock
+
 begin "one dock: it moves when its output goes away"
 ipc create_output >/dev/null
 eventually two_outputs || fail "no second output"
