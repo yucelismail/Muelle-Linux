@@ -173,11 +173,10 @@ fn store(event_loop: &EventLoop<'static, Shell>, names: Vec<String>) -> Result<R
     event_loop
         .handle()
         .insert_source(pinged, move |(), (), shell| {
-            let mut store = news.borrow_mut();
-            if store.take_news() {
+            if news.borrow_mut().take_news() {
                 shell.relabel();
             }
-            store.start_next();
+            news.borrow_mut().start_next();
         })
         .map_err(|error| anyhow!("cannot watch for labels: {error}"))?;
     Ok(store)

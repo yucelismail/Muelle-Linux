@@ -313,7 +313,9 @@ impl Dock {
     fn label(&self, version: u64, labels: &mut dyn Labels) -> Option<Shown> {
         let drawn = self.drawn.as_ref()?;
         let item = self.geometry.icon_at(drawn.pose, self.hover.along()?)?;
-        let plate = labels.plate(item, drawn.scale.in_120ths())?;
+        let plate = labels.plate(item, drawn.scale.in_120ths());
+        // There is no surface without a size.
+        let plate = plate.filter(|&(width, height)| width > 0 && height > 0)?;
         let placed = placed(&self.geometry, drawn.size, drawn.scale, drawn.pose);
         let &(_, icon) = placed.items.get(item)?;
         let room = label::Room {
@@ -847,6 +849,7 @@ impl Shell {
                 continue;
             }
             let draws = (dock.due || dock.animates()) && !self.held();
+            // Not held: this takes a dock that has been drawn.
             let relabels = self.capabilities.subcompositor.is_some()
                 && self.docks[index].relabels(self.label_version, &mut *self.options.labels);
             if draws || relabels {
