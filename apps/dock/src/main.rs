@@ -37,6 +37,8 @@ mod dock_notice;
 #[cfg(windows)]
 mod dock_popup;
 #[cfg(windows)]
+mod dock_quote;
+#[cfg(windows)]
 mod dock_shelf;
 #[cfg(windows)]
 mod dock_status;
@@ -74,6 +76,8 @@ mod moments;
 mod multi_window_view;
 #[cfg(windows)]
 mod overlays;
+#[cfg(windows)]
+mod quote;
 #[cfg(windows)]
 mod recovery;
 #[cfg(windows)]
