@@ -312,7 +312,8 @@ impl Dock {
         if geometry != self.geometry {
             // The pointer rests while the bar changes around its middle.
             let earlier = geometry.middle() - self.geometry.middle();
-            self.hover.refit(earlier, &geometry.reach());
+            let thicker = geometry.thickness() - self.geometry.thickness();
+            self.hover.refit((earlier, thicker), &geometry.reach());
         }
         self.geometry = geometry;
         self.fitted = self.room;
@@ -507,6 +508,8 @@ impl Shell {
         shell.log(&format!("windows: {}", shell.windows.protocol()));
         shell.started = true;
         shell.add_missing(None);
+        // Before that source, so that reading from the socket counts.
+        shell.frames.watch(handle)?;
         WaylandSource::new(connection, queue)
             .insert(handle.clone())
             .map_err(|error| Error::Loop(error.error))?;
@@ -518,7 +521,6 @@ impl Shell {
     pub fn run(mut self, event_loop: &mut EventLoop<'static, Self>) -> Result<(), Error> {
         // What came while connecting: without an output nothing may follow.
         self.settle();
-        self.frames.watch(&self.handle)?;
         while !self.stopping {
             if let Err(error) = event_loop.dispatch(None, &mut self) {
                 return match self.connection.backend().last_error() {
@@ -532,7 +534,9 @@ impl Shell {
             }
             self.settle();
             self.frames.end();
-            self.frames.slept();
+            if !self.stopping {
+                self.frames.slept();
+            }
         }
         self.docks.clear();
         let reports = [
@@ -608,6 +612,11 @@ impl Shell {
             return;
         };
         let dock = &mut self.docks[index];
+        // Between two sizes nobody knows which one this place is for. The next
+        // motion, or the compositor's look at the new surface, tells more.
+        if dock.phase != Phase::Ready || dock.drawn.is_none_or(|drawn| drawn.size != dock.size) {
+            return;
+        }
         let geometry = &dock.geometry;
         let bar = geometry.bar(dock.size);
         let (_, thickness) = oriented(geometry.edge(), bar.width, bar.height);
@@ -905,17 +914,7 @@ impl Shell {
             if dock.probe.is_some() || dock.phase == Phase::Probing {
                 continue;
             }
-            let rearranged = dock.arrangement != self.arrangement;
-            if rearranged {
-                let name = self.output_name(self.docks[index].output.as_ref());
-                let placement = (self.options.placement)(name.as_deref());
-                let dock = &mut self.docks[index];
-                dock.placement = Placement {
-                    edge: dock.placement.edge,
-                    ..placement
-                };
-                dock.arrangement = self.arrangement;
-            }
+            let rearranged = self.arrange(index);
             let dock = &mut self.docks[index];
             if rearranged || dock.room != dock.fitted {
                 let wanted = dock.wanted();
@@ -944,6 +943,23 @@ impl Shell {
         }
     }
 
+    /// Asks for the placement of this dock again if it is no longer the one of
+    /// `rearrange`. Returns whether it did.
+    fn arrange(&mut self, index: usize) -> bool {
+        if self.docks[index].arrangement == self.arrangement {
+            return false;
+        }
+        let name = self.output_name(self.docks[index].output.as_ref());
+        let placement = (self.options.placement)(name.as_deref());
+        let dock = &mut self.docks[index];
+        dock.placement = Placement {
+            edge: dock.placement.edge,
+            ..placement
+        };
+        dock.arrangement = self.arrangement;
+        true
+    }
+
     fn put_back_later(&mut self, closed: &Dock) {
         if self.stopping || self.retry_timer.is_some() {
             return;
@@ -966,27 +982,29 @@ impl Shell {
 
     /// The compositor's answer to a requested size, or a size of its own.
     fn configured(&mut self, index: usize, size: (u32, u32)) {
+        if self.docks[index].phase == Phase::Probing {
+            // Windows may have come before the answer.
+            self.arrange(index);
+            let dock = &mut self.docks[index];
+            dock.room.span = spanned(dock.placement.edge, size);
+            dock.request(&self.connection, &self.qh);
+            return;
+        }
         let dock = &mut self.docks[index];
-        match dock.phase {
-            Phase::Probing => {
-                dock.room.span = spanned(dock.placement.edge, size);
-                dock.request(&self.connection, &self.qh);
+        let pick = |configured, requested| {
+            if configured == 0 {
+                requested
+            } else {
+                configured
             }
-            // The answer to an older request. The next commit confirms it.
-            Phase::Requested(_) => {}
-            Phase::Sizing | Phase::Ready => {
-                let pick = |configured, requested| {
-                    if configured == 0 {
-                        requested
-                    } else {
-                        configured
-                    }
-                };
-                let requested = dock.geometry.size;
-                dock.size = (pick(size.0, requested.0), pick(size.1, requested.1));
-                dock.phase = Phase::Ready;
-                dock.due = true;
-            }
+        };
+        let requested = dock.geometry.size;
+        dock.size = (pick(size.0, requested.0), pick(size.1, requested.1));
+        // The answer to an older request is not drawn: the next commit confirms
+        // it. But it counts: a newer request for that size gets no other.
+        if !matches!(dock.phase, Phase::Requested(_)) {
+            dock.phase = Phase::Ready;
+            dock.due = true;
         }
     }
 

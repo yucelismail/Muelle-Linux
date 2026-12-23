@@ -139,6 +139,11 @@ impl Geometry {
         (along / 2).saturating_sub(start) as f32
     }
 
+    /// Of the bar at rest.
+    pub const fn thickness(&self) -> f32 {
+        self.thickness as f32
+    }
+
     pub fn reach(&self) -> Reach {
         let (rest, largest) = self.icon_sides();
         Reach {

@@ -56,7 +56,7 @@ fn all() -> Catalog {
 
 fn start(config: &Config) -> Apps {
     let find = |id: &str| entry(id).filter(|_| id != "x");
-    Apps::new(config, Catalog::pinned(&config.pinned, path(), find))
+    Apps::new(config, path(), find)
 }
 
 /// With all apps known.
@@ -152,7 +152,7 @@ fn the_settings_decide_what_is_shown() {
 fn windows_wait_until_all_apps_are_known() {
     let mut apps = start(&config("A", "E"));
     assert!(!open(&mut apps, &["A", "B"]));
-    assert_eq!(shown(&apps), "A");
+    assert_eq!(shown(&apps), "A|E");
     apps.set_catalog(all());
     assert!(open(&mut apps, &["A", "B"]));
     assert_eq!(shown(&apps), "A.|B.|E");
@@ -168,6 +168,24 @@ fn without_a_list_of_all_apps_windows_are_shown_all_the_same() {
     apps.give_up();
     open(&mut apps, &["B"]);
     assert_eq!(shown(&apps), "A|B.");
+}
+
+#[test]
+fn an_app_without_its_program_does_not_push_out_a_recent_one() {
+    let mut apps = apps("A", "BCD");
+    open(&mut apps, &["b"]);
+    assert_eq!(shown(&apps), "A|b.|BCD");
+    open(&mut apps, &[]);
+    assert_eq!(shown(&apps), "A|BCD");
+}
+
+#[test]
+fn the_first_drawing_has_what_comes_from_a_broken_group_and_the_recent_ones() {
+    let mut config = config("Ag", "B");
+    config.pinned.pop();
+    let apps = start(&config);
+    assert_eq!(shown(&apps), "AYZ|B");
+    assert!(apps.hidden().is_empty());
 }
 
 #[test]

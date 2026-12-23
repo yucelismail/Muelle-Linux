@@ -68,14 +68,14 @@ pub struct Catalog {
 }
 
 impl Catalog {
-    /// Only the pinned apps, for the first drawing.
-    pub fn pinned(
-        pinned: &[String],
+    /// Only these apps, for the first drawing.
+    fn of<'a>(
+        ids: impl Iterator<Item = &'a String>,
         path: &OsStr,
         find: impl Fn(&str) -> Option<DesktopEntry>,
     ) -> Self {
         let mut apps = HashMap::new();
-        for id in pinned {
+        for id in ids {
             if !is_separator_id(id)
                 && !is_group_id(id)
                 && !apps.contains_key(id)
@@ -150,14 +150,19 @@ pub struct Apps {
 }
 
 impl Apps {
-    pub fn new(config: &Config, catalog: Catalog) -> Self {
+    /// With the apps that `find` reads. Until `set_catalog` no other is known.
+    pub fn new(config: &Config, path: &OsStr, find: impl Fn(&str) -> Option<DesktopEntry>) -> Self {
         let groups = config.groups.iter().map(|group| Group {
             id: group.id.clone(),
             apps: group.apps.clone(),
         });
+        // Which may pin apps of a group that is not whole.
+        let roster =
+            Roster::new(config.pinned.clone(), config.recent.clone()).with_groups(groups.collect());
+        let recent = roster.recent().iter().filter(|_| config.show_recents);
+        let catalog = Catalog::of(roster.pinned().iter().chain(recent), path, find);
         let mut apps = Self {
-            roster: Roster::new(config.pinned.clone(), config.recent.clone())
-                .with_groups(groups.collect()),
+            roster,
             catalog,
             show_recents: config.show_recents,
             separate_pinned: config.separate_pinned,
@@ -190,7 +195,7 @@ impl Apps {
         let known = &self.catalog.apps;
         self.roster
             .sync_with_recent(owners.iter().map(String::as_str), |id| {
-                known.contains_key(id)
+                known.get(id).is_some_and(|app| app.installed)
             });
         let list = self.listed();
         let changed = self.list != list;

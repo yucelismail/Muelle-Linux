@@ -76,6 +76,8 @@ struct Set {
     sides: Sides,
     /// When a dock was last drawn with it.
     round: u64,
+    /// The same, in turns.
+    turn: u64,
     /// By the name of the icon.
     pictures: HashMap<Arc<str>, Drawn>,
 }
@@ -120,6 +122,9 @@ pub struct Gallery {
     sets: Vec<Set>,
     /// Counts how often all docks had to be drawn again.
     round: u64,
+    /// Those and the lists of icons: each has every dock drawn, but only
+    /// pictures may push out a size that is late.
+    turn: u64,
     running: Option<Running>,
     /// Files that are not tried again.
     failed: HashSet<Version>,
@@ -147,6 +152,7 @@ impl Gallery {
             log,
             sets: Vec::new(),
             round: 0,
+            turn: 0,
             running: None,
             failed: HashSet::new(),
             waited: false,
@@ -176,6 +182,7 @@ impl Gallery {
     /// drawn; those of icons that are gone go as well.
     pub fn set_icons(&mut self, icons: Vec<Arc<str>>) {
         self.icons = icons;
+        self.turn += 1;
         for set in &mut self.sets {
             set.pictures.retain(|icon, _| self.icons.contains(icon));
         }
@@ -191,10 +198,13 @@ impl Gallery {
     /// time this waits a moment for them.
     pub fn need(&mut self, sides: Sides) {
         if self.is_empty() {
+            // The first app that opens must not hold up a dock that is there.
+            self.waited = true;
             return;
         }
         if let Some(set) = self.sets.iter_mut().find(|set| set.sides == sides) {
             set.round = self.round;
+            set.turn = self.turn;
             return;
         }
         let sets = self.sets.iter().enumerate();
@@ -215,6 +225,7 @@ impl Gallery {
         self.sets.push(Set {
             sides,
             round: self.round,
+            turn: self.turn,
             pictures: HashMap::new(),
         });
         self.start_next();
@@ -260,6 +271,7 @@ impl Gallery {
                 self.stop();
             }
             self.round += 1;
+            self.turn += 1;
         }
         changed
     }
@@ -310,8 +322,8 @@ impl Gallery {
         }
     }
 
-    pub fn round(&self) -> u64 {
-        self.round
+    pub fn turn(&self) -> u64 {
+        self.turn
     }
 
     /// Whether nothing is on its way.
@@ -319,13 +331,15 @@ impl Gallery {
         self.running.is_none()
     }
 
-    /// Lets go of the sizes no dock was drawn with since the last pictures
-    /// came, which was in this round. For a while after that, because a drawing
-    /// may have to wait; when others have come since, it is too early again.
-    pub fn forget_unused(&mut self, round: u64) {
-        if self.is_idle() && self.round == round {
-            self.sets.retain(|set| set.round == round);
+    /// Lets go of the sizes no dock was drawn with in this turn. Called a while
+    /// after it began, because a drawing may have to wait; when another one has
+    /// begun since, it is too early again. Returns whether it was not.
+    pub fn forget_unused(&mut self, turn: u64) -> bool {
+        let rests = self.is_idle() && self.turn == turn;
+        if rests {
+            self.sets.retain(|set| set.turn == turn);
         }
+        rests
     }
 
     fn stop(&self) {

@@ -121,8 +121,34 @@ tell() { # commands, each one argument
 width() { grep -oE '[0-9]+x[0-9]+ at' "$LOG" | tail -n 1 | cut -dx -f1; }
 drawn() { grep -cE 'dock (shown|redrawn)' "$LOG" || true; }
 
+# Until the dock has logged nothing for this long: then all pictures have come.
+quiet_for() { # seconds
+  local before now
+  before=$(wc -c <"$LOG")
+  for _ in {1..40}; do
+    sleep "$1"
+    now=$(wc -c <"$LOG")
+    [[ $now == "$before" ]] && return
+    before=$now
+  done
+  fail "the dock does not come to rest"
+}
+
 # A second after the last picture the dock lets go of sizes it no longer uses.
-rests() { sleep 1.5; }
+rests() { quiet_for 1.8; }
+
+# For a hundred processes one after the other.
+eventually_slowly() { eventually "$@" || eventually "$@" || eventually "$@"; }
+
+in_order() { # apps, each of whose windows is on the screen before the next one
+  local app
+  for app in "$@"; do
+    tell "open $app"
+    # shellcheck disable=SC2329 # called by eventually
+    is_open() { ipc -t get_tree | grep -q "\"app_id\": \"$app\""; }
+    eventually is_open || fail "there is no window of $app"
+  done
+}
 
 pins() { # names
   python3 -c '
@@ -192,6 +218,7 @@ shows "red. yellow | blue."
 grep -q '^.*installed apps: ' "$LOG" || fail "the apps were not read"
 
 begin "one more window of an open app changes nothing"
+quiet_for 0.6
 before=$(drawn)
 tell "open blue"
 sleep 0.5
@@ -229,7 +256,7 @@ tell "open what"
 shows "red. yellow | program. | green blue"
 tell "rename what green"
 if [[ $KIND == sway && $(sway --version) =~ \ 1\.[0-9]($|[^0-9]) ]]; then
-  # Before 1.10 Sway tells docks only the first one.
+  echo "  left out: before 1.10 Sway tells docks only the first one"
   sleep 0.5
   shows "red. yellow | program. | green blue"
 else
@@ -247,6 +274,10 @@ if command -v Xwayland >/dev/null; then
   isolated_bg env DISPLAY="$X" ${COOKIE:+XAUTHORITY="$COOKIE"} python3 scripts/linux/x11-window.py GreenClass \
     >"$WORK/x11.log" 2>&1
   X11=$ISO_LAST
+  eventually grep -q '^mapped$' "$WORK/x11.log" || {
+    cat "$WORK/x11.log" >&2
+    fail "the window of X11 did not come"
+  }
   shows "red. yellow | green. | blue"
   kill "$X11"
   shows "red. yellow | green blue"
@@ -260,7 +291,7 @@ if [[ $KIND == sway ]]; then
   pointer move 640 680
   sleep 0.6
   same_when_it_comes_again() { # what the dock shows
-    sleep 0.6
+    quiet_for 0.8
     picture rests
     away
     shows "$1"
@@ -279,8 +310,13 @@ if [[ $KIND == sway ]]; then
   pointer move 880 680
   sleep 0.6
   tell "close odd" "close odder" "close oddest" "close blue"
-  shows "red. yellow | blue green"
+  # No longer larger there either.
+  quiet_for 0.8
+  picture left
   away
+  sleep 0.6
+  same_as left || fail "it stays large although the pointer is no longer on it"
+  shows "red. yellow | blue green"
 
   begin "dots at other scales"
   for SCALE in 1.25 2; do
@@ -298,7 +334,8 @@ stop_dock
 
 if [[ $KIND == sway ]]; then
   begin "the settings leave out dots, last used apps and the separator"
-  tell "open yellow" "open blue"
+  # Sway tells first what came last.
+  in_order yellow blue
   start_dock '{"pinned": ["red.desktop"], "recent": ["green.desktop"]}'
   shows "red. | blue. yellow. | green"
   stop_dock
@@ -316,7 +353,7 @@ rm -f "$WORK/dock.log"
 start_dock "$(pins red)"
 expect 1 shown
 tell "${opens[@]}"
-eventually grep -q 'icons shown: 101 of 101' "$LOG" || fail "not all icons are there"
+eventually_slowly grep -q 'icons shown: 101 of 101' "$LOG" || fail "not all icons are there"
 eventually grep -q 'labels ready: 101 of 101' "$LOG" || fail "not all names are there"
 (($(width) <= 1280)) || fail "$(width) pixels of 1280"
 if [[ $KIND == sway ]]; then expect 101 eval 'dock | tr " " "\n" | grep -c "\\."'; fi
@@ -338,7 +375,7 @@ expect 1 shown
 kept=()
 for ((round = 0; round < ROUNDS; round++)); do
   tell "${opens[@]:0:50}"
-  eventually grep -q 'icons shown: 51 of 51' "$LOG" || fail "not all icons are there"
+  eventually_slowly grep -q 'icons shown: 51 of 51' "$LOG" || fail "not all icons are there"
   eventually grep -q 'labels ready: 51 of 51' "$LOG" || fail "not all names are there"
   tell "${closes[@]:0:50}"
   shows "red. | many many many"

@@ -11,9 +11,9 @@ use std::{
 
 use anyhow::{Context, Result, anyhow};
 use calloop::{
-    EventLoop,
+    EventLoop, LoopHandle, RegistrationToken,
     channel::{Event, sync_channel},
-    ping::make_ping,
+    ping::{PingSource, make_ping},
     signals::Signals,
     timer::{TimeoutAction, Timer},
 };
@@ -76,12 +76,18 @@ fn show(event_loop: &mut EventLoop<'static, Shell>, signals: Signals) -> Result<
     let dirs = BaseDirs::from_env();
     let apps = apps(&config, &dirs);
     let store = store(event_loop, apps.names())?;
-    let gallery = gallery(event_loop, apps.icons(), &dirs, &store)?;
+    let (ping, pinged) = make_ping().context("cannot watch for icons")?;
+    let icon_dirs = IconDirs::new(&dirs, env::home_dir().as_deref());
+    let gallery = Gallery::new(apps.icons(), icon_dirs, ping, process::request, log::line);
+    let gallery = Rc::new(RefCell::new(gallery));
     let live = Rc::new(Live {
         apps: RefCell::new(apps),
         gallery: Rc::clone(&gallery),
         store: Rc::clone(&store),
+        handle: event_loop.handle(),
+        tidying: Cell::new(None),
     });
+    show_icons(event_loop, pinged, Rc::clone(&live))?;
     read_catalog(event_loop, dirs, Rc::clone(&live))?;
     // Before the compositor is asked: the answer may then be there for the
     // first drawing, which waits only a moment for it.
@@ -130,12 +136,37 @@ struct Live {
     apps: RefCell<Apps>,
     gallery: Rc<RefCell<Gallery>>,
     store: Rc<RefCell<Store>>,
+    handle: LoopHandle<'static, Shell>,
+    /// The timer of `tidy_later`.
+    tidying: Cell<Option<RegistrationToken>>,
 }
 
 impl Live {
+    /// Lets go of what the docks no longer show, once all of them have been
+    /// drawn. Until then an earlier call must not.
+    fn tidy_later(self: &Rc<Self>) {
+        if let Some(timer) = self.tidying.take() {
+            self.handle.remove(timer);
+        }
+        let live = Rc::clone(self);
+        let turns = (self.gallery.borrow().turn(), self.store.borrow().turn());
+        let timer = Timer::from_duration(UNUSED_AFTER);
+        let timer = self.handle.insert_source(timer, move |_, (), _| {
+            live.tidying.set(None);
+            // Otherwise the end of what is on its way comes back to this.
+            if live.gallery.borrow_mut().forget_unused(turns.0) {
+                live.store.borrow_mut().forget_unused(turns.1);
+                memory::give_back();
+            }
+            TimeoutAction::Drop
+        });
+        // Without it, sizes that are no longer used stay a while.
+        self.tidying.set(timer.ok());
+    }
+
     /// Takes the open windows. Returns whether the docks have other items
     /// now; they are then to be arranged anew before anything is drawn.
-    fn follow(&self, windows: &Windows) -> bool {
+    fn follow(self: &Rc<Self>, windows: &Windows) -> bool {
         let windows = windows.iter();
         let windows = windows.map(|(id, window)| (id.number(), window.app_id.as_str()));
         let changed = self.apps.borrow_mut().follow(windows);
@@ -144,10 +175,13 @@ impl Live {
             let (mut gallery, mut store) = (self.gallery.borrow_mut(), self.store.borrow_mut());
             gallery.set_icons(apps.icons());
             store.set_names(apps.names());
+            store.next_turn();
             // Otherwise it starts when the last icon is there.
             if gallery.is_idle() {
                 store.start_next();
             }
+            drop((gallery, store));
+            self.tidy_later();
         }
         changed
     }
@@ -157,10 +191,8 @@ impl Live {
 fn apps(config: &Config, dirs: &BaseDirs) -> Apps {
     let locale = Locale::from_env();
     let path = env::var_os("PATH").unwrap_or_default();
-    let catalog = Catalog::pinned(&config.pinned, &path, |id| {
-        muelle_xdg::applications::find(dirs, &locale, id)
-    });
-    let apps = Apps::new(config, catalog);
+    let find = |id: &str| muelle_xdg::applications::find(dirs, &locale, id);
+    let apps = Apps::new(config, &path, find);
     let hidden = apps.hidden().join(", ");
     if !hidden.is_empty() {
         log::line(&format!("pinned but not installed: {hidden}"));
@@ -169,7 +201,7 @@ fn apps(config: &Config, dirs: &BaseDirs) -> Apps {
 }
 
 /// Reads all installed apps on a thread of its own, which then ends. Until
-/// they are there, the docks show only what is pinned.
+/// they are there, the docks show only what is pinned and what was used last.
 fn read_catalog(
     event_loop: &EventLoop<'static, Shell>,
     dirs: BaseDirs,
@@ -206,41 +238,26 @@ fn read_catalog(
     Ok(())
 }
 
-/// The icons, whose pictures come while the dock is already there.
-fn gallery(
+/// The pictures of the icons come while the dock is already there.
+fn show_icons(
     event_loop: &EventLoop<'static, Shell>,
-    icons: Vec<Arc<str>>,
-    dirs: &BaseDirs,
-    store: &Rc<RefCell<Store>>,
-) -> Result<Rc<RefCell<Gallery>>> {
-    let (ping, pinged) = make_ping().context("cannot watch for icons")?;
-    let dirs = IconDirs::new(dirs, env::home_dir().as_deref());
-    let gallery = Gallery::new(icons, dirs, ping, process::request, log::line);
-    let gallery = Rc::new(RefCell::new(gallery));
-    let news = Rc::clone(&gallery);
-    let store = Rc::clone(store);
-    let handle = event_loop.handle();
+    pinged: PingSource,
+    live: Rc<Live>,
+) -> Result<()> {
     event_loop
         .handle()
         .insert_source(pinged, move |(), (), shell| {
-            if news.borrow_mut().take_news() {
+            if live.gallery.borrow_mut().take_news() {
+                live.store.borrow_mut().next_turn();
                 shell.redraw();
             }
-            if news.borrow().is_idle() {
-                store.borrow_mut().start_next();
-                let gallery = Rc::clone(&news);
-                let round = gallery.borrow().round();
-                let timer = Timer::from_duration(UNUSED_AFTER);
-                // Without it, sizes that are no longer used stay a while.
-                let _ = handle.insert_source(timer, move |_, (), _| {
-                    gallery.borrow_mut().forget_unused(round);
-                    memory::give_back();
-                    TimeoutAction::Drop
-                });
+            if live.gallery.borrow().is_idle() {
+                live.store.borrow_mut().start_next();
+                live.tidy_later();
             }
         })
         .map_err(|error| anyhow!("cannot watch for icons: {error}"))?;
-    Ok(gallery)
+    Ok(())
 }
 
 /// The pictures of the names, which come after those of the icons.
@@ -574,6 +591,8 @@ fn placement(config: &Config, slots: &[Slot], output: Option<&str>) -> Placement
 mod tests {
     use muelle_config::DockDensity;
 
+    use std::ffi::OsStr;
+
     use super::*;
 
     /// What the desktop says about itself reaches the look, and only what
@@ -616,9 +635,13 @@ mod tests {
         let (ping, _) = make_ping()?;
         let store = Store::new(Vec::new(), ping, label::process::request, log::line);
         Ok(Rc::new(Live {
-            apps: RefCell::new(Apps::new(&Config::default(), Catalog::default())),
+            apps: RefCell::new(Apps::new(&Config::default(), OsStr::new(""), |_| None)),
             gallery: Rc::new(RefCell::new(gallery)),
             store: Rc::new(RefCell::new(store)),
+            handle: EventLoop::try_new()
+                .map_err(std::io::Error::other)?
+                .handle(),
+            tidying: Cell::new(None),
         }))
     }
 

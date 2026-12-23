@@ -35,7 +35,7 @@ const BYTES: usize = 1024 * 1024;
 /// At once.
 const NAMES: usize = 256;
 /// Names that are tried one by one after a crash.
-const TRIES: usize = 8;
+pub const TRIES: usize = 8;
 /// Six numbers of two bytes before each picture: its size, then the place and
 /// the size of its colors. All are 0 where there is no picture.
 const HEADER: usize = 12;

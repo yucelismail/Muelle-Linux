@@ -272,7 +272,7 @@ fn only_sizes_in_use_are_kept() -> TestResult {
     // A dock whose drawing is late keeps its pictures until then.
     assert!(gallery.sets.len() > 1);
     gallery.need((9, 18));
-    gallery.forget_unused(gallery.round());
+    assert!(gallery.forget_unused(gallery.turn()));
     assert_eq!(gallery.sets.len(), 1);
     assert_eq!(gallery.sets[0].sides, (9, 18));
     Ok(())
@@ -314,15 +314,43 @@ fn a_dock_that_changes_its_size_leaves_the_others_their_pictures() -> TestResult
     Ok(())
 }
 
+/// Apps that open and close at once take the dock to another size and back.
+#[test]
+fn a_size_that_was_used_for_a_moment_goes() -> TestResult {
+    let icons = Icons::new(&[("hicolor/48/a.png", "A")])?;
+    let mut gallery = icons.gallery(&["a"])?;
+    for sides in [SMALL, LARGE] {
+        gallery.need(sides);
+        assert!(until(&mut gallery, &[sides], Gallery::is_idle));
+    }
+    gallery.need(LARGE);
+    gallery.set_icons(vec!["a".into()]);
+    gallery.need(SMALL);
+    assert!(gallery.is_idle());
+    assert!(gallery.forget_unused(gallery.turn()));
+    let kept: Vec<Sides> = gallery.sets.iter().map(|set| set.sides).collect();
+    assert_eq!(kept, [SMALL]);
+    Ok(())
+}
+
+#[test]
+fn only_the_first_drawing_waits() -> TestResult {
+    let icons = Icons::new(&[("hicolor/48/a.png", "A")])?;
+    let mut gallery = icons.gallery(&[])?;
+    gallery.need(SMALL);
+    assert!(gallery.waited);
+    Ok(())
+}
+
 #[test]
 fn nothing_is_forgotten_between_new_pictures_and_their_drawing() -> TestResult {
     let icons = Icons::new(&[("hicolor/48/a.png", "A")])?;
     let mut gallery = icons.gallery(&["a"])?;
     gallery.need(SMALL);
     assert!(until(&mut gallery, &[SMALL], Gallery::is_idle));
-    let before = gallery.round();
-    gallery.round += 1;
-    gallery.forget_unused(before);
+    let before = gallery.turn();
+    gallery.turn += 1;
+    assert!(!gallery.forget_unused(before));
     assert_eq!(gallery.sets.len(), 1);
     Ok(())
 }

@@ -13,7 +13,10 @@ use std::{
 
 use calloop::ping::Ping;
 
-use super::{Text, process::Failure};
+use super::{
+    Text,
+    process::{Failure, TRIES},
+};
 
 /// One for each scale in use; more only after screens have changed.
 const KEPT: usize = 4;
@@ -25,6 +28,8 @@ pub type Request = fn(&[Arc<str>], u32, &AtomicBool) -> Result<Texts, Failure>;
 struct Set {
     /// In 120ths.
     scale: u32,
+    /// `Store::turn` when a dock was last drawn at it.
+    turn: u64,
     /// `None` for a name that cannot be drawn.
     texts: HashMap<Arc<str>, Option<Text>>,
 }
@@ -43,6 +48,8 @@ pub struct Store {
     log: fn(&str),
     /// The last one was needed last.
     sets: Vec<Set>,
+    /// Counts how often all docks had to be drawn again.
+    turn: u64,
     running: Option<Running>,
     /// It failed for a reason that all names share, and would again.
     failed: bool,
@@ -60,6 +67,7 @@ impl Store {
             request,
             log,
             sets: Vec::new(),
+            turn: 0,
             running: None,
             failed: false,
             sender,
@@ -80,17 +88,36 @@ impl Store {
     /// A dock is drawn at this scale. `start_next` has the names drawn.
     pub fn need(&mut self, scale: u32) {
         let known = self.sets.iter().position(|set| set.scale == scale);
-        let set = match known {
+        let mut set = match known {
             Some(index) => self.sets.remove(index),
             None => Set {
                 scale,
+                turn: 0,
                 texts: HashMap::new(),
             },
         };
+        set.turn = self.turn;
         if self.sets.len() >= KEPT {
             self.sets.remove(0);
         }
         self.sets.push(set);
+    }
+
+    /// Every dock is about to be drawn again.
+    pub fn next_turn(&mut self) {
+        self.turn += 1;
+    }
+
+    pub fn turn(&self) -> u64 {
+        self.turn
+    }
+
+    /// Lets go of the scales no dock was drawn at in this turn, unless another
+    /// one has begun: the names of new apps would be drawn for them, too.
+    pub fn forget_unused(&mut self, turn: u64) {
+        if self.turn == turn {
+            self.sets.retain(|set| set.turn == turn);
+        }
     }
 
     pub fn text(&self, name: &str, scale: u32) -> Option<&Text> {
@@ -98,7 +125,7 @@ impl Store {
         set.texts.get(name)?.as_ref()
     }
 
-    /// One at a time; whoever calls `take_news` then calls this again.
+    /// One at a time, first for the scale that was needed last; whoever calls `take_news` then calls this again.
     pub fn start_next(&mut self) {
         if self.failed || self.running.is_some() {
             return;
@@ -108,7 +135,7 @@ impl Store {
             let lacking = names.filter(|&name| !set.texts.contains_key(name));
             lacking.map(Arc::clone).collect()
         };
-        let sets = self.sets.iter().map(|set| (set.scale, lacking(set)));
+        let sets = self.sets.iter().rev().map(|set| (set.scale, lacking(set)));
         let Some((scale, names)) = sets.into_iter().find(|(_, names)| !names.is_empty()) else {
             return;
         };
@@ -163,12 +190,8 @@ impl Store {
             return false;
         };
         // Those after the last answer are asked for again. Without any answer
-        // none of them is: the next ones would wait behind them for ever.
-        let answered = if texts.is_empty() {
-            running.names.len()
-        } else {
-            texts.len()
-        };
+        // the first few are not: the others would wait behind them for ever.
+        let answered = if texts.is_empty() { TRIES } else { texts.len() };
         for (index, name) in running.names.iter().enumerate().take(answered) {
             if self.names.contains(name) {
                 // A copy that belongs to this thread, as with the icons: what
@@ -353,6 +376,42 @@ mod tests {
         store.start_next();
         assert!(news(&mut store));
         assert_eq!(widths(&store, 120), [None, Some(120)]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_failure_costs_only_the_first_names() -> std::io::Result<()> {
+        let mut names = vec!["!"; 1];
+        let others: Vec<String> = (0..TRIES).map(|name| name.to_string()).collect();
+        names.extend(others.iter().map(String::as_str));
+        let mut store = store(&names)?;
+        store.need(120);
+        store.start_next();
+        assert!(!news(&mut store));
+        store.start_next();
+        assert!(news(&mut store));
+        assert_eq!(widths(&store, 120).last(), Some(&Some(120)));
+        Ok(())
+    }
+
+    #[test]
+    fn a_scale_that_is_no_longer_used_goes() -> std::io::Result<()> {
+        let mut store = store(&["a"])?;
+        store.need(120);
+        store.need(240);
+        // The one in use comes first.
+        store.start_next();
+        assert_eq!(store.running.as_ref().map(|now| now.scale), Some(240));
+        assert!(news(&mut store));
+        let before = store.turn();
+        store.next_turn();
+        store.need(240);
+        store.forget_unused(before);
+        assert_eq!(store.sets.len(), 2);
+        store.forget_unused(store.turn());
+        assert_eq!(widths(&store, 240), [Some(240)]);
+        store.start_next();
+        assert!(store.running.is_none());
         Ok(())
     }
 
