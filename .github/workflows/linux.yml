@@ -44,8 +44,9 @@ jobs:
       - run: cargo check --workspace --all-targets
       - run: cargo build -p muelle-linux
       - run: cargo build -p muelle-desktop --example fake-portal
-      - run: cargo build -p muelle-wayland --example pointer
+      - run: cargo build -p muelle-wayland --example pointer --example windows --example client
       - run: scripts/linux/test-headless.sh
+      - run: scripts/linux/test-windows.sh
       - run: scripts/linux/test-geometry.sh
       - run: scripts/linux/test-theme.sh
       - run: scripts/linux/test-glass.sh
