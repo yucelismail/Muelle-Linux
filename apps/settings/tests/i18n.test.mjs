@@ -36,13 +36,11 @@ test("every language offered in Settings is understood by the shared config and 
   const variants = config.match(/pub enum Language \{([\s\S]*?)\n\}/)?.[1] ?? "";
   for (const { value } of LANGUAGE_OPTIONS) {
     if (value === "auto") continue;
-    // "zh-TW" is `ZhTw` in Rust, and its file is `zh_tw.rs`.
-    const variant = value.split("-").map((part) => part[0].toUpperCase() + part.slice(1).toLowerCase()).join("");
-    const file = value.toLowerCase().replace("-", "_");
+    const variant = value.split("-").map((part) => part[0] + part.slice(1).toLowerCase()).join("").replace(/^./, (first) => first.toUpperCase());
     assert.match(variants, new RegExp(String.raw`^\s*${variant},`, "m"), `muelle-config Language::${variant}`);
     assert.ok(
-      readFileSync(`${root}apps/dock/src/strings.rs`, "utf8").includes(`mod ${file};`),
-      `apps/dock/src/strings/${file}.rs`,
+      readFileSync(`${root}apps/dock/src/strings.rs`, "utf8").includes(`mod ${value.replace("-", "_").toLowerCase()};`),
+      `apps/dock/src/strings/${value}.rs`,
     );
   }
 });
