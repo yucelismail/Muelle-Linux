@@ -121,6 +121,19 @@ pub fn update(
     Ok(config)
 }
 
+/// Like [`update`], but leaves a file that cannot be read as it is and returns
+/// the error. `edit` gets what is saved, and returns `None` to change nothing.
+pub fn update_intact(
+    path: &Path,
+    edit: impl FnOnce(Option<Config>) -> Option<Config>,
+) -> Result<(), ConfigError> {
+    let _lock = lock_for_write(path)?;
+    match edit(load(path)?) {
+        Some(config) => write_config(path, &config.sanitized()),
+        None => Ok(()),
+    }
+}
+
 /// Updates only preferences explicitly changed in Settings. The roster and
 /// schema version belong to the dock and may have changed since Settings opened.
 pub fn update_preferences(

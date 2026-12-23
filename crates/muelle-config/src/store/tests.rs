@@ -238,6 +238,36 @@ fn an_unreadable_file_is_set_aside_instead_of_blocking_every_save()
 }
 
 #[test]
+fn an_intact_update_never_touches_a_file_it_cannot_read() -> Result<(), Box<dyn std::error::Error>>
+{
+    let path = scratch("intact");
+    // Nothing there yet, and nothing wanted.
+    update_intact(&path, |saved| {
+        assert_eq!(saved, None);
+        None
+    })?;
+    assert!(!path.exists());
+    update_intact(&path, |saved| {
+        let mut config = saved.unwrap_or_default();
+        config.pinned.push("browser".into());
+        Some(config)
+    })?;
+    assert_eq!(load(&path)?.unwrap_or_default().pinned, ["browser"]);
+    for broken in [&b"{\"pinned\": ["[..], b"", b"\xff"] {
+        fs::write(&path, broken)?;
+        let mut asked = false;
+        let result = update_intact(&path, |saved| {
+            asked = true;
+            saved
+        });
+        assert!(result.is_err() && !asked);
+        assert_eq!(fs::read(&path)?, broken);
+        assert!(!path.with_extension("json.corrupt").exists());
+    }
+    Ok(())
+}
+
+#[test]
 fn load_fills_missing_fields_and_preserves_legacy_visibility() {
     let path = scratch("partial");
     save(&path, &Config::default()).ok();
