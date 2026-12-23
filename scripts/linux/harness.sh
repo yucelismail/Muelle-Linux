@@ -178,3 +178,53 @@ print(outputs.get(sys.argv[1], "none"))' "$1"
 runs() { # how often the kernel has scheduled the dock's threads so far
   cat "/proc/$DOCK"/task/*/schedstat | awk '{runs += $3; time += $1} END {print runs, time}'
 }
+
+picture() { # name
+  isolated env WAYLAND_DISPLAY="$DISPLAY_SOCKET" grim -t ppm -o "$FIRST" "$WORK/$1.ppm" 2>/dev/null
+}
+
+same_as() { # name of an earlier picture
+  picture now && cmp -s "$WORK/now.ppm" "$WORK/$1.ppm"
+}
+
+# Not so if there is no picture.
+differs_from() { # name of an earlier picture
+  picture now && ! cmp -s "$WORK/now.ppm" "$WORK/$1.ppm"
+}
+
+# Private memory and shm in KiB, open files and threads. Only what the dock has
+# written: pages of the program count as private as soon as no other dock runs.
+held() {
+  python3 - "$DOCK" <<'PY'
+import os, re, sys
+process, private, shm, shared = f"/proc/{sys.argv[1]}", 0, 0, False
+for line in open(f"{process}/smaps"):
+    if re.match(r"[0-9a-f]+-[0-9a-f]+ ", line):
+        shared = bool(re.search(r"/memfd:|/dev/shm/", line))
+    elif match := re.match(r"(Private_Dirty|Rss): +(\d+) kB", line):
+        if shared:
+            shm += int(match[2]) if match[1] == "Rss" else 0
+        elif match[1] != "Rss":
+            private += int(match[2])
+print(private, shm, len(os.listdir(f"{process}/fd")), len(os.listdir(f"{process}/task")))
+PY
+}
+
+# Buffers that were put on the dock, not on its label. Needs WAYLAND_DEBUG.
+drawings() {
+  awk '/get_subsurface\(/ {match($0, /, wl_surface[@#][0-9]+/); label[substr($0, RSTART + 13, RLENGTH - 13)] = 1}
+    /-> wl_surface[@#][0-9]+\.attach\(/ {match($0, /wl_surface[@#][0-9]+/); if (!(substr($0, RSTART + 11, RLENGTH - 11) in label)) count++}
+    END {print count + 0}' "$WORK/dock.log"
+}
+
+# Needs IDLE (seconds).
+expect_idle() {
+  local before drawn
+  # The last callback, after which nothing follows.
+  sleep 0.5
+  before=$(runs) drawn=$(drawings)
+  [[ $before != "0 0" ]] || fail "the kernel does not count run times (schedstat)"
+  sleep "$IDLE"
+  [[ $before == "$(runs)" ]] || fail "the dock is busy: $before, then $(runs)"
+  [[ $drawn == "$(drawings)" ]] || fail "the dock draws"
+}

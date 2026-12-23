@@ -1134,6 +1134,13 @@ Alternatives: a thread in the dock (less code, but a file can end the dock); a s
 Consequences: 26 new packages, for the Linux dock only, and 1.7 MiB more program. Each icon costs a process of about 4 ms per size in use. Icons and apps that are installed later are seen at the next start, or for icons with the next theme.
 Status: accepted
 
+### D-19 — Names are drawn by a process of their own, and fontconfig is opened there (2026-12-23, Linux port)
+Context: a label needs fonts, which are files from outside, for any language. cosmic-text ends the program when it has no font, and what fontconfig and the fonts take (about 1 MiB and more for each font) would stay in the dock.
+Decision: (1) The dock's own program, started again as for the icons (D-18), draws the names of all pinned apps at once: once for each scale, after the icons. It gives back how much of each pixel the letters cover, and the pixels of emoji; the plate, the arrow and the color of the text come later, so a change of the theme draws no text. 512 MiB of address space, 10 s of CPU time and 15 s in all, because fontconfig may have to make its cache first. Only what fontconfig and the language need of the environment is handed on. (2) `libfontconfig.so.1` is opened with `dlopen`, in that process only: nothing to install for building, no cost for the dock, and without it the dock is there without labels. (3) Emoji are found in the text first and get the font for emoji, because other fonts have some of them in black and white. Then the user's `sans-serif`, and one more font for each writing system it does not have, 8 at most for a name. (4) A label is 320 px wide at most, as much as Windows keeps free beside a dock on a side, and ends in "…". (5) After a crash up to 8 names are tried one by one; after any other failure there are no labels until the next start.
+Alternatives: cosmic-text in the dock (a font can end it, and its memory stays); linking fontconfig (a package to build with, and it is loaded at every start); the `fontconfig` feature of cosmic-text (it loads every installed font); one process for each name (12 times the start of fontconfig).
+Consequences: no new package in `Cargo.lock`, and 1.9 MiB more program. Apps, fonts and settings of fonts that change later are seen at the next start.
+Status: accepted
+
 ---
 
 ## 20. Phase results
@@ -1517,6 +1524,29 @@ The pictures are now part of the memory at rest, which is why magnification no l
 Known limits: with the CPU held at a quarter of one core, 40 icons need 0.9 s, about half a second of it with gray boxes. On battery the frames at 4K/2x took about twice as long (p99 5.6 to 7.8 ms, the same with a build from before the last change), which is above the limit at times. Not tested: a real Plasma session, a real display, an icon that runs into the limit of memory (that the limit is set is tested).
 
 Two traps. resvg draws what lies outside of the drawing's own area; the dock cuts it off. And a program that was just built, or lies on a tmpfs, has its code counted as `Private_Dirty`, so that field alone says little.
+
+#### Labels (2026-12-23)
+
+The name of the icon under the pointer is shown at once, on a `wl_subsurface` with an empty input region above the dock (D-19; the sizes and colors are those of `label_brush` on Windows). It is committed together with the dock's surface, so it moves with its icon. While only its place changes nothing is drawn, and with magnification off the dock is not drawn for it either. Near the end of the screen the label stays on it, and its arrow still points at the icon. Groups have no label yet.
+
+Release build, headless Sway 1.11, pixman, on mains power, 12 real apps; "before" is the build of the last change, measured on the same day except for the frames:
+
+| | Before | With labels | Limit |
+|---|---|---|---|
+| First frame, 1080p/1x | 57 ms | 57 ms | +5 ms |
+| All 12 labels, after the icons | | 11 ms | 150 ms |
+| Frame p99, 1080p/1x and 4K/2x/144 Hz | 1.06 and 3.14 ms | 1.21 and 3.56 ms | 4 and 6.9 ms, 0.5 ms more |
+| Private memory at rest, 4K/2x: without the program file / all | 2.1 to 2.4 / 4.7 to 5.0 MiB | 2.2 to 2.7 / 6.0 to 6.4 MiB | 3.0 / 7 MiB |
+| CPU time and wake-ups at rest; threads; files | 0, 0; 2; 10 | 0, 0; 2; 11 | 0, 0; 6; 64 |
+| Program | 4.39 MiB | 6.28 MiB | +2.5 MiB, 8 MiB in all |
+
+| Checked | By |
+|---|---|
+| Three edges at 1x, 1.25x and 2x, whole scales, both pixel formats, the end of the screen; Arabic, Hindi, emoji, long names; no font, broken fonts, a font for programs with emoji of its own, names that take too much memory; magnification off; no drawing and no wake-ups under a pointer that stands; theme, scale and outputs changed meanwhile; what is left after many labels | `scripts/linux/test-labels.sh` in headless Sway, with a fontconfig of its own |
+
+Not tested: a system without fontconfig (only that its exit code is understood), more than four different scales at once, a real Plasma session, a real display.
+
+A trap: a font that the user has set for `sans-serif` with a strong binding, as desktop settings write it, comes before any language. So emoji are asked for as the family `emoji`, not as `sans-serif` with the language `und-zsye`.
 
 #### Labels outside the dock's surface (2026-12-22)
 

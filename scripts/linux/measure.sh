@@ -95,9 +95,9 @@ cleanup_work() { rm -rf "$WORK"; }
 ISO_CLEANUP=cleanup_work
 isolate_init "$WORK/rt"
 mkdir -p "$WORK/home/muelle" "$WORK/home/applications"
-# Apps without an icon, for --hover.
+# Apps without an icon, for --hover: each frame also has a label.
 for ((id = 0; id < PINS; id++)); do
-  printf '%s\n' '[Desktop Entry]' Type=Application "Name=$id" Exec=true >"$WORK/home/applications/$id.desktop"
+  printf '%s\n' '[Desktop Entry]' Type=Application "Name=Application $id" Exec=true >"$WORK/home/applications/$id.desktop"
 done
 if [[ -n ${CONFIG:-} ]]; then cp "$CONFIG" "$WORK/home/muelle/config.json"; fi
 OWN_HOME=(HOME="$WORK/home" XDG_CONFIG_HOME="$WORK/home" XDG_CACHE_HOME="$WORK/home"
@@ -119,6 +119,8 @@ shown() { grep -q "dock shown" "$LOG" 2>/dev/null; }
 
 # Runs and nanoseconds of all threads so far.
 schedule() { cat "/proc/$DOCK"/task/*/schedstat | awk '{runs += $3; ns += $1} END {print runs, ns}'; }
+
+shown_labels() { grep -q "labels ready" "$LOG" 2>/dev/null; }
 
 shown_icons() { grep -q "icons shown" "$LOG" 2>/dev/null; }
 
@@ -160,6 +162,10 @@ print(*(round(int(side) / float(sys.argv[2])) for side in (width, height)))' "$1
       exit 1
     }
   fi
+  eventually shown_labels || {
+    echo "the labels did not appear" >&2
+    exit 1
+  }
   sleep 2
   rest=$(held)
   before=$(schedule)
@@ -215,6 +221,8 @@ for run in $(seq "$RUNS"); do
   # A dock without icons never says so.
   if [[ -n ${CONFIG:-} ]]; then eventually shown_icons || true; fi
   grep -m 1 'icons shown' "$LOG" >"$WORK/icons-$run" || true
+  if [[ -n ${CONFIG:-} ]]; then eventually shown_labels || true; fi
+  grep -m 1 'labels ready' "$LOG" >"$WORK/labels-$run" || true
   before=$(schedule)
   [[ $before != "0 0" ]] || {
     echo "this kernel does not count run times (/proc/<pid>/schedstat)" >&2
@@ -242,7 +250,7 @@ python3 - "$WORK" "$RUNS" "$(stat -Lc %s "$BIN")" <<'PY'
 import datetime, re, statistics, sys
 
 folder, count, size = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
-starts, icons, rests, memory, threads, files, shown = [], [], [], [], [], [], ""
+starts, icons, labels, rests, memory, threads, files, shown = [], [], [], [], [], [], [], ""
 
 
 def read(name):
@@ -260,6 +268,8 @@ for run in range(1, count + 1):
     shown = line[24:]
     if line := read(f"icons-{run}"):
         icons.append((moment(line[:23]) - moment(started)).total_seconds() * 1000)
+        if label := read(f"labels-{run}"):
+            labels.append((moment(label[:23]) - moment(line[:23])).total_seconds() * 1000)
     if not int(rest):
         continue
     runs, ns = (int(b) - int(a) for a, b in zip(before.split(), after.split()))
@@ -296,6 +306,8 @@ row("", "median", "limit (§10.1)")
 row("Start-up to the first frame", f"{statistics.median(starts):.0f} ms (max {max(starts):.0f})", "< 250 ms warm")
 if icons:
     row("All icons drawn", f"{statistics.median(icons):.0f} ms (max {max(icons):.0f})", "< 2000 ms")
+if labels:
+    row("All labels drawn, after that", f"{statistics.median(labels):.0f} ms (max {max(labels):.0f})", "")
 row("Private memory, without shm", f"{median('private'):.2f} MiB", "<= 16 MiB")
 row("PSS, without shm", f"{median('pss'):.2f} MiB", "< 25 MiB")
 row("shm resident / its PSS", f"{median('shm'):.2f} / {median('shm_pss'):.2f} MiB", "")
