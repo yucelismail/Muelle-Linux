@@ -14,7 +14,8 @@ and build it with us.**
 ## Where we are
 
 **You cannot use it as your dock yet.** It shows your apps, but a click does
-not start them. There is no package and no release date.
+not start them, and nothing marks the apps that are open. There is no package
+and no release date.
 
 What works today:
 
@@ -23,19 +24,19 @@ What works today:
 - the four glass materials, with blur where the compositor offers it;
 - light and dark, the accent color and high contrast, followed live;
 - the icons of your pinned apps, from your icon theme;
-- icons that grow smoothly under the pointer;
+- icons that grow smoothly under the pointer, with the name of the app above;
 - no CPU use and no wake-ups while nothing happens.
 
-We test it in a headless Sway on every change, and have tried parts of it by
-hand on KDE Plasma's compositor and Hyprland. The icons have not been tried on
-a real desktop yet. You could be the first.
+We test it in a headless Sway on every change, and have tried it by hand in a
+real session of KDE Plasma 6.6, on one laptop with one display. Hyprland has
+seen parts of it. Everything else is waiting for you.
 
 ## Where we are going
 
 | Step | What it brings | State |
 | --- | --- | --- |
 | Foundations | Shared code that builds and is tested on both systems | Done |
-| The dock you see | Glass, theme, magnification, icons, labels | Labels and a check on real desktops are left |
+| The dock you see | Glass, theme, magnification, icons, labels | Done; a comparison with the Windows dock is left |
 | Live apps | Start, switch and minimize apps; running dots; pins | Next |
 | Living on your desktop | Auto-hide, several displays, start at sign-in, a safe way back | Planned |
 | Beta | Menus, drag and drop, Settings, packages | Planned |

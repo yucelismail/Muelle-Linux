@@ -42,7 +42,8 @@
 # rest, 0; needs --bus), PORTAL (see bus.sh), SWEEP (seconds of --hover for
 # each output and pixel format, 10), PINS (icons for --hover without CONFIG,
 # which are trial pictures then, 12), POINTER
-# (see pointer.sh).
+# (see pointer.sh), MODE and SCALE (the output, but for --hover; 1280x720 and 1,
+# or for example 3840x2160@144Hz and 2).
 set -euo pipefail
 
 # Relative paths are the caller's, not the repository's.
@@ -72,7 +73,7 @@ for option in "$@"; do
   esac
 done
 BIN=$(realpath -m -- "${BIN:-${CARGO_TARGET_DIR:-target}/release/muelle-linux}")
-SWEEP=${SWEEP:-10} PINS=${PINS:-12}
+SWEEP=${SWEEP:-10} PINS=${PINS:-12} MODE=${MODE:-1280x720} SCALE=${SCALE:-1}
 RUNS=${RUNS:-5} WARM=${WARM:-10} REST=${REST:-30} CHANGES=${CHANGES:-0}
 [[ $RUNS =~ ^[1-9][0-9]*$ && $REST =~ ^[1-9][0-9]*$ && $WARM =~ ^[0-9]+$ ]] || {
   echo "RUNS and REST must be whole numbers above 0, WARM a whole number" >&2
@@ -107,6 +108,10 @@ LOG=$WORK/home/muelle/muelle.log
 # A build just before leaves writes behind that would compete with the dock.
 sync
 start_sway "$WORK" "${OWN_HOME[@]}" "${HEADLESS[@]}"
+
+if [[ $HOVER != 1 ]]; then
+  ipc -- output '*' mode --custom "$MODE" scale "$SCALE" >/dev/null
+fi
 
 DOCK_ENV=()
 if [[ $WITH_BUS == 1 ]]; then
@@ -178,6 +183,7 @@ print(*(round(int(side) / float(sys.argv[2])) for side in (width, height)))' "$1
   wait "$DOCK"
   grep -q "buffer .* $3" "$LOG" || echo "not drawn as $3"
   echo "$1 at $2, $3: $(grep -o 'frame times: .*' "$LOG" || echo 'nothing measured: build with --features frame-times')"
+  grep -o 'motion to commit: .*' "$LOG" | sed 's/^/  /' || true
   # shellcheck disable=SC2086 # two numbers each
   python3 - "$SWEEP" $before $after <<'PY'
 import sys
@@ -232,6 +238,12 @@ for run in $(seq "$RUNS"); do
   after=$(schedule)
   echo "$started|$(grep -m 1 'dock shown' "$LOG")|$rest|$before|$after" >"$WORK/run-$run"
   cat "/proc/$DOCK/smaps" >"$WORK/smaps-$run"
+  readlink "/proc/$DOCK/exe" >"$WORK/exe-$run"
+  # What a program with a context on the graphics card has open or mapped.
+  {
+    find "/proc/$DOCK/fd" -mindepth 1 -maxdepth 1 -printf '%l\n'
+    cat "/proc/$DOCK/maps"
+  } | grep -cE '/dev/(dri|nvidia)|libEGL|libGL|libvulkan' >"$WORK/gpu-$run" || true
   cat "/proc/$DOCK"/task/*/comm | sort | paste -sd, >"$WORK/threads-$run"
   find "/proc/$DOCK/fd" -mindepth 1 -maxdepth 1 | wc -l >"$WORK/files-$run"
   kill "$DOCK"
@@ -250,7 +262,7 @@ python3 - "$WORK" "$RUNS" "$(stat -Lc %s "$BIN")" <<'PY'
 import datetime, re, statistics, sys
 
 folder, count, size = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
-starts, icons, labels, rests, memory, threads, files, shown = [], [], [], [], [], [], [], ""
+starts, icons, labels, rests, memory, threads, files, gpu, shown = [], [], [], [], [], [], [], [], ""
 
 
 def read(name):
@@ -274,12 +286,14 @@ for run in range(1, count + 1):
         continue
     runs, ns = (int(b) - int(a) for a, b in zip(before.split(), after.split()))
     rests.append((int(rest), runs, ns / 1e6))
-    sums = dict.fromkeys(["private", "pss", "shm", "shm_pss"], 0)
-    shared = False
+    sums = dict.fromkeys(["private", "data", "pss", "shm", "shm_pss"], 0)
+    program = read(f"exe-{run}")
+    shared = own = False
     for line in read(f"smaps-{run}").splitlines():
         if re.match(r"[0-9a-f]+-[0-9a-f]+ ", line):
             # Anonymous shared memory of the program: a memfd or /dev/shm.
             shared = bool(re.search(r"/memfd:|/dev/shm/", line))
+            own = line.endswith(f" {program}")
         elif match := re.match(r"(Private_Clean|Private_Dirty|Pss|Rss): +(\d+) kB", line):
             name, value = match[1], int(match[2]) / 1024
             if name == "Rss":
@@ -288,9 +302,11 @@ for run in range(1, count + 1):
                 sums["shm_pss" if shared else "pss"] += value
             elif not shared:
                 sums["private"] += value
+                sums["data"] += 0 if own else value
     memory.append(sums)
     threads.append(read(f"threads-{run}"))
     files.append(int(read(f"files-{run}")))
+    gpu.append(int(read(f"gpu-{run}")))
 
 
 def median(name):
@@ -305,16 +321,18 @@ print(f"{shown}; {count} starts, {len(rests)} x {rests[0][0]} s of rest\n")
 row("", "median", "limit (§10.1)")
 row("Start-up to the first frame", f"{statistics.median(starts):.0f} ms (max {max(starts):.0f})", "< 250 ms warm")
 if icons:
-    row("All icons drawn", f"{statistics.median(icons):.0f} ms (max {max(icons):.0f})", "< 2000 ms")
+    row("All icons drawn", f"{statistics.median(icons):.0f} ms (max {max(icons):.0f})", "< 500 ms (12 icons)")
 if labels:
     row("All labels drawn, after that", f"{statistics.median(labels):.0f} ms (max {max(labels):.0f})", "")
-row("Private memory, without shm", f"{median('private'):.2f} MiB", "<= 16 MiB")
-row("PSS, without shm", f"{median('pss'):.2f} MiB", "< 25 MiB")
+row("Private memory, without shm", f"{median('private'):.2f} MiB", "<= 16 MB (15.26 MiB)")
+row("  without the program's own file", f"{median('data'):.2f} MiB", "")
+row("PSS, without shm", f"{median('pss'):.2f} MiB", "< 25 MB (23.84 MiB)")
 row("shm resident / its PSS", f"{median('shm'):.2f} / {median('shm_pss'):.2f} MiB", "")
 row("CPU at rest", f"{statistics.median(r[2] for r in rests):.2f} ms (max {max(r[2] for r in rests):.2f})", "0 ms over 30 s")
 row("Wake-ups at rest", f"{statistics.median(r[1] for r in rests):.0f} (max {max(r[1] for r in rests)})", "0")
 names = max((line.split(",") for line in threads), key=len)
 row("Threads (most seen)", f"{len(names)} ({', '.join(names)})", "<= 6")
 row("Open files", f"{statistics.median(files):.0f}", "<= 64")
-row("Program", f"{size / 2**20:.2f} MiB", "< 8 MiB")
+row("Graphics card", "not used" if not max(gpu) else f"{max(gpu)} open or mapped", "no memory on it")
+row("Program", f"{size / 2**20:.2f} MiB", "< 8 MB (7.63 MiB)")
 PY

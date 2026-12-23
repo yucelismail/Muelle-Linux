@@ -10,12 +10,15 @@
 //! - `tell ...`: only tells, so that the signal lies.
 //! - `hold`: `ReadAll` takes its answer, but does not send it.
 //! - `release`: sends what was held.
+//! - `fail LENGTH`: from now on `ReadAll` fails, with a text of that length.
 //! - `reads`: answers with the number of `ReadAll` calls so far.
 //! - `starters`: how many of them would have started a portal that was not
 //!   there.
 //! - `forge NAME`: tells the program with this unique name alone that the
 //!   portal has ended, as only the bus itself should.
 //! - `whisper NAME`: tells that program alone that the color scheme changed.
+//! - `icons`: tells every program that KDE's icons changed, as KDE's settings
+//!   do, past the portal.
 //! - `own`: takes the portal's name, after a start with `-`.
 //! - `quit`, or the end of stdin: ends.
 //!
@@ -58,6 +61,8 @@ mod linux {
         reads: usize,
         starters: usize,
         held: bool,
+        /// The text of the error to answer with.
+        failure: Option<String>,
         waiting: Vec<Waker>,
     }
 
@@ -76,7 +81,7 @@ mod linux {
             &self,
             namespaces: Vec<String>,
             #[zbus(header)] header: Header<'_>,
-        ) -> Settings {
+        ) -> zbus::fdo::Result<Settings> {
             let starts = !header.primary().flags().contains(Flags::NoAutoStart);
             let answer = {
                 let mut state = self.state();
@@ -98,7 +103,10 @@ mod linux {
                 }
             })
             .await;
-            answer
+            match self.state().failure.clone() {
+                Some(text) => Err(zbus::fdo::Error::Failed(text)),
+                None => Ok(answer),
+            }
         }
     }
 
@@ -142,6 +150,10 @@ mod linux {
                     portal.state().held = true;
                     answer("done")?;
                 }
+                ["fail", length] => {
+                    portal.state().failure = Some("x".repeat(length.parse()?));
+                    answer("done")?;
+                }
                 ["release"] => {
                     let mut state = portal.state();
                     state.held = false;
@@ -179,6 +191,16 @@ mod linux {
                             "color-scheme",
                             Value::from(2_u32),
                         ),
+                    ))?;
+                    answer("done")?;
+                }
+                ["icons"] => {
+                    block_on(connection.emit_signal(
+                        None::<&str>,
+                        "/KIconLoader",
+                        "org.kde.KIconLoader",
+                        "iconChanged",
+                        &(0_i32,),
                     ))?;
                     answer("done")?;
                 }

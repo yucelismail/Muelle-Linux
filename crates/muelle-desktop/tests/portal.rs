@@ -205,6 +205,11 @@ impl Watcher {
         self.themes.recv_timeout(SHORT) == Err(mpsc::RecvTimeoutError::Timeout)
     }
 
+    /// Whether it has not even tried to read.
+    fn idle(&self) -> bool {
+        self.silent() && self.unread.try_recv().is_err() && self.lines.try_recv().is_err()
+    }
+
     /// The next line that this watcher has written.
     fn line(&self) -> Result<String, mpsc::RecvTimeoutError> {
         self.lines.recv_timeout(LONG)
@@ -248,6 +253,64 @@ fn everything_is_read_and_each_change_is_seen() -> TestResult {
     portal.tell(&format!("set {KDE_ICONS} breeze"))?;
     expected.icon_theme = "breeze".to_owned();
     assert_eq!(watcher.next()?, expected);
+    Ok(())
+}
+
+/// KDE's portal has the new icon theme, but does not tell that it changed.
+#[test]
+fn kdes_own_signal_for_new_icons_is_heard() -> TestResult {
+    let bus = TestBus::start("icons")?;
+    let mut portal = bus.portal()?;
+    portal.tell(&format!("put {KDE_ICONS} breeze"))?;
+    let watcher = bus.watch()?;
+    assert_eq!(watcher.next()?.icon_theme, "breeze");
+    portal.tell(&format!("put {KDE_ICONS} Yaru"))?;
+    let mut settings = bus.service(&["org.example.Settings"])?;
+    settings.tell("icons")?;
+    assert_eq!(watcher.next()?.icon_theme, "Yaru");
+    portal.quit()?;
+    // The bus may still have to notice that.
+    thread::sleep(SHORT);
+    settings.tell("icons")?;
+    assert!(watcher.idle());
+    Ok(())
+}
+
+#[test]
+fn without_a_portal_new_icons_cause_no_reading() -> TestResult {
+    let bus = TestBus::start("icons-alone")?;
+    let watcher = bus.watch()?;
+    watcher.unread.recv_timeout(LONG)?;
+    watcher.line()?;
+    let mut settings = bus.service(&["org.example.Settings"])?;
+    settings.tell("icons")?;
+    assert!(watcher.idle());
+    // One that comes is still seen.
+    let mut portal = bus.portal()?;
+    portal.tell(&format!("set {KDE_ICONS} Yaru"))?;
+    while watcher.next()?.icon_theme != "Yaru" {}
+    Ok(())
+}
+
+/// Any program can send the signal, as often as it likes.
+#[test]
+fn a_flood_of_signals_is_a_few_readings() -> TestResult {
+    let bus = TestBus::start("flood")?;
+    let mut portal = bus.portal()?;
+    let watcher = bus.watch()?;
+    watcher.next()?;
+    let mut settings = bus.service(&["org.example.Settings"])?;
+    let before = portal.reads()?;
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(1) {
+        settings.tell("icons")?;
+    }
+    portal.tell(&format!("put {KDE_ICONS} Yaru"))?;
+    settings.tell("icons")?;
+    assert_eq!(watcher.next()?.icon_theme, "Yaru");
+    let most = start.elapsed().as_millis() / 100 + 2;
+    let reads = portal.reads()? - before;
+    assert!(reads as u128 <= most, "{reads} readings, {most} at most");
     Ok(())
 }
 
@@ -410,11 +473,29 @@ fn a_portal_that_does_not_answer_is_given_up() -> TestResult {
     );
     assert!(line.contains("no answer"), "{line}");
     watcher.unread.recv_timeout(LONG)?;
+    // The same failure again is not news.
+    let mut settings = bus.service(&["org.example.Settings"])?;
+    settings.tell("icons")?;
+    portal.wait_for_reads(2)?;
+    assert!(watcher.lines.recv_timeout(Duration::from_secs(6)).is_err());
+    assert!(watcher.unread.try_recv().is_err());
     portal.tell("release")?;
     // The late answer is not used.
     assert!(watcher.silent());
     portal.tell(&format!("set {SCHEME} 2"))?;
     assert!(watcher.next()?.light);
+    Ok(())
+}
+
+/// The text is kept, to know the same failure again.
+#[test]
+fn a_long_failure_is_cut() -> TestResult {
+    let bus = TestBus::start("long")?;
+    let mut portal = bus.portal()?;
+    portal.tell("fail 1000000")?;
+    let line = bus.watch()?.line()?;
+    assert!(line.ends_with("xxx"), "{line:.300}");
+    assert!(line.len() < 400, "{} bytes", line.len());
     Ok(())
 }
 
