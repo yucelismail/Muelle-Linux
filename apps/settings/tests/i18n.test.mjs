@@ -13,7 +13,7 @@ const { resolveLanguage, textsFor } = module.exports;
 
 test("automatic language resolves supported Windows regional locales and falls back safely", () => {
   for (const [tag, expected] of [
-    ["es-PE", "es"], ["en-GB", "en"], ["fr-CA", "fr"], ["zh-Hans-CN", "zh"],
+    ["es-PE", "es"], ["en-GB", "en"], ["fr-CA", "fr"], ["zh-Hans-CN", "zh"], ["zh-TW", "zh-TW"], ["zh-Hant-HK", "zh-TW"],
     ["hi-IN", "hi"], ["ar-SA", "ar"], ["ar-EG", "ar"], ["bn-BD", "bn"], ["fa-IR", "fa"], ["tr-TR", "tr"],
     ["bn-IN", "bn"], ["pt-BR", "pt"], ["pt-PT", "pt"], ["PT_br", "pt"],
     ["de-DE", "de"], ["de-AT", "de"], ["de-CH", "de"], ["DE_de", "de"], ["ja-JP", "en"], ["ru-RU", "ru"], ["ko-KR", "ko"], ["constructor", "en"], ["", "en"],
@@ -21,7 +21,7 @@ test("automatic language resolves supported Windows regional locales and falls b
 });
 
 test("an explicit language always wins over Windows without losing the choice", () => {
-  for (const language of ["en", "es", "fr", "de", "zh", "hi", "ar", "bn", "pt", "ru", "ko", "fa", "tr"]) {
+  for (const language of ["en", "es", "fr", "de", "zh", "zh-TW", "hi", "ar", "bn", "pt", "ru", "ko", "fa", "tr"]) {
     assert.equal(resolveLanguage(language, "de-DE"), language);
     assert.ok(textsFor(language).language);
   }
@@ -36,11 +36,13 @@ test("every language offered in Settings is understood by the shared config and 
   const variants = config.match(/pub enum Language \{([\s\S]*?)\n\}/)?.[1] ?? "";
   for (const { value } of LANGUAGE_OPTIONS) {
     if (value === "auto") continue;
-    const variant = value[0].toUpperCase() + value.slice(1);
+    // "zh-TW" is `ZhTw` in Rust, and its file is `zh_tw.rs`.
+    const variant = value.split("-").map((part) => part[0].toUpperCase() + part.slice(1).toLowerCase()).join("");
+    const file = value.toLowerCase().replace("-", "_");
     assert.match(variants, new RegExp(String.raw`^\s*${variant},`, "m"), `muelle-config Language::${variant}`);
     assert.ok(
-      readFileSync(`${root}apps/dock/src/strings.rs`, "utf8").includes(`mod ${value};`),
-      `apps/dock/src/strings/${value}.rs`,
+      readFileSync(`${root}apps/dock/src/strings.rs`, "utf8").includes(`mod ${file};`),
+      `apps/dock/src/strings/${file}.rs`,
     );
   }
 });
