@@ -144,24 +144,34 @@ sees_not '^(changed|opened|closed)'
 
 begin "an app ID that comes late"
 tell client rename three four
-sees '^changed app=four '
+# What the compositor calls that window from now on.
+LATE=four
+if [[ $KIND == sway && $(sway --version) =~ \ 1\.[0-9]($|[^0-9]) ]]; then
+  # Before 1.10 Sway tells docks only the first one.
+  LATE=three
+  tell client title four other
+  sees '^retitled$'
+  sees_not '^changed'
+else
+  sees '^changed app=four '
+fi
 sees_not '^(opened|closed)'
 
 begin "very long names of characters of several bytes"
 tell client long four 3000
 sees '^retitled$'
 tell windows list
-tail -n 5 "$WORK/windows.out" | grep -q 'app=four title=510 ' || fail "the title was not cut"
+tail -n 5 "$WORK/windows.out" | grep -q "app=$LATE title=510 " || fail "the title was not cut"
 
 begin "activate"
 mark
 tell windows activate one
 sees '^changed app=one .*active'
-expect "four one" order 2
+expect "$LATE one" order 2
 
 begin "close: the program is asked"
 mark
-tell windows close four
+tell windows close "$LATE"
 eventually grep -q '^asked four$' "$WORK/client.out" || fail "it was not asked"
 sees '^closed, 2 left$'
 
