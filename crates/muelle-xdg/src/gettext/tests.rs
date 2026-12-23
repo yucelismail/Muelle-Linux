@@ -143,7 +143,8 @@ fn damaged_catalogs_are_only_no_help() -> io::Result<()> {
     // Not UTF-8: the next language is asked.
     let mut other = whole;
     let at = other.windows(8).position(|text| text == b"Dosyalar");
-    other[at.unwrap_or_default()] = 0xFF;
+    let at = at.ok_or(io::ErrorKind::NotFound)?;
+    other[at] = 0xFF;
     folder.write("tr", &other)?;
     folder.write("de", &catalog(&[("Files", "Dateien")], false))?;
     let found = folder.find(&["tr", "de"], "app", "Files");
