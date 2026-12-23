@@ -16,6 +16,8 @@
 //! - `forge NAME`: tells the program with this unique name alone that the
 //!   portal has ended, as only the bus itself should.
 //! - `whisper NAME`: tells that program alone that the color scheme changed.
+//! - `icons`: tells every program that KDE's icons changed, as KDE's settings
+//!   do, past the portal.
 //! - `own`: takes the portal's name, after a start with `-`.
 //! - `quit`, or the end of stdin: ends.
 //!
@@ -179,6 +181,16 @@ mod linux {
                             "color-scheme",
                             Value::from(2_u32),
                         ),
+                    ))?;
+                    answer("done")?;
+                }
+                ["icons"] => {
+                    block_on(connection.emit_signal(
+                        None::<&str>,
+                        "/KIconLoader",
+                        "org.kde.KIconLoader",
+                        "iconChanged",
+                        &(0_i32,),
                     ))?;
                     answer("done")?;
                 }

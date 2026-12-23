@@ -251,6 +251,25 @@ fn everything_is_read_and_each_change_is_seen() -> TestResult {
     Ok(())
 }
 
+/// KDE's portal has the new icon theme, but does not tell that it changed.
+#[test]
+fn kdes_own_signal_for_new_icons_is_heard() -> TestResult {
+    let bus = TestBus::start("icons")?;
+    let mut portal = bus.portal()?;
+    portal.tell(&format!("put {KDE_ICONS} breeze"))?;
+    let watcher = bus.watch()?;
+    assert_eq!(watcher.next()?.icon_theme, "breeze");
+    portal.tell(&format!("put {KDE_ICONS} Yaru"))?;
+    let mut settings = bus.service(&["org.example.Settings"])?;
+    settings.tell("icons")?;
+    assert_eq!(watcher.next()?.icon_theme, "Yaru");
+    // Without a portal there is nothing to read, and none is started.
+    portal.quit()?;
+    settings.tell("icons")?;
+    assert!(watcher.silent());
+    Ok(())
+}
+
 #[test]
 fn an_empty_answer_is_the_default_theme() -> TestResult {
     let bus = TestBus::start("empty")?;

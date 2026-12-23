@@ -4,6 +4,9 @@
 //! The value in a change signal is not used: the portal joins several
 //! backends, and passes on the signal of one whose value another one
 //! overrides. A signal only means that the settings are to be read again.
+//!
+//! KDE's portal has a new icon theme at once, but does not tell it (6.6.7).
+//! So the signal that KDE's own programs use for it is heard too.
 
 use std::{future::Future, io, thread, time::Duration};
 
@@ -28,6 +31,7 @@ const PORTAL: &str = "org.freedesktop.portal.Desktop";
 const PATH: &str = "/org/freedesktop/portal/desktop";
 const INTERFACE: &str = "org.freedesktop.portal.Settings";
 const BUS: &str = "org.freedesktop.DBus";
+const KDE_ICONS: &str = "org.kde.KIconLoader";
 /// How many messages may wait. They are taken all the time, and any program
 /// can send some that hold open files.
 const WAITING: usize = 8;
@@ -149,6 +153,8 @@ fn rules() -> Vec<String> {
              arg0='{PORTAL}'"
         ),
         format!("{changed},arg0='{APPEARANCE}'"),
+        // From whichever program changed them.
+        format!("type='signal',path='/KIconLoader',interface='{KDE_ICONS}',member='iconChanged'"),
     ];
     for (namespace, key) in ICON_THEMES {
         rules.push(format!("{changed},arg0='{namespace}',arg1='{key}'"));
@@ -185,7 +191,11 @@ impl News {
         let interface = header.interface().map(|interface| interface.as_str());
         let member = header.member().map(|member| member.as_str());
         match (interface, member) {
-            (Some(INTERFACE), Some("SettingChanged")) if !alone => self.stale = self.running,
+            (Some(INTERFACE), Some("SettingChanged")) | (Some(KDE_ICONS), Some("iconChanged"))
+                if !alone =>
+            {
+                self.stale = self.running;
+            }
             (Some(BUS), Some("NameOwnerChanged")) if sender == Some(BUS) => {
                 let body = message.body();
                 if let Ok((PORTAL, _, owner)) = body.deserialize::<(&str, &str, &str)>() {
