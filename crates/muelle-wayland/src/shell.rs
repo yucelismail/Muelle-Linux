@@ -55,7 +55,7 @@ use wayland_client::{
 use crate::{
     blur::{Blur, Effect, rounded},
     canvas::{Area, Canvas, Draw, Item, Placed, placed},
-    frames::Frames,
+    frames::{Frames, Motion},
     geometry::{Geometry, Placement, SHADOW_ROOM, oriented},
     hover::{Hover, Pose},
     label::{self, Change, Label, Labels, Shown, Tools},
@@ -276,6 +276,8 @@ struct Dock {
     hover: Hover,
     /// The pointer has moved since the last drawing.
     moved: bool,
+    /// The same for `Frames`, which measures how long that is.
+    motion: Motion,
     /// When magnification was last drawn, while time changes it.
     clock: Option<Instant>,
     /// The compositor will say when the next frame may come.
@@ -503,8 +505,9 @@ impl Shell {
             self.frames.end();
         }
         self.docks.clear();
-        if let Some(report) = self.frames.report() {
-            self.log(&report);
+        let reports = [self.frames.report(), self.frames.delays()];
+        for report in reports.iter().flatten() {
+            self.log(report);
         }
         // The compositor also cleans up when the socket closes.
         let _ = self.connection.flush();
@@ -560,8 +563,12 @@ impl Shell {
         let origin = (bar.x as f32, bar.y as f32);
         let frame = Frame::new(geometry.edge(), origin, thickness as f32);
         let at = frame.to_dock(x as f32, y as f32);
+        let before = dock.hover.along();
         dock.hover.moved(pointer, entered, at, geometry.reach());
         dock.moved |= dock.grows();
+        if dock.hover.along() != before {
+            dock.motion.came();
+        }
         if !dock.waiting {
             self.frames.begin();
         }
@@ -571,7 +578,11 @@ impl Shell {
     pub(crate) fn pointer_left(&mut self, pointer: u32) {
         self.frames.begin();
         for dock in &mut self.docks {
+            let before = dock.hover.along();
             dock.hover.left(pointer);
+            if dock.hover.along() != before {
+                dock.motion.came();
+            }
         }
     }
 
@@ -744,6 +755,7 @@ impl Shell {
             told: Told::default(),
             hover: Hover::default(),
             moved: false,
+            motion: Motion::new(),
             clock: None,
             waiting: false,
             postponed: false,
@@ -854,6 +866,8 @@ impl Shell {
                 && self.docks[index].relabels(self.label_version, &mut *self.options.labels);
             if draws || relabels {
                 self.draw_or_fail(index);
+            } else if !self.docks[index].waiting {
+                self.docks[index].motion.forget();
             }
         }
     }
@@ -994,6 +1008,11 @@ impl Shell {
             if due || label != Change::None {
                 dock.layer.commit();
             }
+            if label != Change::None {
+                frames.answered(&mut dock.motion);
+            } else if !dock.waiting {
+                dock.motion.forget();
+            }
             return Ok(false);
         }
         let failed = |error: &dyn std::fmt::Display| Error::Draw(error.to_string());
@@ -1124,6 +1143,7 @@ impl Shell {
         if !at_rest {
             frames.committed();
         }
+        frames.answered(&mut dock.motion);
         // The ones that were there go now that they are replaced.
         dock.buffer = resting;
         if at_rest {

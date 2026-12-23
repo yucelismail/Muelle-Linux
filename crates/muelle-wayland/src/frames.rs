@@ -1,8 +1,24 @@
-//! How long the frames of magnification take, for `scripts/linux/measure.sh`.
+//! How long the frames of magnification take, and how long a motion of the
+//! pointer waits for the commit that shows it, for `scripts/linux/measure.sh`.
 //! Only with the feature `frame-times`; without it nothing is measured.
 
 #[cfg(feature = "frame-times")]
-pub(crate) use on::Frames;
+pub(crate) use on::{Frames, Motion};
+
+#[cfg(not(feature = "frame-times"))]
+pub(crate) struct Motion;
+
+#[cfg(not(feature = "frame-times"))]
+#[expect(clippy::unused_self, reason = "the other one measures")]
+impl Motion {
+    pub const fn new() -> Self {
+        Self
+    }
+
+    pub const fn came(&mut self) {}
+
+    pub const fn forget(&mut self) {}
+}
 
 #[cfg(not(feature = "frame-times"))]
 pub(crate) struct Frames;
@@ -30,7 +46,13 @@ impl Frames {
 
     pub const fn committed(&mut self) {}
 
+    pub const fn answered(&mut self, _: &mut Motion) {}
+
     pub const fn report(&self) -> Option<String> {
+        None
+    }
+
+    pub const fn delays(&self) -> Option<String> {
         None
     }
 }
@@ -53,11 +75,44 @@ mod on {
 
     use crate::Shell;
 
+    /// The motions of the pointer that a dock has not shown yet.
+    pub(crate) struct Motion {
+        first: Option<Instant>,
+        last: Option<Instant>,
+    }
+
+    impl Motion {
+        pub const fn new() -> Self {
+            Self {
+                first: None,
+                last: None,
+            }
+        }
+
+        /// The time of the event itself has no known clock, so it counts from
+        /// here, where the dock has read it.
+        pub fn came(&mut self) {
+            let now = Instant::now();
+            self.first.get_or_insert(now);
+            self.last = Some(now);
+        }
+
+        /// They change nothing that is seen.
+        pub fn forget(&mut self) {
+            *self = Self::new();
+        }
+    }
+
     pub(crate) struct Frames {
         /// When the event came that the next frame answers.
         since: Option<Instant>,
         /// From there to the commit, in microseconds.
         spent: Vec<u32>,
+        /// From the first motion that a commit shows to that commit, also in
+        /// microseconds. It includes the wait for the frame callback.
+        first_motion: Vec<u32>,
+        /// The same from the last one: how old the shown place is.
+        last_motion: Vec<u32>,
         presentation: Option<WpPresentation>,
         /// When the last frame was on the screen, in nanoseconds.
         last: Option<u64>,
@@ -73,6 +128,8 @@ mod on {
                 since: None,
                 // A minute at 144 Hz, so that it does not grow meanwhile.
                 spent: Vec::with_capacity(60 * 144),
+                first_motion: Vec::with_capacity(60 * 144),
+                last_motion: Vec::with_capacity(60 * 144),
                 presentation: globals.bind(qh, 1..=1, GlobalData).ok(),
                 last: None,
                 shown: 0,
@@ -99,9 +156,15 @@ mod on {
 
         pub fn committed(&mut self) {
             if let Some(since) = self.since.take() {
-                let spent = since.elapsed().as_micros();
-                self.spent.push(u32::try_from(spent).unwrap_or(u32::MAX));
+                self.spent.push(micros(since));
             }
+        }
+
+        /// The dock has committed what these motions changed.
+        pub fn answered(&mut self, motion: &mut Motion) {
+            self.first_motion.extend(motion.first.map(micros));
+            self.last_motion.extend(motion.last.map(micros));
+            motion.forget();
         }
 
         fn presented(&mut self, at: u64, refresh: u64) {
@@ -115,22 +178,42 @@ mod on {
         }
 
         pub fn report(&self) -> Option<String> {
-            let mut spent = self.spent.clone();
-            spent.sort_unstable();
-            let most = spent.last()?;
-            let at = |part: usize| f64::from(spent[(spent.len() - 1) * part / 100]) / 1000.0;
             Some(format!(
-                "frame times: {} frames, p50 {:.2} ms, p99 {:.2} ms, most {:.2} ms; \
-                 {} shown, {} late, {} discarded",
-                spent.len(),
-                at(50),
-                at(99),
-                f64::from(*most) / 1000.0,
+                "frame times: {} frames, {}; {} shown, {} late, {} discarded",
+                self.spent.len(),
+                summary(&self.spent)?,
                 self.shown,
                 self.late,
                 self.discarded,
             ))
         }
+
+        /// From the pointer to the commit.
+        pub fn delays(&self) -> Option<String> {
+            Some(format!(
+                "motion to commit: {} commits; first motion {}; last motion {}",
+                self.first_motion.len(),
+                summary(&self.first_motion)?,
+                summary(&self.last_motion)?,
+            ))
+        }
+    }
+
+    fn micros(since: Instant) -> u32 {
+        u32::try_from(since.elapsed().as_micros()).unwrap_or(u32::MAX)
+    }
+
+    fn summary(times: &[u32]) -> Option<String> {
+        let mut times = times.to_vec();
+        times.sort_unstable();
+        let most = times.last()?;
+        let at = |part: usize| f64::from(times[(times.len() - 1) * part / 100]) / 1000.0;
+        Some(format!(
+            "p50 {:.2} ms, p99 {:.2} ms, most {:.2} ms",
+            at(50),
+            at(99),
+            f64::from(*most) / 1000.0,
+        ))
     }
 
     impl Dispatch2<WpPresentation, Shell> for GlobalData {
@@ -169,6 +252,32 @@ mod on {
                 wp_presentation_feedback::Event::Discarded => shell.frames().discarded += 1,
                 _ => {}
             }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn a_motion_waits_from_the_first_to_the_commit() {
+            let mut motion = Motion::new();
+            motion.came();
+            let first = motion.first;
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            motion.came();
+            assert_eq!(motion.first, first);
+            assert!(motion.last > first);
+            motion.forget();
+            assert!(motion.first.is_none() && motion.last.is_none());
+        }
+
+        #[test]
+        fn a_summary_is_in_milliseconds() {
+            let times: Vec<u32> = (1..=101).rev().map(|time| time * 1000).collect();
+            let expected = "p50 51.00 ms, p99 100.00 ms, most 101.00 ms";
+            assert_eq!(summary(&times).as_deref(), Some(expected));
+            assert_eq!(summary(&[]), None);
         }
     }
 }
