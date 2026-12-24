@@ -40,71 +40,207 @@ over() { # app
   # shellcheck disable=SC2046 # two numbers
   pointer move $(place_of "$1")
 }
+# Without waiting for each step.
+press_and_release() {
+  local before
+  before=$(wc -l <"$POINTER_FILES.out")
+  printf '%s\n' press release 1<>"$POINTER_FILES.in"
+  # shellcheck disable=SC2329 # called by eventually
+  is_done() { (($(wc -l <"$POINTER_FILES.out") >= before + 2)); }
+  eventually is_done || fail "the pointer does not answer"
+}
 # Not so soon after the one before that it is a double click.
 click() { # app
   sleep 0.35
   over "$1"
-  pointer press
-  pointer release
+  press_and_release
 }
+# Slow enough for the first click to show, and far from 0.3 s.
 double_click() { # app
   click "$1"
   sleep 0.1
-  pointer press
-  pointer release
+  press_and_release
 }
 # Whatever was to happen has happened.
-stays() { # state
+stays() { # what `state` prints
   sleep 0.4
-  [[ $(state) == "$1" ]] || fail "expected '$1' to stay, got '$(state)'"
+  equals "$1" state || fail "expected '$1' to stay, got '$(state)'"
 }
-# Every window is there, and the dock knows of it.
+is_front() { # window
+  [[ $(front) == "$1" ]]
+}
+# The compositor tells the dock of a window before it tells of a click that
+# comes later, so it is enough that the compositor knows.
 opens() { # words of `open` or `dialog`
   tell "$*"
   # shellcheck disable=SC2329 # called by eventually
-  is_there() { [[ " $(state) " =~ \ ${2:-$1}[*-]*\  || $KIND == sway && $(state) == "${2:-$1}" ]]; }
-  shift
-  eventually is_there "$@" || fail "there is no window: $*, but '$(state)'"
+  is_there() { is_front "${3:-$2}"; }
+  eventually is_there "$@" || fail "the new window is not in front: $*, but '$(front)'"
+}
+closes() { # window
+  tell "close $1"
+  # shellcheck disable=SC2329 # called by eventually
+  is_gone() { [[ " $(names) " != *" $1 "* ]]; }
+  eventually is_gone "$1" || fail "it does not close: $1"
+}
+# The names of windows are their titles, which are for no log.
+ends() {
+  alive || fail "the dock is gone"
+  ! grep -qwE 'r2|d1' "$LOG" || fail "a title is in the log"
+  stop_dock
+}
+
+# What is the same in both compositors. There are the windows red, r2 and
+# yellow, and the dock has the pins red and yellow. Each defines
+# - `front`: the window with the keyboard;
+# - `focus`: gives it to a window;
+# - `names`: of all windows;
+# - `state`: at least what `front` prints.
+common() {
+  local before
+
+  begin "a double click is one click"
+  focus r2
+  focus yellow
+  double_click red
+  expect r2 front
+  stays "$(state)"
+  double_click red
+  expect red front
+  stays "$(state)"
+
+  begin "a click on another app right after one is no double click"
+  focus yellow
+  click red
+  over yellow
+  press_and_release
+  expect yellow front
+
+  begin "only a press and a release on the same icon are a click"
+  before=$(state)
+  sleep 0.35
+  over red
+  pointer press
+  over yellow
+  pointer release
+  stays "$before"
+  over red
+  pointer press
+  pointer move $((W / 2)) 200
+  pointer release
+  stays "$before"
+  over red
+  pointer press
+  pointer move $((W / 2)) 200
+  over red
+  pointer release
+  expect red front
+
+  begin "at the very edge of the screen"
+  sleep 0.35
+  pointer move $((W / 2 + 30)) $((H - 1))
+  press_and_release
+  expect yellow front
+
+  begin "a window closes between press and release"
+  opens open blue
+  shows "red. yellow. | blue."
+  over blue
+  sleep 0.35
+  pointer press
+  closes blue
+  # It was used last, so it keeps its place.
+  shows "red. yellow. | blue"
+  before=$(state)
+  pointer release
+  stays "$before"
+  focus red
+  X=-36 click yellow
+  expect yellow front
+  ends
+
+  begin "the icons move between press and release"
+  start_dock "$(pins red yellow)"
+  shows "red. yellow."
+  # On the right part of red, where yellow is once green has come.
+  pointer move $((W / 2 - 16)) $((H - 41))
+  pointer press
+  opens open green
+  shows "red. yellow. | green."
+  # Until they stand where they belong.
+  sleep 0.4
+  before=$(state)
+  pointer release
+  stays "$before"
+  # It is yellow now.
+  press_and_release
+  expect yellow front
+  closes green
+  ends
+
+  begin "at rest after the clicks"
+  # So that `expect_idle` sees each drawing.
+  DOCK_ENV=(WAYLAND_DEBUG=1)
+  start_dock "$(pins red yellow)"
+  shows "red. yellow."
+  focus r2
+  focus yellow
+  click red
+  expect r2 front
+  click yellow
+  expect yellow front
+  away
+  rests
+  expect_idle
+  ends
+  DOCK_ENV=()
 }
 
 if [[ $KIND == sway ]]; then
-  # The name of the window with the keyboard.
-  state() {
+  # With `*` after the one with the keyboard.
+  windows() {
     ipc -t get_tree | python3 -c '
 import json, sys
 def walk(node):
-    if node.get("pid") and node["focused"]:
-        print(node["name"])
+    if node.get("pid"):
+        print(node["name"] + "*" * node["focused"])
     for child in node["nodes"] + node["floating_nodes"]:
         walk(child)
 walk(json.load(sys.stdin))'
   }
-  focus() { ipc "[title=\"^$1\$\"]" focus >/dev/null; }
+  front() { windows | sed -n 's/\*$//p'; }
+  names() { windows | tr -d '*' | xargs; }
+  # There is nothing else that a click changes here.
+  state() { front; }
+  focus() { # window
+    ipc "[title=\"^$1\$\"]" focus >/dev/null
+    expect "$1" front
+  }
   ipc focus_follows_mouse no >/dev/null
   opens open red
   opens open red r2
   opens open yellow
 
   begin "windows from before the dock, of which one was active"
+  focus red
   start_dock "$(pins red yellow)"
   shows "red. yellow."
-  # Nobody saw which one of red was active last.
+  # So the dock knows that red is in front.
   click red
-  expect 1 eval 'state | grep -cE "^r(ed|2)$"'
+  expect r2 state
 
   for SCALE in 1 1.25 2; do
     ipc output "$FIRST" mode "$(python3 -c "print('%dx%d' % ($W * $SCALE, $H * $SCALE))")" scale "$SCALE" >/dev/null
+    drawn_at() { grep -oE ' at [0-9.]+, buffer' "$LOG" | tail -n 1 | tr -dc 0-9.; }
+    expect "$SCALE" drawn_at
     shows "red. yellow."
 
     begin "scale $SCALE: an app behind comes back with its last window"
     focus red
-    expect red state
     focus yellow
-    expect yellow state
     click red
     expect red state
     focus r2
-    expect r2 state
     click yellow
     expect yellow state
     click red
@@ -134,7 +270,9 @@ walk(json.load(sys.stdin))'
   expect yellow state
   click red
   expect r2 state
-  stop_dock
+  ipc '[title="^yellow$"]' move container to workspace current >/dev/null
+
+  common
 
   begin "each dock clicks the windows on its output"
   ONE=$FIRST
@@ -156,7 +294,7 @@ walk(json.load(sys.stdin))'
   # It is not there.
   X=1280 click yellow
   stays r2
-  stop_dock
+  ends
 else
   # What an expression in KWin's scripts is.
   print() { # JavaScript
@@ -172,16 +310,23 @@ else
     print "workspace.stackingOrder.filter((w) => w.caption != '')
       .map((w) => w.caption + (w.minimized ? '-' : '') + (w.active ? '*' : '')).join(' ')"
   }
-  # A property of the window with this name.
+  names() { state | tr -d '*-'; }
+  front() { state | tr ' ' '\n' | sed -n 's/\*$//p'; }
+  focus() { # window
+    script "workspace.activeWindow = workspace.windowList().find((w) => w.caption == '$1');"
+    expect "$1" front
+  }
+  # Sets a property of the window with this name.
   set_window() { # name, property, value
-    script "workspace.windowList().find((w) => w.caption == '$1').$2 = $3;"
+    local window="workspace.windowList().find((w) => w.caption == '$1')"
+    script "$window.$2 = $3;"
+    expect true print "String($window.$2) == String($3)"
   }
   read -r W H < <(python3 -c "print(int(1280 / $KWIN_SCALE), int(720 / $KWIN_SCALE))")
   start_pointer "$WORK" "$W" "$H"
   opens open red
   opens open red r2
   opens open yellow
-  DOCK_ENV=(WAYLAND_DEBUG=1)
   start_dock "$(pins red yellow)"
   shows "red. yellow."
   grep -q "at $KWIN_SCALE," "$LOG" || fail "the scale is not $KWIN_SCALE"
@@ -206,12 +351,7 @@ else
   click yellow
   expect "red r2 yellow*" state
 
-  begin "a double click is one click"
-  click red
-  expect "yellow red r2*" state
-  double_click yellow
-  expect "red r2 yellow*" state
-  stays "red r2 yellow*"
+  begin "a double click minimizes, or brings back, once"
   double_click yellow
   eventually minimized || fail "it is not minimized: $(state)"
   sleep 0.4
@@ -233,81 +373,17 @@ else
   both_back() { [[ $(open_ones) =~ ^yellow\ (red\ r2|r2\ red)\*$ ]]; }
   eventually both_back || fail "got $(state)"
   click yellow
-  expect 1 eval 'state | grep -c "yellow\*$"'
+  expect yellow front
 
-  begin "only a press and a release on the same icon are a click"
-  before=$(state)
-  sleep 0.35
-  over red
-  pointer press
-  over yellow
-  pointer release
-  stays "$before"
-  over red
-  pointer press
-  pointer move $((W / 2)) 200
-  pointer release
-  stays "$before"
-  over red
-  pointer press
-  pointer move $((W / 2)) 200
-  over red
-  pointer release
-  expect 1 eval 'state | grep -cE "^yellow .*\*$"'
-
-  begin "at the very edge of the screen"
-  sleep 0.35
-  pointer move $((W / 2 + 30)) $((H - 1))
-  pointer press
-  pointer release
-  expect 1 eval 'state | grep -c "yellow\*$"'
-
-  begin "a window closes between press and release"
-  opens open blue
-  shows "red. yellow. | blue."
-  X=-36 click red
-  expect 1 eval 'state | grep -cE "r(ed|2)\*$"'
-  before=$(state | sed 's/blue //')
-  over blue
-  sleep 0.35
-  pointer press
-  tell "close blue"
-  # It was used last, so it keeps its place.
-  shows "red. yellow. | blue"
-  pointer release
-  stays "$before"
-  alive || fail "the dock is gone"
-  X=-36 click yellow
-  expect 1 eval 'state | grep -c "yellow\*$"'
-  stop_dock
-
-  begin "the icons move between press and release"
-  start_dock "$(pins red yellow)"
-  shows "red. yellow."
-  sleep 0.35
-  # On the right part of red, where yellow is once green has come.
-  pointer move $((W / 2 - 16)) $((H - 41))
-  pointer press
-  opens open green
-  shows "red. yellow. | green."
-  sleep 0.4
-  before=$(state)
-  pointer release
-  stays "$before"
-  # It is yellow now.
-  pointer press
-  pointer release
-  expect 1 eval 'state | grep -c "yellow\*$"'
-  tell "close green"
-  stop_dock
+  common
 
   begin "a window and its dialog are one"
-  tell "close r2"
+  closes r2
   start_dock "$(pins red yellow)"
   shows "red. yellow."
   opens dialog red d1 red
   click yellow
-  expect 1 eval 'state | grep -c "yellow\*$"'
+  expect yellow front
   click red
   expect "yellow red d1*" state
   click red
@@ -317,28 +393,22 @@ else
 
   begin "a dialog that is in no list still counts for its window"
   set_window d1 skipTaskbar true
-  sleep 0.3
   click red
   expect "yellow*" open_ones
   click red
   # KWin has brought it back with its window.
   expect "yellow red* d1" state
-  tell "close d1"
+  closes d1
 
   begin "windows on another desktop are not for the click"
   script "workspace.createDesktop(1, 'two');"
-  sleep 0.3
+  expect 2 print "workspace.desktops.length"
   set_window yellow desktops "[workspace.desktops[1]]"
-  shows "red. yellow"
+  expect red front
+  before=$(state)
   click yellow
-  sleep 0.4
-  expect "0" eval 'state | grep -c "yellow\*" || true'
-
-  begin "at rest after the clicks"
-  pointer move $((W / 2)) 100
-  rests
-  expect_idle
-  stop_dock
+  stays "$before"
+  ends
 
   begin "with all desktops, those on this one come first"
   opens open red r2
@@ -348,12 +418,12 @@ else
   shows "red. yellow. | green."
   desktop_now() { print "workspace.desktops.indexOf(workspace.currentDesktop)"; }
   X=-36 click red
-  expect 1 eval 'state | grep -c "red\*"'
-  [[ $(desktop_now) == 0 ]] || fail "the user is on another desktop"
+  expect red front
+  expect 0 desktop_now
   X=-36 click yellow
-  expect 1 eval 'state | grep -c "yellow\*"'
-  [[ $(desktop_now) == 1 ]] || fail "the user is not where the window is"
-  stop_dock
+  expect yellow front
+  expect 1 desktop_now
+  ends
 fi
 kill "$WINDOWS"
 
