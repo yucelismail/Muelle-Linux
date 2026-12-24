@@ -37,6 +37,10 @@ pub enum PixelOrder {
 /// A buffer to fill, every pixel of it: it holds what was drawn before.
 #[derive(Debug)]
 pub struct Canvas<'a> {
+    /// The connector name of the output the dock is on, or else of the last
+    /// one; `None` while that is not known. With `Options::items_by_output` it
+    /// is the one that `Options::placement` was last asked for.
+    pub output: Option<&'a str>,
     pub pixels: &'a mut [u8],
     pub width: u32,
     pub height: u32,

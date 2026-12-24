@@ -93,7 +93,8 @@ pub enum Error {
 }
 
 /// The placement on the output with this connector name, such as `DP-1`;
-/// `None` when the compositor chooses the output or does not name it.
+/// `None` while it is not known where the compositor puts the dock, or if it
+/// does not name its outputs.
 pub type PlacementFor = Box<dyn Fn(Option<&str>) -> Placement>;
 
 /// Told what is new about the open windows, after each round of events.
@@ -108,6 +109,9 @@ pub struct Options {
     /// stays as it was. Whatever `draw` and `labels` know of the items must
     /// always be what this returns: between the two no dock is drawn.
     pub placement: PlacementFor,
+    /// The items are not the same on every output. The docks are then arranged
+    /// anew when one of them turns out to be on another output.
+    pub items_by_output: bool,
     pub draw: Draw,
     pub labels: Box<dyn Labels>,
     pub windows: FollowWindows,
@@ -268,6 +272,8 @@ struct Dock {
     output: Option<WlOutput>,
     /// Where the surface is.
     shown_on: Option<WlOutput>,
+    /// The connector name of that output, or else of the last one.
+    name: Option<String>,
     /// The output, with its logical size, whose edge was last measured.
     measured: Option<(WlOutput, (i32, i32))>,
     /// Measures the edge again while the dock stays as it is.
@@ -345,7 +351,7 @@ impl Dock {
     fn label(&self, version: u64, labels: &mut dyn Labels) -> Option<Shown> {
         let drawn = self.drawn.as_ref()?;
         let item = self.geometry.icon_at(drawn.pose, self.hover.along()?)?;
-        let plate = labels.plate(item, drawn.scale.in_120ths());
+        let plate = labels.plate(self.name.as_deref(), item, drawn.scale.in_120ths());
         // There is no surface without a size.
         let plate = plate.filter(|&(width, height)| width > 0 && height > 0)?;
         let placed = placed(&self.geometry, drawn.size, drawn.scale, drawn.pose);
@@ -792,16 +798,24 @@ impl Shell {
                 let known = self.output_state.info(&output).is_some();
                 let has_dock = |dock: &Dock| dock.output.as_ref() == Some(&output);
                 if known && !self.docks.iter().any(has_dock) {
-                    self.add(Some(output));
+                    let name = self.output_name(Some(&output));
+                    self.add(Some(output), name);
                 }
             }
         } else if self.docks.is_empty() && !outputs.is_empty() {
-            self.add(None);
+            // With several the compositor tells its choice only once there is
+            // something on the surface.
+            let name = match &outputs[..] {
+                [only] => self.output_name(Some(only)),
+                _ => None,
+            };
+            self.add(None, name);
         }
     }
 
-    fn add(&mut self, output: Option<WlOutput>) {
-        let placement = (self.options.placement)(self.output_name(output.as_ref()).as_deref());
+    /// `name` is that of the output the dock will be on, if known.
+    fn add(&mut self, output: Option<WlOutput>, name: Option<String>) {
+        let placement = (self.options.placement)(name.as_deref());
         // With fractional scales the compositor tells it before the first
         // drawing; the others only once the surface is on an output.
         let scale = match self.capabilities.fractional {
@@ -844,6 +858,7 @@ impl Shell {
             measured: self.with_size(output.as_ref()),
             shown_on: output.clone(),
             output,
+            name,
             probe: None,
             placement,
             arrangement: self.arrangement,
@@ -939,6 +954,7 @@ impl Shell {
         {
             self.rearrange();
         }
+        self.name_docks();
         for index in 0..self.docks.len() {
             if self.stopping {
                 return;
@@ -991,15 +1007,31 @@ impl Shell {
         }
     }
 
+    /// Takes the names of the outputs that the docks are on now. While a dock
+    /// is on none, or on one without a name, it keeps the last.
+    fn name_docks(&mut self) {
+        let mut renamed = false;
+        for index in 0..self.docks.len() {
+            let name = self.output_name(self.docks[index].shown_on.as_ref());
+            let dock = &mut self.docks[index];
+            if name.is_some() && name != dock.name {
+                dock.name = name;
+                renamed = true;
+            }
+        }
+        if renamed && self.options.items_by_output {
+            self.rearrange();
+        }
+    }
+
     /// Asks for the placement of this dock again if it is no longer the one of
     /// `rearrange`. Returns whether it did.
     fn arrange(&mut self, index: usize) -> bool {
         if self.docks[index].arrangement == self.arrangement {
             return false;
         }
-        let name = self.output_name(self.docks[index].output.as_ref());
-        let placement = (self.options.placement)(name.as_deref());
         let dock = &mut self.docks[index];
+        let placement = (self.options.placement)(dock.name.as_deref());
         dock.placement = Placement {
             edge: dock.placement.edge,
             ..placement
@@ -1197,6 +1229,7 @@ impl Shell {
         let sides = dock.geometry.icon_sides();
         let factor = drawn.scale.factor() as f32;
         let radius = (options.draw)(Canvas {
+            output: dock.name.as_deref(),
             pixels,
             width: columns,
             height: rows,
@@ -1351,6 +1384,7 @@ fn relabel(
         }
     };
     let tools = Tools {
+        output: dock.name.as_deref(),
         shm,
         format: capabilities.pixels,
         labels: &mut *options.labels,

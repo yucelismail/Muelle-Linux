@@ -31,7 +31,7 @@ mod linux {
     struct NoLabels;
 
     impl Labels for NoLabels {
-        fn plate(&mut self, _: usize, _: u32) -> Option<(u32, u32)> {
+        fn plate(&mut self, _: Option<&str>, _: usize, _: u32) -> Option<(u32, u32)> {
             None
         }
         fn draw(&mut self, _: LabelCanvas<'_>) {}
@@ -131,6 +131,7 @@ mod linux {
                 edge_gap: 0,
                 window_gap: 0,
             }),
+            items_by_output: false,
             draw: Box::new(|canvas| {
                 canvas.pixels.fill(0xFF);
                 None
