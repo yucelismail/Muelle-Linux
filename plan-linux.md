@@ -1852,6 +1852,23 @@ Measured with `measure.sh`, 6 icons and 30 windows, before and after: 4.78 and 4
 
 Open: a settings file that is a symbolic link is replaced by a file, as `muelle-config` does everywhere. An `applications` folder that is a link and is pointed elsewhere, as on NixOS, is not noticed, nor is a link to a folder that comes or goes in one. An icon that a package brings more than 300 ms after its entry is only seen at the next start if the app is already in the dock.
 
+#### Which windows a dock leaves out (2026-12-24)
+
+Two settings that Windows has leave windows out: `show_other_workspaces`, off by default, and `dock_apps`, where `Display` gives each dock only the windows on its output. Both also decide about the dots; which windows a click is for comes with the click.
+
+- **Open is open:** `Roster` knows every window, and the settings only apply when the lists for the docks are made (`Apps::arranged`). Going to another virtual desktop closes nothing, makes no app one that was used last and writes nothing to the disk. This differs from Windows on purpose: there the window tracker leaves the windows out, so an app that is only open on other desktops counts as closed.
+- **Virtual desktops** are only told by KWin. `zwlr_foreign_toplevel_manager_v1` does not tell workspaces, so in Sway and Hyprland the windows of all of them are shown.
+- **In doubt a window is shown:** one that is on no known output is in every dock, and a dock whose output is not known has the windows of all.
+- **Which output:** `Canvas` and `Labels` get the name of the output the dock is on, or else of the last one. Where the compositor chooses among several, it tells its choice only after the first picture; the dock is then arranged and drawn once more, but only with `Display`.
+- **Groups** have the dot of the members that are shown.
+- **Pictures** are kept for all open apps, also for those that are left out, so nothing is drawn by the helper processes when the user comes back to a desktop. An app that opens where a dock does not show it has that dock drawn once for this.
+
+`scripts/linux/test-filters.sh` passes in headless Sway 1.11, on the screen (8 cases, with two outputs), and in virtual KWin 6.6.7, from the log (7, with two virtual desktops and two outputs).
+
+Measured with `measure.sh`, 6 icons, no bus, 20 s of rest, before and after: with 30 windows 4.78 and 4.57 MiB of private memory (1.28 and 1.26 without the program's own file), 36 and 35 ms to the first frame. No CPU time and no wake-ups with 0, 10 and 30 windows, nor with 30 and `Display`. The program grows from 6.63 to 6.65 MiB.
+
+Not tried: Hyprland and a real Plasma session with several desktops or displays.
+
 ## 21. Glossary
 
 | Term | Meaning |
