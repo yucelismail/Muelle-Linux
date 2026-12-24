@@ -6,13 +6,14 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     ffi::OsStr,
     sync::Arc,
+    time::{Duration, Instant},
 };
 
 use muelle_config::{Config, DockApps, DockGroup};
 use muelle_core::roster::{Group, MAX_RECENT, Roster, is_group_id, is_separator_id};
 use muelle_xdg::{AppMatcher, DesktopEntry, matcher};
 
-use crate::{label::name, proc::Process};
+use crate::{label::name, launch::Command, proc::Process};
 
 /// Before the app ID of windows that belong to no installed app. They have a
 /// place all the same (plan-linux.md D-16), but cannot be started again.
@@ -21,6 +22,10 @@ const UNMATCHED: &str = "muelle:unmatched:";
 const NAMELESS: &str = "muelle:window:";
 /// What both have for an icon, from the freedesktop.org icon names.
 const PROGRAM_ICON: &str = "application-x-executable";
+
+/// The worker may be busy with a folder that does not answer. A click is not
+/// to wait for that.
+const ANSWERED_WITHIN: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Slot {
@@ -48,6 +53,8 @@ struct App {
     installed: bool,
     /// Not a mere helper of another one, as the menu does not show it either.
     lasting: bool,
+    /// `None` if nobody knows how to start it.
+    command: Option<Command>,
 }
 
 impl App {
@@ -57,6 +64,7 @@ impl App {
             name: name::shown(&entry.name, id).into(),
             installed: entry.is_installed(path),
             lasting: !entry.no_display,
+            command: Command::of(entry),
         }
     }
 }
@@ -191,6 +199,8 @@ struct Origin {
     pid: u32,
     /// `None` until it is known, and for good if it cannot be read.
     process: Option<Process>,
+    /// When it was asked for, until there is an answer.
+    asked: Option<Instant>,
 }
 
 /// An open window.
@@ -311,16 +321,17 @@ impl Apps {
         std::mem::take(&mut self.asks)
     }
 
-    /// `follow` then takes what has changed. Returns whether the window is
-    /// still there: its number does not come again, but that of the process
-    /// may.
-    pub fn set_process(&mut self, number: u64, pid: u32, process: Process) -> bool {
+    /// `follow` then takes what has changed. Returns whether there is anything:
+    /// the process can be read and the window is still there, whose number
+    /// does not come again, though that of the process may.
+    pub fn set_process(&mut self, number: u64, pid: u32, process: Option<Process>) -> bool {
         let origin = self.origins.get_mut(&number);
         let Some(origin) = origin.filter(|origin| origin.pid == pid) else {
             return false;
         };
-        origin.process = Some(process);
-        true
+        origin.asked = None;
+        origin.process = process;
+        origin.process.is_some()
     }
 
     /// All apps cannot be known: windows are shown without.
@@ -357,7 +368,11 @@ impl Apps {
                 let known = before.remove(&number).filter(|origin| origin.pid == pid);
                 let origin = known.unwrap_or_else(|| {
                     self.asks.push((number, pid));
-                    Origin { pid, process: None }
+                    Origin {
+                        pid,
+                        process: None,
+                        asked: Some(Instant::now()),
+                    }
                 });
                 found = origin.process.as_ref().and_then(|process| {
                     matcher.find(matcher::Window {
@@ -447,6 +462,32 @@ impl Apps {
             .iter()
             .filter(counts)
             .map(|window| (window.app.as_str(), window.number))
+    }
+
+    /// Whether it is known which windows are whose, as far as that is soon to
+    /// be known.
+    pub fn knows_windows(&self, now: Instant) -> bool {
+        let is_asked = |origin: &Origin| {
+            let asked = origin.asked;
+            asked.is_some_and(|asked| now.duration_since(asked) < ANSWERED_WITHIN)
+        };
+        self.catalog.matcher.is_some() && !self.origins.values().any(is_asked)
+    }
+
+    /// The lowest number above this one of a window of this app, wherever that
+    /// is.
+    pub fn window_after(&self, app: &str, number: u64) -> Option<u64> {
+        let own = self.windows.iter().filter(|window| window.app == app);
+        own.map(|window| window.number)
+            .filter(|&own| own > number)
+            .min()
+    }
+
+    /// The name of an app and how it is started; `None` for what stands for a
+    /// window of no app.
+    pub fn to_start(&self, app: &str) -> Option<(Arc<str>, Option<Command>)> {
+        let app = self.catalog.apps.get(app)?;
+        Some((Arc::clone(&app.name), app.command.clone()))
     }
 
     /// The icons of all apps that are or may soon be in a dock, each once.

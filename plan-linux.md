@@ -4,7 +4,7 @@
 |---|---|
 | **Document** | Plan for porting Muelle (the macOS-style dock and menu bar) to Linux |
 | **Owner** | Ismail |
-| **Plan version** | **0.3.1**, 2026-12-24 (section 0.2) |
+| **Plan version** | **0.3.2**, 2026-12-25 (section 0.2) |
 | **First written** | 2026-12-15 |
 | **Base version** | Written for Muelle 0.1.40 (Windows, commit `26c90aa`); features reviewed up to 0.1.50 and its unreleased changes on 2026-12-24 (section 9.1) |
 | **Status** | In use. Phases 0 to 2 are done, Phase 3 is in progress. What is decided is in section 0.1, what is built in section 20 |
@@ -41,7 +41,7 @@ When two parts disagree, the decision log (section 19) wins, then the phase resu
 
 | Question | Answer | Decision |
 |---|---|---|
-| Can I use it as my dock? | Not yet. It shows your pinned and open apps, with a dot for the open ones, magnifies them, and a click brings an open app to the front or minimizes it, but it cannot start one yet. No package and no release date. | Section 20 |
+| Can I use it as my dock? | Not yet. It shows your pinned and open apps, with a dot for the open ones, magnifies them, and a click starts an app, brings it to the front or minimizes it. It has no menus yet, and nothing can be pinned with the mouse. No package and no release date. | Section 20 |
 | X11? | No. Wayland only for the beta. | D-01 |
 | Which desktops? | KDE Plasma 6 first. Then Hyprland, Sway, niri, COSMIC and similar. | D-02 |
 | GNOME? | After the beta, through a Shell extension. A community extension may come earlier: the maintainers accepted one that was offered in [#232](https://github.com/crafter-station/Muelle/issues/232), and its pull request has not arrived yet. | D-02, D-19 |
@@ -68,6 +68,7 @@ One pull request raises it once, by its largest change, and adds a line here:
 
 | Version | Date | What changed |
 |---|---|---|
+| 0.3.2 | 2026-12-25 | A click starts an app; apps start as systemd services, not scopes |
 | 0.3.1 | 2026-12-24 | In KDE a window is minimized into its icon in the dock |
 | 0.3.0 | 2026-12-24 | Phase 2 done and Phase 3 in progress; a GNOME extension accepted (D-19); D-20; the files as they are now (section 8); features of Muelle up to 0.1.50 and after; version numbers for the plan |
 | 0.2.0 | 2026-12-23 | The maintainers' revision: what applies today (section 0.1), the table of new Windows features (section 9.1), D-07 to D-09 accepted, D-19 |
@@ -308,7 +309,7 @@ Memory rule: load fonts through fontconfig matching for the UI family and the fa
 | Own name `<app-id>` on the session bus | Single instance, `--quit` / `--restore`, "config changed" from Settings, capability query | 4 |
 | `org.kde.PlasmaShell` (scripting) | Plasma panel takeover and give-back (on by default, D-11) | 4 |
 | `org.freedesktop.login1` | Sleep and resume (`PrepareForSleep`), lock, power off, reboot, suspend | 4 / 6 |
-| `org.freedesktop.systemd1` (user) | Launching apps in their own scope (`StartTransientUnit`) | 3 |
+| `org.freedesktop.systemd1` (user) | Launching apps, each as a service of its own (`StartTransientUnit`) | 3 |
 | `org.freedesktop.UPower` | Battery, battery saver (through `org.freedesktop.UPower.PowerProfiles`); also the battery of many wireless mice, keyboards and headsets | 6 / 9 |
 | `org.freedesktop.NetworkManager` | Network status | 6 |
 | `org.kde.StatusNotifierWatcher` + `com.canonical.dbusmenu` | Tray icons and their menus | 6 |
@@ -562,11 +563,12 @@ windock/
 │  │          later: trash, user dirs, recent files, autostart
 │  ├─ muelle-wayland/                # Linux compositor layer
 │  │  ├─ src/ lib.rs shell.rs geometry.rs scale.rs canvas.rs ring.rs pixels.rs frames.rs blur.rs
-│  │  │       pointer.rs hover.rs label.rs retry.rs windows/{mod,model,plasma,wlr}.rs
-│  │  │       later: activation, drag and drop, windows/cosmic.rs, capture (Phase 7)
+│  │  │       pointer.rs press.rs activation.rs hover.rs icons.rs label.rs retry.rs
+│  │  │       windows/{mod,model,plasma,wlr}.rs
+│  │  │       later: drag and drop, windows/cosmic.rs, capture (Phase 7)
 │  │  └─ examples/                   # client, pointer and windows, for the tests
 │  ├─ muelle-desktop/                # D-Bus services
-│  │  └─ src/ lib.rs bus.rs portal.rs theme.rs
+│  │  └─ src/ lib.rs bus.rs portal.rs theme.rs launch.rs systemd.rs direct.rs environment.rs
 │  │          later: a file for each service of section 5.7
 │  ├─ muelle-i18n/                   # LATER (just in time): dock strings shared by both docks
 │  ├─ muelle-usage/                  # LATER: AI quota providers, extracted from apps/dock/src/usage
@@ -574,7 +576,7 @@ windock/
 ├─ apps/
 │  ├─ dock-linux/                    # muelle-linux binary
 │  │  ├─ src/ main.rs app.rs apps.rs worker.rs watch.rs proc.rs first.rs plate.rs palette.rs
-│  │  │       picture.rs icon.rs + icon/ label.rs + label/ helper.rs memory.rs log.rs
+│  │  │       click.rs launch.rs picture.rs icon.rs + icon/ label.rs + label/ helper.rs memory.rs log.rs
 │  │  │       later: menus, drag, visibility, menubar/ (Phase 6)
 │  │  └─ tests/ program.rs plates/    # reference pictures at 1x, 1.25x and 2x
 │  ├─ dock-gnome/                    # COMMUNITY, when its pull request arrives: GNOME Shell extension (D-19), GJS, outside the Cargo workspace
@@ -605,6 +607,7 @@ windock/
 │  ├─ test-glass.sh · test-icons.sh · test-hover.sh · test-labels.sh   # what is on the screen
 │  ├─ test-windows.sh · test-live.sh # the window list, and what the dock shows of it
 │  ├─ test-filters.sh · test-click.sh # which windows a dock leaves out, and what a click does
+│  ├─ test-launch.sh                 # what a click starts
 │  ├─ test-minimize.sh               # where KWin minimizes the windows to
 │  └─ test-apps.sh                   # apps that are installed or removed, and what is saved
 ├─ spikes/linux/                     # Phase 0 prototypes, a crate of their own
@@ -626,7 +629,7 @@ Tier column: **K** = KDE, **W** = wlroots family, **C** = COSMIC, **G** = GNOME 
 | Light/dark theme, accent | Settings portal (`color-scheme`, `accent-color`), live | 2 | ✓ | ✓ | ✓ | 10 |
 | Reserve screen space (AppBar) | layer-shell `exclusive_zone` | 2 | ✓ | ✓ | ✓ | 10 (struts) |
 | Running apps, grouping, indicators | Window list (`muelle_wayland::Windows`) + app-id matcher | 3 | ✓ | ✓ | ✓ | 10 |
-| Launch apps (`ShellExecute`) | Desktop Entry `Exec` (spec-correct quoting, no shell) in a systemd transient scope `app-muelle-<id>-<rand>.scope`; `xdg-activation` token; `DBusActivatable` apps through D-Bus | 3 | ✓ | ✓ | ✓ | ✓ |
+| Launch apps (`ShellExecute`) | Desktop Entry `Exec` (spec-correct quoting, no shell) as a systemd transient service `app-muelle-<id>@<n>.service`; `xdg-activation` token; apps without `Exec` through D-Bus | 3 | ✓ | ✓ | ✓ | ✓ |
 | Activate, click-front-app-to-minimize, close | Toplevel requests | 3 | ✓ | ✓ | ✓ | 10 |
 | Attention bounce | KDE `demands_attention` state. **Verify** the wlr equivalent (urgency is often absent). | 3 | ✓ | ~ | ~ | 10 |
 | Pins, reorder, groups, folders | `muelle-config` + `muelle-core` roster (shared) | 3 / 5 | ✓ | ✓ | ✓ | 10 |
@@ -842,7 +845,7 @@ Spikes in `spikes/linux/`, each a small binary with a short written result:
 - Grouping through the matcher; running indicators; the active app.
 - Launching:
   - Desktop Entry `Exec` with correct field-code handling and no shell;
-  - in a systemd transient scope, falling back to a double-fork when there is no systemd;
+  - as a systemd transient service, falling back to a double-fork when there is no systemd;
   - an `xdg-activation` token;
   - bounce on launch.
 - Activate; click the front app to minimize; close; minimize geometry for the compositor's animation; attention bounce where available.
@@ -1878,7 +1881,7 @@ A click on an app with open windows does what it does on Windows with `click_sho
 
 | Windows of the app that count | Click |
 |---|---|
-| None | Nothing yet; this will start the app |
+| None | It starts the app (see below) |
 | All minimized | They come back |
 | None of the open ones is active | The open ones come to the front; minimized ones stay so |
 | One is active, and it is the only open one | It is minimized. Nothing in Sway and Hyprland, which cannot |
@@ -1912,6 +1915,24 @@ Measured with 30 windows for 30 s of rest: no CPU time and no wake-ups, in Sway 
 By hand in the same KWin, an output was turned off and on again, with one dock and with a dock on each: the icon was in the dock that was left.
 
 Not tried: how the animation looks, in a real Plasma session.
+
+#### A click starts an app (2026-12-25)
+
+A click on an app without a window in this dock starts it, also if it has one that the settings leave out, as on Windows. The middle button always opens another window, as on Windows. Shift and a click do the same there, but the dock hears no keyboard yet.
+
+- **How:** what `Exec` says, without a shell, as a transient service of the user's systemd (`app-muelle-<id>@<n>.service`), or without systemd as a program of its own that outlives the dock. systemd recommends services over scopes, and a service tells whether its program could be run. D-Bus is only for apps without a usable `Exec`. This happens on the thread that follows the theme, which is therefore there without a session bus too.
+- **To the front:** the dock asks for an `xdg-activation` token with the serial of the button's release, its seat and the dock's surface. After 100 ms without an answer the app starts without one, and an answer that comes later is not heard: nothing starts twice. The dock does not name the app in the request, or KWin would show its own sign of a starting app at the pointer.
+- **While it starts** and has no window in this dock, more left clicks on it do nothing, until it has a new window, it fails, or 10 s are over. The window that then comes is safe from a left click for 500 ms: the second one of a double click would minimize it.
+- **An app that may be open** is not started by a left click: that is so until all installed apps are known, a moment after the dock's start, and while the process of a window is looked up whose app ID says nothing, for 1 s at most.
+- **A program that is gone** is a line in the log, which never says which app was started. The next click tries again.
+
+`scripts/linux/test-launch.sh` passes in headless Sway 1.11 (17 cases) and in virtual KWin 6.6.7 (19 cases). KWin runs there with its strictest protection against windows that take the focus (level 4): the started window comes to the front, and one that throws its token away stays behind.
+
+Tried by hand with the user's real systemd, from the dock in a headless Sway: the app ran as its own service in `app.slice` and stayed when the dock ended.
+
+Measured with `measure.sh --bus`, 30 windows, 20 s of rest: 6.63 MiB of private memory (1.06 without the program's own file), 12 ms to the first frame, 4 threads, no CPU time and no wake-ups. Once, 5 s after a launch, the thread for the bus wakes up for the time limit of that launch. The program has 6.91 MiB.
+
+Not tried: Hyprland, and a real Plasma session.
 
 ## 21. Glossary
 

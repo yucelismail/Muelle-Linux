@@ -6,7 +6,8 @@
 #
 # Needs what harness.sh needs, and the examples client and pointer.
 #
-# A script may set KWIN_OUTPUTS (1), KWIN_SCALE (1), and KWIN_BUS=1 for a bus of KWin's own
+# A script may set KWIN_OUTPUTS (1), KWIN_SCALE (1), KWIN_FOCUS (how much KWin
+# keeps new windows from the front, up to 4), and KWIN_BUS=1 for a bus of KWin's own
 # through which it can be told what to do (`script`) and asked (`print`); this needs dbus-daemon
 # and gdbus.
 
@@ -163,6 +164,9 @@ printf '%s\n' '#!/bin/sh' "echo \"\$DISPLAY \$XAUTHORITY\" >$WORK/display" >"$WO
 chmod +x "$WORK/tell-display"
 if [[ $KIND == kwin ]]; then
   KWIN_ENV=(KWIN_WAYLAND_NO_PERMISSION_CHECKS=1)
+  if [[ -n ${KWIN_FOCUS:-} ]]; then
+    printf '%s\n' '[Windows]' "FocusStealingPreventionLevel=$KWIN_FOCUS" >"$WORK/home/kwinrc"
+  fi
   if [[ -n ${KWIN_BUS:-} ]]; then
     start_bus "$WORK"
     # What a script prints is to be in the log of KWin.

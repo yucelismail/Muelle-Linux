@@ -14,8 +14,9 @@ and build it with us.**
 ## Where we are
 
 **You cannot use it as your dock yet.** It shows your pinned and open apps, and
-a click brings an open one to the front or minimizes it, but nothing starts an
-app yet. There is no package and no release date.
+a click starts one, brings it to the front or minimizes it, but there are no
+menus, and nothing can be pinned with the mouse. There is no package and no
+release date.
 
 What works today:
 
@@ -25,6 +26,8 @@ What works today:
 - light and dark, high contrast and the icon theme, followed live;
 - the icons of your pinned and open apps, from your icon theme, with a dot for
   those that are open;
+- a click to start an app or switch to it, and the middle button for one more
+  window;
 - icons that grow smoothly under the pointer, with the name of the app above;
 - no CPU use and no wake-ups while nothing happens.
 
@@ -38,7 +41,7 @@ seen parts of it. Everything else is waiting for you.
 | --- | --- | --- |
 | Foundations | Shared code that builds and is tested on both systems | Done |
 | The dock you see | Glass, theme, magnification, icons, labels | Done; a comparison with the Windows dock is left |
-| Live apps | Start, switch and minimize apps; running dots; pins | Open apps and their dots are there, and a click switches to an app or minimizes it; starting one is next |
+| Live apps | Start, switch and minimize apps; running dots; pins | Open apps and their dots are there, and a click starts an app, switches to it or minimizes it; closing and pinning are next |
 | Living on your desktop | Auto-hide, on each display only its own open apps, start at sign-in, a safe way back | Planned |
 | Beta | Menus, drag and drop, Settings, packages | Planned |
 | After the beta | Menu bar, window previews, search, widgets, more desktops | Planned |
@@ -60,8 +63,8 @@ You do not have to write Rust.
   desktop.
 - **Tell us about your setup.** Several displays, unusual scales, less common
   desktops and icon themes are what we lack most.
-- **Write code.** The next big piece is to start an app with a click, and
-  to close it.
+- **Write code.** The next big piece is the menu of an app: to close it, and
+  to pin it.
 - **Know GNOME Shell extensions, packaging or accessibility?** We will need you,
   and early advice saves us from mistakes.
 - **Question the plan.** If you know a better way, say so.

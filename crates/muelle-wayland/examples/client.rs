@@ -13,6 +13,10 @@
 //!
 //! Prints `asked APP_ID` when the compositor asks a window to close, which
 //! then closes.
+//!
+//! With the arguments `APP_ID NAME` it is an app that somebody starts: it opens
+//! that window, to the front if `XDG_ACTIVATION_TOKEN` allows it, reads no
+//! commands, and ends with the window.
 
 #[cfg(target_os = "linux")]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -25,6 +29,7 @@ fn main() {}
 #[cfg(target_os = "linux")]
 mod linux {
     use std::{
+        env,
         error::Error,
         io::stdin,
         thread,
@@ -40,7 +45,11 @@ mod linux {
     use smithay_client_toolkit::{
         compositor::{CompositorHandler, CompositorState},
         delegate_dispatch2, delegate_registry,
+        dispatch2::Dispatch2,
         output::{OutputHandler, OutputState},
+        reexports::protocols::xdg::activation::v1::client::xdg_activation_v1::{
+            self, XdgActivationV1,
+        },
         registry::{ProvidesRegistryState, RegistryState},
         registry_handlers,
         shell::{
@@ -81,7 +90,25 @@ mod linux {
         /// What to open again, and how often.
         cycle: Option<(String, u32)>,
         handle: LoopHandle<'static, Self>,
+        /// For the first window.
+        activation: Option<(XdgActivationV1, String)>,
+        /// Without commands.
+        alone: bool,
         ends: bool,
+    }
+
+    struct NoEvents;
+
+    impl Dispatch2<XdgActivationV1, Client> for NoEvents {
+        fn event(
+            &self,
+            _: &mut Client,
+            _: &XdgActivationV1,
+            _: xdg_activation_v1::Event,
+            _: &Connection,
+            _: &QueueHandle<Client>,
+        ) {
+        }
     }
 
     impl Client {
@@ -162,6 +189,13 @@ mod linux {
         let mut pool = SlotPool::new((SIDE * SIDE * 4) as usize, &shm)?;
         let (buffer, pixels) = pool.create_buffer(SIDE, SIDE, SIDE * 4, Format::Argb8888)?;
         pixels.fill(0xFF);
+        let arguments: Vec<String> = env::args().skip(1).collect();
+        let activation = match env::var("XDG_ACTIVATION_TOKEN") {
+            Ok(token) if !arguments.is_empty() => {
+                Some((globals.bind(&qh, 1..=1, NoEvents)?, token))
+            }
+            _ => None,
+        };
         let mut client = Client {
             registry: RegistryState::new(&globals),
             outputs: OutputState::new(&globals, &qh),
@@ -174,9 +208,18 @@ mod linux {
             windows: Vec::new(),
             cycle: None,
             handle: event_loop.handle(),
+            activation,
+            alone: !arguments.is_empty(),
             ends: false,
         };
         WaylandSource::new(connection, queue).insert(event_loop.handle())?;
+        if let [app_id, name] = arguments.as_slice() {
+            client.open(app_id, name, None);
+            while !client.ends {
+                event_loop.dispatch(None, &mut client)?;
+            }
+            return Ok(());
+        }
         let (sender, commands) = channel::channel();
         thread::spawn(move || {
             for command in stdin().lines().map_while(Result::ok) {
@@ -205,6 +248,7 @@ mod linux {
         fn request_close(&mut self, _: &Connection, _: &QueueHandle<Self>, window: &Window) {
             if let Some(index) = self.windows.iter().position(|(_, other)| other == window) {
                 println!("asked {}", self.windows.remove(index).0);
+                self.ends |= self.alone;
             }
         }
 
@@ -221,6 +265,9 @@ mod linux {
             surface.attach(Some(self.buffer.wl_buffer()), 0, 0);
             surface.damage_buffer(0, 0, SIDE, SIDE);
             surface.commit();
+            if let Some((activation, token)) = self.activation.take() {
+                activation.activate(token, surface);
+            }
             let mut windows = self.windows.iter();
             let found = windows.find(|(_, other)| other == window);
             let cycle = self

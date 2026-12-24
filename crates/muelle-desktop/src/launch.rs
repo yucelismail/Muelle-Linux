@@ -79,7 +79,8 @@ pub struct Problem {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Kind {
-    /// Too many launches at once.
+    /// Too many launches wait. Only [`Launcher::start`] says so, and it is not
+    /// in the log.
     Busy,
     /// Its text cannot be passed on.
     BadText,
@@ -91,7 +92,8 @@ pub enum Kind {
     BusGone,
     /// It may still start.
     Unanswered,
-    /// The folders that it needs do not answer. It does not start.
+    /// The folders that it needs do not answer, or those of too many others.
+    /// It does not start.
     FilesUnanswered,
     /// The system could not run the program.
     Failed(io::ErrorKind),
@@ -407,7 +409,8 @@ impl Aside {
         let taken = self.0.fetch_add(1, Ordering::Relaxed);
         let place = Place(Arc::clone(&self.0));
         if taken >= MOST_ASIDE {
-            return Err(Kind::Busy.into());
+            // Not `Busy`: that is only said to whom the log is not told.
+            return Err(Kind::FilesUnanswered.into());
         }
         let (sender, receiver) = async_channel::bounded(1);
         let run = move || {
@@ -481,9 +484,12 @@ mod tests {
             // Started, and given up like a launch when the bus ends.
             assert!(future::block_on(future::poll_once(work)).is_none());
         }
-        assert_eq!(future::block_on(aside.run(|| true)), Err(Kind::Busy.into()));
+        assert_eq!(
+            future::block_on(aside.run(|| true)),
+            Err(Kind::FilesUnanswered.into())
+        );
         drop(held);
-        let mut result = Err(Kind::Busy);
+        let mut result = Err(Kind::FilesUnanswered);
         for _ in 0..2000 {
             result = kind(future::block_on(aside.run(|| true)));
             if result.is_ok() {

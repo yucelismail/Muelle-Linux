@@ -53,6 +53,7 @@ use wayland_client::{
 };
 
 use crate::{
+    activation::{Activation, WithToken},
     blur::{Blur, Effect, rounded},
     canvas::{Area, Canvas, Draw, Item, Placed, placed},
     frames::{Frames, Motion},
@@ -127,8 +128,9 @@ pub struct Options {
 }
 
 /// Told of a click once everything else that came with it is known: the list
-/// of windows is the newest one.
-pub type OnClick = Box<dyn FnMut(&Windows, &Click)>;
+/// of windows is the newest one. What it returns is called once, with a token
+/// that lets the window of a started app come to the front.
+pub type OnClick = Box<dyn FnMut(&Windows, &Click) -> Option<WithToken>>;
 
 /// Names each window that has an item in the dock on this output, with the key
 /// of that item. Asked again after news of windows, and when a dock is drawn
@@ -463,8 +465,8 @@ enum Hold {
 pub struct Shell {
     options: Options,
     connection: Connection,
-    qh: QueueHandle<Self>,
-    handle: LoopHandle<'static, Self>,
+    pub(crate) qh: QueueHandle<Self>,
+    pub(crate) handle: LoopHandle<'static, Self>,
     registry_state: RegistryState,
     output_state: OutputState,
     compositor: CompositorState,
@@ -474,6 +476,7 @@ pub struct Shell {
     capabilities: Capabilities,
     pub(crate) pointers: Pointers,
     pub(crate) windows: Windows,
+    pub(crate) activation: Activation,
     frames: Frames,
     /// Set once it is known what the compositor can do; no dock before that.
     started: bool,
@@ -532,6 +535,7 @@ impl Shell {
             output_state: OutputState::new(&globals, &qh),
             // After the outputs, which it names for each window.
             windows: Windows::bind(&globals, &connection, &qh),
+            activation: Activation::bind(&globals, &qh),
             qh,
             handle: handle.clone(),
             compositor,
@@ -554,6 +558,9 @@ impl Shell {
         }
         shell.log(&shell.capabilities.line());
         shell.log(&format!("windows: {}", shell.windows.protocol()));
+        if !shell.activation.is_there() {
+            shell.log("no activation tokens: new windows may open behind others");
+        }
         shell.started = true;
         shell.add_missing(None);
         // Before that source, so that reading from the socket counts.
@@ -740,10 +747,11 @@ impl Shell {
         dock.targets.as_ref()?.at(pose, at).cloned()
     }
 
-    pub(crate) fn clicked(&mut self, surface: &WlSurface, key: Key, seat: WlSeat) {
-        if let Some(index) = self.index_of(surface) {
-            let output = self.docks[index].name.clone();
-            self.clicks.push(Click { key, output, seat });
+    /// Takes a click whose output is not named yet.
+    pub(crate) fn clicked(&mut self, mut click: Click) {
+        if let Some(index) = self.index_of(&click.surface) {
+            click.output.clone_from(&self.docks[index].name);
+            self.clicks.push(click);
         }
     }
 
@@ -1016,7 +1024,9 @@ impl Shell {
             self.tell_icons();
         }
         for click in std::mem::take(&mut self.clicks) {
-            (self.options.click)(&self.windows, &click);
+            if let Some(then) = (self.options.click)(&self.windows, &click) {
+                self.with_token(&click, then);
+            }
         }
         self.name_docks();
         for index in 0..self.docks.len() {

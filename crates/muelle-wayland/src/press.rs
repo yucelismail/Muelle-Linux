@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use muelle_core::frame::Frame;
-use wayland_client::protocol::wl_seat::WlSeat;
+use wayland_client::protocol::{wl_seat::WlSeat, wl_surface::WlSurface};
 
 use crate::{
     canvas::{Area, placed},
@@ -14,19 +14,41 @@ use crate::{
     scale::Scale,
 };
 
-/// `BTN_LEFT` of `linux/input-event-codes.h`.
-pub(crate) const LEFT: u32 = 0x110;
+/// The buttons that are for something.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Button {
+    Left,
+    Middle,
+}
+
+impl Button {
+    pub(crate) const COUNT: usize = 2;
+
+    /// From `linux/input-event-codes.h`.
+    pub(crate) const fn from_code(code: u32) -> Option<Self> {
+        match code {
+            0x110 => Some(Self::Left),
+            0x112 => Some(Self::Middle),
+            _ => None,
+        }
+    }
+}
 
 /// Names an item for as long as it is in the dock, wherever it stands.
 pub type Key = Arc<str>;
 
-/// The left button went down and up again over the same item.
+/// A button went down and up again over the same item.
 #[derive(Debug)]
 pub struct Click {
     pub key: Key,
+    pub button: Button,
     /// The connector name of the dock's output, as in `Canvas::output`.
     pub output: Option<String>,
     pub seat: WlSeat,
+    /// The dock's own.
+    pub(crate) surface: WlSurface,
+    /// Of the release, by which the compositor knows the click.
+    pub(crate) serial: u32,
 }
 
 /// The items of one drawing.

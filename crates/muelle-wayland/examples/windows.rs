@@ -139,7 +139,7 @@ mod linux {
             }),
             labels: Box::new(NoLabels),
             windows: Box::new(tell),
-            click: Box::new(|_, _| {}),
+            click: Box::new(|_, _| None),
             windows_in: Box::new(|_, _, _| {}),
             hold: None,
             log: |text| println!("log {text}"),

@@ -50,8 +50,9 @@ pub enum News {
     Catalog(Box<Catalog>, Option<Lists>),
     /// They cannot be read.
     NoCatalog,
-    /// Of the window with this number, and its process.
-    Process(u64, u32, Process),
+    /// Of the window with this number, and its process; `None` if that cannot
+    /// be read.
+    Process(u64, u32, Option<Process>),
 }
 
 enum Message {
@@ -310,10 +311,8 @@ impl Work {
             if self.is_stopped() {
                 break;
             }
-            if let Some(process) = proc::read(pid) {
-                answered = true;
-                self.send(Message::News(News::Process(window, pid, process)));
-            }
+            answered = true;
+            self.send(Message::News(News::Process(window, pid, proc::read(pid))));
         }
         // The end of the dock saves by itself, and may have newer ones.
         if let Some(lists) = self.save.take()
