@@ -156,8 +156,9 @@ fi
 
 shown() { grep -q "dock shown" "$LOG" 2>/dev/null; }
 
-# Runs and nanoseconds of all threads so far.
-schedule() { cat "/proc/$DOCK"/task/*/schedstat | awk '{runs += $3; ns += $1} END {print runs, ns}'; }
+# Runs and nanoseconds of all threads so far. One may end meanwhile, right after
+# a start, but not all of them.
+schedule() { { cat "/proc/$DOCK"/task/*/schedstat 2>/dev/null || true; } | awk '{runs += $3; ns += $1} END {if (!NR) exit 1; print runs, ns}'; }
 
 shown_labels() { grep -q "labels ready" "$LOG" 2>/dev/null; }
 
@@ -294,7 +295,7 @@ for run in $(seq "$RUNS"); do
     find "/proc/$DOCK/fd" -mindepth 1 -maxdepth 1 -printf '%l\n'
     cat "/proc/$DOCK/maps"
   } | grep -cE '/dev/(dri|nvidia)|libEGL|libGL|libvulkan' >"$WORK/gpu-$run" || true
-  cat "/proc/$DOCK"/task/*/comm | sort | paste -sd, >"$WORK/threads-$run"
+  { cat "/proc/$DOCK"/task/*/comm 2>/dev/null || true; } | sort | paste -sd, >"$WORK/threads-$run"
   find "/proc/$DOCK/fd" -mindepth 1 -maxdepth 1 | wc -l >"$WORK/files-$run"
   kill "$DOCK"
   wait "$DOCK" || {

@@ -5,6 +5,9 @@
 # so there it is only the length of the bar, from the log.
 #
 # Needs what harness.sh needs, and the examples client and pointer.
+#
+# A script may set KWIN_OUTPUTS (1), and KWIN_BUS=1 for a bus of KWin's own
+# through which it can be told what to do (BUS); this needs dbus-daemon.
 
 # shellcheck source=scripts/linux/harness.sh
 source "$(dirname "${BASH_SOURCE[0]}")/harness.sh"
@@ -158,8 +161,13 @@ print(json.dumps({"pinned": [name + ".desktop" for name in sys.argv[1:]]}))' "$@
 printf '%s\n' '#!/bin/sh' "echo \"\$DISPLAY \$XAUTHORITY\" >$WORK/display" >"$WORK/tell-display"
 chmod +x "$WORK/tell-display"
 if [[ $KIND == kwin ]]; then
-  isolated_bg "${OWN_HOME[@]}" KWIN_WAYLAND_NO_PERMISSION_CHECKS=1 kwin_wayland --virtual --no-lockscreen \
-    --socket muelle-kwin --width 1280 --height 720 --xwayland "$WORK/tell-display" >"$WORK/sway.log" 2>&1
+  KWIN_ENV=(KWIN_WAYLAND_NO_PERMISSION_CHECKS=1)
+  if [[ -n ${KWIN_BUS:-} ]]; then
+    start_bus "$WORK"
+    KWIN_ENV+=(DBUS_SESSION_BUS_ADDRESS="$BUS")
+  fi
+  isolated_bg "${OWN_HOME[@]}" "${KWIN_ENV[@]}" kwin_wayland --virtual --no-lockscreen \
+    --output-count "${KWIN_OUTPUTS:-1}" --socket muelle-kwin --width 1280 --height 720 --xwayland "$WORK/tell-display" >"$WORK/sway.log" 2>&1
   eventually test -S "$ISO_RUNTIME/muelle-kwin" || {
     echo "KWin did not start" >&2
     exit 1

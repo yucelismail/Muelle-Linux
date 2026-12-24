@@ -49,6 +49,7 @@ jobs:
       - run: scripts/linux/test-headless.sh
       - run: scripts/linux/test-windows.sh
       - run: scripts/linux/test-live.sh
+      - run: scripts/linux/test-filters.sh
       - run: scripts/linux/test-apps.sh
       - run: scripts/linux/test-geometry.sh
       - run: scripts/linux/test-theme.sh
