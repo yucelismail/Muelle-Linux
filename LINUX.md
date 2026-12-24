@@ -13,16 +13,16 @@ and build it with us.**
 
 ## Where we are
 
-**You cannot use it as your dock yet.** It shows your apps, but a click does
-not start them, and nothing marks the apps that are open. There is no package
-and no release date.
+**You cannot use it as your dock yet.** It shows your pinned and open apps, but
+a click does not start them or bring them to the front. There is no package and
+no release date.
 
 What works today:
 
 - a dock on the left, bottom or right edge, on one display or on all of them,
   sharp at fractional scales;
 - the four glass materials, with blur where the compositor offers it;
-- light and dark, the accent color and high contrast, followed live;
+- light and dark, high contrast and the icon theme, followed live;
 - the icons of your pinned and open apps, from your icon theme, with a dot for
   those that are open;
 - icons that grow smoothly under the pointer, with the name of the app above;
@@ -39,12 +39,15 @@ seen parts of it. Everything else is waiting for you.
 | Foundations | Shared code that builds and is tested on both systems | Done |
 | The dock you see | Glass, theme, magnification, icons, labels | Done; a comparison with the Windows dock is left |
 | Live apps | Start, switch and minimize apps; running dots; pins | Open apps and their dots are there; a click does nothing yet |
-| Living on your desktop | Auto-hide, several displays, start at sign-in, a safe way back | Planned |
+| Living on your desktop | Auto-hide, on each display only its own open apps, start at sign-in, a safe way back | Planned |
 | Beta | Menus, drag and drop, Settings, packages | Planned |
 | After the beta | Menu bar, window previews, search, widgets, more desktops | Planned |
 
 KDE Plasma 6 on Wayland comes first, then Hyprland, Sway, niri, COSMIC and
-similar desktops. GNOME needs an extension of its own and comes after the beta.
+similar desktops. GNOME needs an extension of its own and comes after the beta;
+a community extension offered in
+[#232](https://github.com/crafter-station/Muelle/issues/232) may be there
+earlier.
 The whole plan, with the reasons for each decision and what we measured, is in
 [plan-linux.md](plan-linux.md). It is open to discussion.
 
@@ -116,6 +119,9 @@ cargo fmt --all --check
 cargo clippy -p muelle-linux -p muelle-wayland -p muelle-desktop -p muelle-xdg --all-targets -- -D warnings
 cargo test -p muelle-linux -p muelle-wayland -p muelle-desktop -p muelle-xdg
 ```
+
+The CI checks the shared crates too, and runs `scripts/linux/test-*.sh`, which
+look at the dock on a screen of their own.
 
 [CONTRIBUTING.md](CONTRIBUTING.md) has the rest. A first contribution does not
 have to be perfect; we will finish it together.
