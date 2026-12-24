@@ -6,10 +6,12 @@ copies the section of the version being published into the GitHub release.
 Cada versión lista sus cambios en inglés y en español. El flujo de publicación
 copia la sección de la versión que se publica a la release de GitHub.
 
-## [Unreleased]
+## [0.1.50]
 
 ### English
 
+- No more thin line at the top of the screen while a maximized window flies
+  into or out of the Dock with the genie effect (#319).
 - A media player for the Dock, for those who hide the menu bar: a card like
   the weather's with the cover, title, progress, play and next. A click on
   the cover or title opens the same player as the menu bar, with volume and
@@ -42,9 +44,20 @@ copia la sección de la versión que se publica a la release de GitHub.
   every hour or every day, and click the phrase to choose another. In the bar
   it takes the size of the date and only the room left free. Off by default
   (#320).
+- Quick Settings and the other Windows panels opened from the menu bar are no
+  longer cut off on a display with a different scale from the main one. The
+  0.1.49 fix only moved them; now they also get the size they need there
+  (#308).
+- Muelle starts sooner after signing in: the apps pinned to the Windows
+  taskbar are read in the background, so a busy disk no longer delays or
+  freezes the Dock. Thanks to @daniloofrs for finding and measuring it (#321).
+- In Settings → Dock, the File Explorer and Start icon choices show only the
+  icon you are choosing, without the other one beside it.
 
 ### Español
 
+- Ya no aparece una línea fina arriba de la pantalla mientras una ventana
+  maximizada entra o sale del Dock con el efecto genio (#319).
 - Un reproductor multimedia para el Dock, para quien oculta la barra
   superior: una tarjeta como la del clima con la carátula, el título, el
   progreso, reproducir y siguiente. Un clic en la carátula o el título abre
@@ -78,6 +91,15 @@ copia la sección de la versión que se publica a la release de GitHub.
   deja una fija o haz que cambien cada hora o cada día, y haz clic en la frase
   para elegir otra. En la barra usa el tamaño de la fecha y sólo el espacio
   que quede libre. Viene desactivado (#320).
+- Configuración rápida y los demás paneles de Windows que se abren desde la
+  barra superior ya no salen cortados en una pantalla con otra escala que la
+  principal. El arreglo de la 0.1.49 sólo los movía; ahora también reciben el
+  tamaño que necesitan allí (#308).
+- Muelle arranca antes al iniciar sesión: las apps fijadas en la barra de
+  Windows se leen en segundo plano, así que un disco ocupado ya no retrasa ni
+  congela el Dock. Gracias a @daniloofrs por encontrarlo y medirlo (#321).
+- En Ajustes → Dock, las opciones del icono del Explorador y de Inicio muestran
+  solo el icono que eliges, sin el otro al lado.
 
 ## [0.1.49]
 
