@@ -13,9 +13,9 @@ and build it with us.**
 
 ## Where we are
 
-**You cannot use it as your dock yet.** It shows your pinned and open apps, but
-a click does not start them or bring them to the front. There is no package and
-no release date.
+**You cannot use it as your dock yet.** It shows your pinned and open apps, and
+a click brings an open one to the front or minimizes it, but nothing starts an
+app yet. There is no package and no release date.
 
 What works today:
 
@@ -38,7 +38,7 @@ seen parts of it. Everything else is waiting for you.
 | --- | --- | --- |
 | Foundations | Shared code that builds and is tested on both systems | Done |
 | The dock you see | Glass, theme, magnification, icons, labels | Done; a comparison with the Windows dock is left |
-| Live apps | Start, switch and minimize apps; running dots; pins | Open apps and their dots are there; a click does nothing yet |
+| Live apps | Start, switch and minimize apps; running dots; pins | Open apps and their dots are there, and a click switches to an app or minimizes it; starting one is next |
 | Living on your desktop | Auto-hide, on each display only its own open apps, start at sign-in, a safe way back | Planned |
 | Beta | Menus, drag and drop, Settings, packages | Planned |
 | After the beta | Menu bar, window previews, search, widgets, more desktops | Planned |
@@ -60,8 +60,8 @@ You do not have to write Rust.
   desktop.
 - **Tell us about your setup.** Several displays, unusual scales, less common
   desktops and icon themes are what we lack most.
-- **Write code.** The next big piece is what a click does: start an app, or
-  bring its windows to the front.
+- **Write code.** The next big piece is to start an app with a click, and
+  to close it.
 - **Know GNOME Shell extensions, packaging or accessibility?** We will need you,
   and early advice saves us from mistakes.
 - **Question the plan.** If you know a better way, say so.
