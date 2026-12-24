@@ -354,8 +354,10 @@ impl Model {
     /// some programs want theirs in no dock.
     pub fn has_focus(&self, id: WindowId) -> bool {
         let of_it = |(&dialog, entry): (&WindowId, &Entry)| {
-            let known = dialog == id || (!entry.told && self.parent(dialog) == Some(id));
-            entry.window.state.active && known
+            // First what is almost never so: to look for a parent takes long
+            // if a program has opened hundreds of dialogs of dialogs.
+            entry.window.state.active
+                && (dialog == id || (!entry.told && self.parent(dialog) == Some(id)))
         };
         self.entries.iter().any(of_it)
     }

@@ -1885,7 +1885,7 @@ A click on an app with open windows does what it does on Windows with `click_sho
 - **Which windows count:** those for which the app has its dot in this dock. A click never touches a window that the settings leave out.
 - **A click** is the left button, pressed and released on the same app, whatever has moved in between. What is under the pointer is looked up in the last picture, and the windows are those of the newest list. A group does nothing yet.
 - **A double click** is one click: for 300 ms after a click was followed, another one on the same app is ignored. No timer runs for this.
-- **A window and its dialogs** are one, as far as they are of the same app. A dialog that wants to be in no list still counts as its window being active.
+- **A window and its dialogs** are one, as far as they are of the same app. A dialog that wants to be in no list still counts as its window being active, whatever program it belongs to.
 - **Sway and Hyprland** do not tell on which workspace a window is, and activating a window goes there. So only the window that was used last comes to the front, not all of them.
 - **KWin with `show_other_workspaces`:** the windows on this desktop come to the front; if there is none, the one that was used last, wherever it is.
 
