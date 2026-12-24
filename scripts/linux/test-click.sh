@@ -110,7 +110,8 @@ common() {
   stays "$(state)"
 
   begin "a click on another app right after one is no double click"
-  focus yellow
+  # The dock may read both clicks before it hears what the first one did.
+  focus r2
   click red
   over yellow
   press_and_release

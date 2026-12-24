@@ -91,7 +91,8 @@ fn to_front(windows: &[Window], mut set: Vec<usize>, able: Able) -> Action {
 /// The window that this one belongs to in the end. Programs may name parents
 /// in a circle: then it is the first of those in it, for all of them.
 fn root(windows: &[Window], index: usize) -> usize {
-    let parent = |&index: &usize| windows.get(index)?.parent;
+    let known = |parent: &usize| *parent < windows.len();
+    let parent = |&index: &usize| windows.get(index)?.parent.filter(known);
     let line = |from| std::iter::successors(Some(from), parent).take(windows.len());
     let end = line(index).last().unwrap_or(index);
     if parent(&end).is_none() {
@@ -224,6 +225,8 @@ mod tests {
         assert_eq!(action(&itself, KWIN), Action::Minimize(vec![0]));
         let nowhere = with_dialogs("a", &[(0, 7)]);
         assert_eq!(action(&nowhere, KWIN), Action::Minimize(vec![0]));
+        let both = with_dialogs("oa", &[(0, 7), (1, 0)]);
+        assert_eq!(action(&both, KWIN), Action::Minimize(vec![0, 1]));
     }
 
     #[test]
