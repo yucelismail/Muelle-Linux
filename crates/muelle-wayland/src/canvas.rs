@@ -153,6 +153,7 @@ mod tests {
         let placement = Placement {
             edge,
             items: vec![icon, Item::Separator, icon],
+            keys: Vec::new(),
             metrics: Metrics::DEFAULT,
             max_scale: 1.0,
             edge_gap: 8,
@@ -211,6 +212,7 @@ mod tests {
             let placement = Placement {
                 edge,
                 items: vec![Item::Separator, Item::Icon { running: true }],
+                keys: Vec::new(),
                 metrics: Metrics {
                     padding: 6.0,
                     edge_padding: 9.0,
@@ -245,6 +247,7 @@ mod tests {
         let placement = Placement {
             edge,
             items: vec![Item::Icon { running: false }; 12],
+            keys: Vec::new(),
             metrics: Metrics::DEFAULT,
             max_scale: 77.0 / 48.0,
             edge_gap: 8,

@@ -126,6 +126,7 @@ mod linux {
             placement: Box::new(|_| Placement {
                 edge: DockEdge::Bottom,
                 items: vec![Item::Icon { running: false }],
+                keys: vec![None],
                 metrics: Metrics::DEFAULT,
                 max_scale: 1.0,
                 edge_gap: 0,
@@ -138,6 +139,7 @@ mod linux {
             }),
             labels: Box::new(NoLabels),
             windows: Box::new(tell),
+            click: Box::new(|_, _| {}),
             hold: None,
             log: |text| println!("log {text}"),
         };

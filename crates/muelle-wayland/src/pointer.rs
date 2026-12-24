@@ -15,13 +15,18 @@ use wayland_client::{
     protocol::{wl_pointer::WlPointer, wl_seat::WlSeat, wl_surface::WlSurface},
 };
 
-use crate::shell::Shell;
+use crate::{
+    press::{Key, LEFT},
+    shell::Shell,
+};
 
 struct Pointer {
     seat: WlSeat,
     /// The docks know it by this; never used again for another one.
     number: u32,
     themed: ThemedPointer,
+    /// Where the left button went down, while it is.
+    pressed: Option<(WlSurface, Key)>,
 }
 
 pub(crate) struct Pointers {
@@ -70,6 +75,7 @@ impl Pointers {
             seat,
             number: self.count,
             themed,
+            pressed: None,
         });
         Ok(())
     }
@@ -78,6 +84,20 @@ impl Pointers {
     fn remove(&mut self, seat: &WlSeat) -> Option<u32> {
         let index = self.known.iter().position(|known| &known.seat == seat)?;
         Some(self.known.swap_remove(index).number)
+    }
+}
+
+impl Shell {
+    /// Takes what this pointer is pressed on now. Returns what it was.
+    fn press(
+        &mut self,
+        number: u32,
+        on: Option<(WlSurface, Key)>,
+    ) -> Option<(WlSeat, (WlSurface, Key))> {
+        let mut known = self.pointers.known.iter_mut();
+        let pointer = known.find(|pointer| pointer.number == number)?;
+        let before = std::mem::replace(&mut pointer.pressed, on)?;
+        Some((pointer.seat.clone(), before))
     }
 }
 
@@ -115,7 +135,26 @@ impl PointerHandler for Shell {
                 PointerEventKind::Motion { .. } => {
                     self.pointer_at(&event.surface, number, false, event.position);
                 }
-                PointerEventKind::Leave { .. } => self.pointer_left(number),
+                PointerEventKind::Leave { .. } => {
+                    self.press(number, None);
+                    self.pointer_left(number);
+                }
+                PointerEventKind::Press { button: LEFT, .. } => {
+                    let key = self.key_at(&event.surface, event.position);
+                    self.press(number, key.map(|key| (event.surface.clone(), key)));
+                }
+                PointerEventKind::Release { button: LEFT, .. } => {
+                    let Some((seat, (surface, key))) = self.press(number, None) else {
+                        continue;
+                    };
+                    // As long as the button is down, all is told to the
+                    // surface where that was, wherever the pointer is.
+                    if surface == event.surface
+                        && self.key_at(&surface, event.position).as_ref() == Some(&key)
+                    {
+                        self.clicked(&surface, key, seat);
+                    }
+                }
                 _ => {}
             }
         }
