@@ -9,7 +9,11 @@ workspace = true
 
 # Linux only (plan-linux.md §7.3).
 [target.'cfg(target_os = "linux")'.dependencies]
+# Also part of zbus. Waits for launches together with the bus.
+async-channel = "2"
 async-io = "2"
 futures-lite = { version = "2", default-features = false, features = ["std"] }
+# To start a program that is not the dock's child (src/direct.rs).
+libc = "0.2"
 # Without the blocking API: the crate has a thread of its own (D-05).
 zbus = { version = "5.19", default-features = false, features = ["async-io"] }

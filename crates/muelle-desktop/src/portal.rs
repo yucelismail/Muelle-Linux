@@ -28,6 +28,7 @@ use zbus::{
 
 use crate::{
     Bus, Settings, Theme,
+    launch::Launches,
     theme::{APPEARANCE, ICON_THEMES},
 };
 
@@ -42,7 +43,7 @@ const WAITING: usize = 8;
 /// The longest wait for one answer.
 const PATIENCE: Duration = Duration::from_secs(5);
 /// How much of the text of an error counts, in characters.
-const LONGEST_ERROR: usize = 256;
+pub(crate) const LONGEST_ERROR: usize = 256;
 /// Between two readings: any program can send the signal for new icons, as
 /// often as it likes.
 const PACE: Duration = Duration::from_millis(100);
@@ -63,7 +64,7 @@ pub fn watch(
     log: impl Fn(&str) + Send + 'static,
 ) -> io::Result<()> {
     let run = move || {
-        if let Err(error) = future::block_on(follow(&bus, on_theme, &log)) {
+        if let Err(error) = future::block_on(follow(&bus, on_theme, &log, None)) {
             log(&format!("no more news of the desktop's theme: {error}"));
         }
     };
@@ -73,10 +74,12 @@ pub fn watch(
         .map(drop)
 }
 
-async fn follow(
+/// Also starts what `launches` brings, on the same connection.
+pub(crate) async fn follow(
     bus: &Bus,
     on_theme: impl Fn(Option<Theme>),
-    log: impl Fn(&str),
+    log: &dyn Fn(&str),
+    launches: Option<&Launches>,
 ) -> zbus::Result<()> {
     let connection = Builder::async_io_unix_stream(bus.connect()?)
         .internal_executor(false)
@@ -89,7 +92,19 @@ async fn follow(
             executor.tick().await;
         }
     };
-    or(read_and_wait(&connection, on_theme, log), drive).await
+    let launching = async {
+        match launches {
+            Some(launches) => launches.start_all(Some(&connection), log).await,
+            None => future::pending().await,
+        }
+        // Without launches there is still the theme.
+        future::pending().await
+    };
+    or(
+        or(read_and_wait(&connection, on_theme, log), drive),
+        launching,
+    )
+    .await
 }
 
 async fn read_and_wait(
@@ -291,7 +306,7 @@ fn closed() -> zbus::Error {
 }
 
 /// Gives up on an answer that does not come.
-async fn patient<T>(answer: impl Future<Output = zbus::Result<T>>) -> zbus::Result<T> {
+pub(crate) async fn patient<T>(answer: impl Future<Output = zbus::Result<T>>) -> zbus::Result<T> {
     or(answer, async {
         Timer::after(PATIENCE).await;
         Err(io::Error::new(io::ErrorKind::TimedOut, "no answer").into())
