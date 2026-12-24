@@ -1891,6 +1891,8 @@ A click on an app with open windows does what it does on Windows with `click_sho
 
 `scripts/linux/test-click.sh` passes in headless Sway 1.11 (12 cases, at scales 1, 1.25 and 2, with two outputs) and in virtual KWin 6.6.7 (15 cases, at each of these scales). KWin takes the pointer through `org_kde_kwin_fake_input` there. After the clicks the dock takes no CPU time and does not wake up.
 
+Measured with `measure.sh`, 6 icons and 30 windows, no bus, 20 s of rest: 5.33 MiB of private memory (0.89 without the program's own file), 14 ms to the first frame, no CPU time and no wake-ups. The program grows from 6.65 to 6.70 MiB.
+
 Not tried: Hyprland, and a real Plasma session.
 
 ## 21. Glossary
