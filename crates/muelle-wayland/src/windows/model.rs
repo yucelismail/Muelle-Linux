@@ -21,6 +21,13 @@ const MOST_WINDOWS: usize = 512;
 pub struct WindowId(NonZeroU64);
 
 impl WindowId {
+    pub(super) const fn numbered(number: u64) -> Option<Self> {
+        match NonZeroU64::new(number) {
+            Some(number) => Some(Self(number)),
+            None => None,
+        }
+    }
+
     pub const fn number(self) -> u64 {
         self.0.get()
     }

@@ -1902,12 +1902,14 @@ Not tried: Hyprland, and a real Plasma session.
 KWin animates a window into the icon that a panel names for it (`set_minimized_geometry`), whoever minimizes it. The dock names the resting place of the app's icon, in logical pixels of its surface. Sway and Hyprland cannot minimize, so nothing is sent there.
 
 - **Several docks:** KWin 6.6.7 does not look at outputs. Of all surfaces with a place for a window it takes the one whose upper left corner is nearest to that of the window. Seen in virtual KWin with two outputs side by side: a window at the right of the first one got the dock of the second, and with docks on the left edge this begins in the middle of the screen. So only the dock on the window's output names a place. If there is none, all docks that show the window do, and KWin chooses.
-- **When:** after news of windows other than titles, and after a dock is drawn with other items or another size. Only what differs from what KWin knows is sent, so magnification and a new title send nothing. The place is taken back when the window is no longer shown in that dock.
+- **When:** after news of windows other than titles, and after a dock is drawn with other items or another size. Only what differs from what KWin knows is sent, so magnification and a new title send nothing. While a dock is changing its size or output, all of them wait: the last drawing no longer fits its items. The place is taken back when the window is no longer shown in that dock.
 - **Groups** name no place yet, as a click on one does nothing yet.
 
-`scripts/linux/test-minimize.sh` asks KWin itself where it believes the icons to be, and passes in virtual KWin 6.6.7 (11 cases, at scales 1, 1.25 and 2, with two outputs).
+`scripts/linux/test-minimize.sh` asks KWin itself where it believes the icons to be, and passes in virtual KWin 6.6.7 (16 cases, at scales 1, 1.25 and 2, with two outputs).
 
 Measured with 30 windows for 30 s of rest: no CPU time and no wake-ups, in Sway (`measure.sh`) and in virtual KWin with two docks. The program has 6.71 MiB.
+
+By hand in the same KWin, an output was turned off and on again, with one dock and with a dock on each: the icon was in the dock that was left.
 
 Not tried: how the animation looks, in a real Plasma session.
 

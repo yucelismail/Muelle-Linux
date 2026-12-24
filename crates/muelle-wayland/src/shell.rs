@@ -1055,7 +1055,12 @@ impl Shell {
                 self.docks[index].motion.forget();
             }
         }
-        if std::mem::take(&mut self.icons_due) {
+        // Not while a dock goes from one size or output to the next: its last
+        // drawing no longer fits its items, and others would tell for it. Its
+        // end is an event, after which this comes again.
+        let changes = |dock: &Dock| dock.probe.is_some() || dock.phase != Phase::Ready;
+        if self.icons_due && !self.docks.iter().any(changes) {
+            self.icons_due = false;
             self.tell_icons();
         }
     }

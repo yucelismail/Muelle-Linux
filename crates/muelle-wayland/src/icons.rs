@@ -138,6 +138,20 @@ mod tests {
     }
 
     #[test]
+    fn a_window_on_two_outputs_has_a_place_on_both() {
+        let a = &Key::from("a");
+        let docks = [
+            dock(10, "A", &[(a, 0)]),
+            dock(20, "B", &[(a, 7)]),
+            // Nobody knows where this one is.
+            dock(30, "", &[(a, 9)]),
+        ];
+        let places = places(&docks, |_, _| vec![1], |_, _| true);
+        let expected = HashMap::from([((1, 10), area(0)), ((1, 20), area(7))]);
+        assert_eq!(places, expected);
+    }
+
+    #[test]
     fn a_dock_without_the_app_does_not_silence_the_others() {
         let a = &Key::from("a");
         let docks = [dock(10, "A", &[]), dock(20, "B", &[(a, 7)])];

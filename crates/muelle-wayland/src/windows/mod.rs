@@ -131,6 +131,12 @@ impl Windows {
         self.model.get(id)
     }
 
+    /// The window with this `WindowId::number`.
+    pub fn numbered(&self, number: u64) -> Option<WindowId> {
+        let id = WindowId::numbered(number)?;
+        self.get(id).map(|_| id)
+    }
+
     /// In the order in which they opened.
     pub fn iter(&self) -> impl Iterator<Item = (WindowId, &Window)> {
         self.model.iter()

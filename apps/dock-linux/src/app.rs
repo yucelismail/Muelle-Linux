@@ -286,9 +286,10 @@ impl Live {
     /// The windows for which this app has its dot in the dock on this output.
     fn windows_of(&self, windows: &Windows, app: &str, output: Option<&str>) -> Vec<WindowId> {
         let apps = self.apps.borrow();
-        let numbers: Vec<u64> = apps.windows_of(app, output).collect();
-        let ids = windows.iter().map(|(id, _)| id);
-        ids.filter(|id| numbers.contains(&id.number())).collect()
+        let numbers = apps.windows_of(app, output);
+        numbers
+            .filter_map(|number| windows.numbered(number))
+            .collect()
     }
 
     /// Does what a click on an app is for. An app without a window here is to

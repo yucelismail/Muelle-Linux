@@ -120,10 +120,16 @@ expect_at red $RED $ROW
 script "$(window red).minimized = false;"
 
 begin "the icons move with a new app"
+before=$(requests)
 opens open blue
 # Half of an icon, of the line with its margins, and of two gaps: 43.5.
 expect_at red $((RED - 44)) $ROW
 expect_at blue $((YELLOW + 43)) $ROW
+
+# Only for blue: the others stay where they are on the surface, which is longer
+# at both ends. And not first in the dock that has its new size earlier.
+sleep 0.4
+[[ $(requests) == $((before + 1)) ]] || fail "$(($(requests) - before)) requests instead of 1"
 
 begin "a dialog has the icon of its app"
 opens dialog red d1 red
@@ -138,16 +144,45 @@ expect none icon yellow
 script "$(window yellow).desktops = [workspace.desktops[0]];"
 expect_at yellow $((YELLOW - 44)) $ROW
 
+begin "the user goes to another desktop"
+script "workspace.currentDesktop = workspace.desktops[1];"
+expect none icon red
+expect none icon yellow
+script "workspace.currentDesktop = workspace.desktops[0];"
+expect_at red $((RED - 44)) $ROW
+expect_at yellow $((YELLOW - 44)) $ROW
+
+begin "a window that is to be in no list has no icon"
+script "$(window yellow).skipTaskbar = true;"
+expect none icon yellow
+script "$(window yellow).skipTaskbar = false;"
+expect_at yellow $((YELLOW - 44)) $ROW
+
+begin "a window goes from one app to another, and the dock stays as it is"
+opens open red r3
+place r3 100 100
+expect_at r3 $((RED - 44)) $ROW
+# From now on the client calls it by its app, KWin by its title.
+tell "rename r3 yellow"
+expect_at r3 $((YELLOW - 44)) $ROW
+expect_at red $((RED - 44)) $ROW
+script "$(window r3).closeWindow();"
+expect false print "String(!!$(window r3))"
+
 begin "at rest"
 rests
 before=$(requests)
 expect_idle
 [[ $before == "$(requests)" ]] || fail "it tells more"
 
-begin "without the dock there is no icon"
-ends
-expect none icon red
+begin "the icons move back when the app closes"
 tell "close blue"
+# It stays as the last used one, so the pins do not move; without it they do.
+expect_at red $((RED - 44)) $ROW
+ends
+
+begin "without the dock there is no icon"
+expect none icon red
 
 begin "docks on a side"
 start "{$PINS, \"showRecents\": false, \"dockAllDisplays\": true, \"dockPosition\": \"left\"}" 2
@@ -160,12 +195,35 @@ expect_at red $SIDE $UPPER
 place red $((1280 + 100)) $((H / 2))
 expect_at red $((1280 + SIDE)) $UPPER
 ends
+start "{$PINS, \"showRecents\": false, \"dockAllDisplays\": true, \"dockPosition\": \"right\"}" 2
+expect_at red $((1280 + W - SIDE - 48)) $UPPER
+expect_at yellow $((W - SIDE - 48)) $((UPPER + 60))
+ends
+
+begin "each dock has only the windows on its output"
+start "{$PINS, \"showRecents\": false, \"dockAllDisplays\": true, \"dockApps\": \"display\"}" 2
+opens open blue
+place blue $((1280 + 10)) 10
+expect_at blue $((1280 + YELLOW + 43)) $ROW
+expect_at red $((1280 + RED - 44)) $ROW
+expect_at yellow $YELLOW $ROW
+place blue 10 10
+expect_at blue $((YELLOW + 43)) $ROW
+expect_at red $((1280 + RED)) $ROW
+expect_at yellow $((YELLOW - 44)) $ROW
+tell "close blue"
+# Nothing of it is left.
+expect_at yellow $YELLOW $ROW
+ends
 
 begin "a single dock tells for all outputs"
 start "{$PINS, \"showRecents\": false}"
 at_one_dock() { is_at red $RED $ROW || is_at red $((1280 + RED)) $ROW; }
 eventually at_one_dock || fail "it is at $(icon red)"
 one=$(icon red)
+place red $((1280 + 10)) 10
+sleep 0.4
+[[ $(icon red) == "$one" ]] || fail "it went to $(icon red)"
 place red 10 10
 sleep 0.4
 [[ $(icon red) == "$one" ]] || fail "it went to $(icon red)"
