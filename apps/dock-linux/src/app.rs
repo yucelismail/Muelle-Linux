@@ -21,7 +21,7 @@ use muelle_config::{Appearance, Config, DockPosition, Look};
 use muelle_core::{frame::DockEdge, layout::Metrics};
 use muelle_wayland::{
     Canvas, Click, Draw, Item, Key, LabelCanvas, Labels, Options, PixelOrder, Placement, Shell,
-    Windows,
+    WindowId, Windows,
 };
 use muelle_xdg::{BaseDirs, IconDirs, Locale};
 
@@ -133,6 +133,7 @@ fn show(event_loop: &mut EventLoop<'static, Shell>, signals: Signals) -> Result<
     let other_desktops = config.show_other_workspaces;
     let items_by_output = live.apps.borrow().differ_by_output();
     let clicks = Rc::clone(&live);
+    let owners = Rc::clone(&live);
     let options = Options {
         every_output: config.dock_all_displays,
         placement: {
@@ -156,6 +157,7 @@ fn show(event_loop: &mut EventLoop<'static, Shell>, signals: Signals) -> Result<
             (shown || (news.desktop && !other_desktops)) && live.follow(windows)
         }),
         click: Box::new(move |windows, click| clicks.click(windows, click)),
+        windows_of: Box::new(move |windows, key, output| owners.windows_of(windows, key, output)),
         hold: follows.then_some(THEME_WAIT),
         log: log::line,
     };
@@ -281,6 +283,14 @@ impl Live {
         changed
     }
 
+    /// The windows for which this app has its dot in the dock on this output.
+    fn windows_of(&self, windows: &Windows, app: &str, output: Option<&str>) -> Vec<WindowId> {
+        let apps = self.apps.borrow();
+        let numbers: Vec<u64> = apps.windows_of(app, output).collect();
+        let ids = windows.iter().map(|(id, _)| id);
+        ids.filter(|id| numbers.contains(&id.number())).collect()
+    }
+
     /// Does what a click on an app is for. An app without a window here is to
     /// be started, which comes later (plan-linux.md §11).
     fn click(&self, windows: &Windows, click: &Click) {
@@ -361,6 +371,8 @@ fn follow_apps(
             if news.take_work(shell.windows()) {
                 shell.rearrange();
             }
+            // Also without other items a window may belong to another one now.
+            shell.windows_moved();
         })
         .map_err(|error| anyhow!("cannot watch for the installed apps: {error}"))?;
     if let Some(inotify) = live.worker.borrow().inotify() {
