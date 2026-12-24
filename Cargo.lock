@@ -2606,8 +2606,11 @@ version = "0.1.50"
 name = "muelle-desktop"
 version = "0.1.50"
 dependencies = [
+ "async-channel",
  "async-io",
  "futures-lite",
+ "libc",
+ "rustix",
  "zbus",
 ]
 

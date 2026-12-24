@@ -9,8 +9,11 @@
 //! So the signal that KDE's own programs use for it is heard too.
 
 use std::{
+    cell::Cell,
     future::Future,
-    io, thread,
+    io,
+    pin::pin,
+    thread,
     time::{Duration, Instant},
 };
 
@@ -28,13 +31,15 @@ use zbus::{
 
 use crate::{
     Bus, Settings, Theme,
+    launch::Launches,
     theme::{APPEARANCE, ICON_THEMES},
 };
 
 const PORTAL: &str = "org.freedesktop.portal.Desktop";
 const PATH: &str = "/org/freedesktop/portal/desktop";
 const INTERFACE: &str = "org.freedesktop.portal.Settings";
-const BUS: &str = "org.freedesktop.DBus";
+pub(crate) const BUS: &str = "org.freedesktop.DBus";
+pub(crate) const BUS_PATH: &str = "/org/freedesktop/DBus";
 const KDE_ICONS: &str = "org.kde.KIconLoader";
 /// How many messages may wait. They are taken all the time, and any program
 /// can send some that hold open files.
@@ -63,7 +68,7 @@ pub fn watch(
     log: impl Fn(&str) + Send + 'static,
 ) -> io::Result<()> {
     let run = move || {
-        if let Err(error) = future::block_on(follow(&bus, on_theme, &log)) {
+        if let Err(error) = future::block_on(follow(&bus, on_theme, &log, None)) {
             log(&format!("no more news of the desktop's theme: {error}"));
         }
     };
@@ -73,10 +78,12 @@ pub fn watch(
         .map(drop)
 }
 
-async fn follow(
+/// Also starts what `launches` brings, on the same connection.
+pub(crate) async fn follow(
     bus: &Bus,
     on_theme: impl Fn(Option<Theme>),
-    log: impl Fn(&str),
+    log: &dyn Fn(&str),
+    launches: Option<&Launches>,
 ) -> zbus::Result<()> {
     let connection = Builder::async_io_unix_stream(bus.connect()?)
         .internal_executor(false)
@@ -84,12 +91,66 @@ async fn follow(
     let connection = patient(connection.build()).await?;
     let executor = connection.executor().clone();
     // The connection's own work, which would otherwise get one more thread.
-    let drive = async {
+    let drive = || async {
         loop {
             executor.tick().await;
         }
     };
-    or(read_and_wait(&connection, on_theme, log), drive).await
+    let bus_ended = Cell::new(false);
+    let mut launching = pin!(async {
+        if let Some(launches) = launches {
+            launches.start_all(Some(&connection), &bus_ended, log).await;
+        }
+    });
+    let mut launched = false;
+    // Without launches there is still the theme.
+    let launching_meanwhile = async {
+        launching.as_mut().await;
+        launched = true;
+        future::pending().await
+    };
+    let following = async {
+        let error = match read_and_wait(&connection, on_theme, log).await {
+            Err(error) if launches.is_some() && !lost(&error) => error,
+            result => return result,
+        };
+        // The bus is still there for the launches.
+        log(&format!("no more news of the desktop's theme: {error}"));
+        for rule in rules() {
+            let ended =
+                connection.call_method(Some(BUS), BUS_PATH, Some(BUS), "RemoveMatch", &rule);
+            // Those that were never added are not there to remove.
+            let _ = patient(ended).await;
+        }
+        let mut messages = MessageStream::from(&connection);
+        while let Some(message) = messages.next().await {
+            message?;
+        }
+        Err(closed())
+    };
+    let end = or(or(following, drive()), launching_meanwhile).await;
+    if !launched {
+        // Those under way may be past the bus, or go on without it. Each has
+        // its own limit of time.
+        bus_ended.set(true);
+        let rest = async {
+            launching.await;
+            Ok(())
+        };
+        let _ = or(rest, drive()).await;
+    }
+    // What launches left to the executor holds the connection, and the
+    // connection holds the executor. Without this neither would ever go.
+    let rest = async {
+        while !executor.is_empty() {
+            executor.tick().await;
+        }
+    };
+    or(rest, async {
+        Timer::after(PACE).await;
+    })
+    .await;
+    end
 }
 
 async fn read_and_wait(
@@ -104,8 +165,7 @@ async fn read_and_wait(
         told: false,
     };
     for rule in rules() {
-        let path = "/org/freedesktop/DBus";
-        let subscribed = connection.call_method(Some(BUS), path, Some(BUS), "AddMatch", &rule);
+        let subscribed = connection.call_method(Some(BUS), BUS_PATH, Some(BUS), "AddMatch", &rule);
         news.during(patient(subscribed)).await??;
     }
     let portal: Proxy<'_> = zbus::proxy::Builder::new(connection)
@@ -286,12 +346,12 @@ fn absent(error: &zbus::Error) -> bool {
     )
 }
 
-fn closed() -> zbus::Error {
+pub(crate) fn closed() -> zbus::Error {
     io::Error::new(io::ErrorKind::BrokenPipe, "the session bus is gone").into()
 }
 
 /// Gives up on an answer that does not come.
-async fn patient<T>(answer: impl Future<Output = zbus::Result<T>>) -> zbus::Result<T> {
+pub(crate) async fn patient<T>(answer: impl Future<Output = zbus::Result<T>>) -> zbus::Result<T> {
     or(answer, async {
         Timer::after(PATIENCE).await;
         Err(io::Error::new(io::ErrorKind::TimedOut, "no answer").into())
