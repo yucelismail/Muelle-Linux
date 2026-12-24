@@ -7,7 +7,7 @@
 # Needs what harness.sh needs, and the examples client and pointer.
 #
 # A script may set KWIN_OUTPUTS (1), KWIN_SCALE (1), and KWIN_BUS=1 for a bus of KWin's own
-# through which it can be told what to do (`script`); this needs dbus-daemon
+# through which it can be told what to do (`script`) and asked (`print`); this needs dbus-daemon
 # and gdbus.
 
 # shellcheck source=scripts/linux/harness.sh
@@ -204,6 +204,15 @@ if [[ $KIND == kwin ]]; then
       number=$(call /Scripting org.kde.kwin.Scripting.loadScript "$file" "$file" | tr -dc 0-9-)
       [[ $number =~ ^[0-9]+$ ]] || fail "KWin does not take the script: $1"
       call "/Scripting/Script$number" org.kde.kwin.Script.run >/dev/null
+    }
+    # What an expression in KWin's scripts is.
+    print() { # JavaScript
+      local mark
+      mark=$(mktemp -u MARKXXXXXXXX)
+      # The brackets end it, also if it is empty.
+      script "print('$mark<' + ($1) + '>');"
+      eventually grep -q "$mark<" "$WORK/sway.log" || return
+      sed -n "s/.*$mark<\(.*\)>.*/\1/p" "$WORK/sway.log"
     }
     bus_works() { call /Scripting org.freedesktop.DBus.Peer.Ping >/dev/null 2>&1; }
     eventually bus_works || fail "KWin is not on the bus"

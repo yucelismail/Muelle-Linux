@@ -297,15 +297,6 @@ walk(json.load(sys.stdin))'
   stays r2
   ends
 else
-  # What an expression in KWin's scripts is.
-  print() { # JavaScript
-    local mark
-    mark=$(mktemp -u MARKXXXXXXXX)
-    # The brackets end it, also if it is empty.
-    script "print('$mark<' + ($1) + '>');"
-    eventually grep -q "$mark<" "$WORK/sway.log" || return
-    sed -n "s/.*$mark<\(.*\)>.*/\1/p" "$WORK/sway.log"
-  }
   # The windows from back to front: `-` minimized, `*` with the keyboard.
   state() {
     print "workspace.stackingOrder.filter((w) => w.caption != '')
