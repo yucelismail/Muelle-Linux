@@ -100,6 +100,8 @@ mod tray;
 mod usage;
 #[cfg(windows)]
 mod weather;
+#[cfg(windows)]
+mod worker_job;
 
 #[cfg(windows)]
 use std::env;
@@ -156,7 +158,9 @@ fn main() -> Result<()> {
         }
         ["--restore"] => {
             app::request_quit();
-            if !taskbar::give_back() {
+            let restored = taskbar::give_back();
+            muelle_shell::desktop_icons::finish();
+            if !restored {
                 bail!(
                     "no se confirmó la restauración de la barra de Windows; se conserva el respaldo"
                 );
@@ -178,7 +182,8 @@ fn main() -> Result<()> {
         [guard::LAUNCH_FLAG, pid, recovery::RECOVERED_FLAG] => {
             guard::launch_detached(pid.parse().context("pid no válido")?, true)
         }
-        ["--usage-worker"] => usage::worker_main(),
+        ["--usage-worker"] => usage::worker_main(None),
+        ["--usage-worker", "--scope", scope] => usage::worker_main(Some(scope)),
         [accessories::FLAG] => accessories::worker_main(None),
         [accessories::FLAG, visibility] => accessories::worker_main(Some(visibility)),
         [accessories::USB_FLAG] => accessories::usb_worker_main(),

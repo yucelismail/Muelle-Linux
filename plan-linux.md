@@ -5,8 +5,9 @@
 | **Document** | Plan for porting Muelle (the macOS-style dock and menu bar) to Linux |
 | **Owner** | Ismail |
 | **Plan date** | 2026-12-15 |
-| **Base version** | Muelle 0.1.40 (Windows), workspace at commit `26c90aa` |
-| **Status** | Draft 1: a starting point for discussion |
+| **Base version** | Written for Muelle 0.1.40 (Windows, commit `26c90aa`); features reviewed up to 0.1.49 and its unreleased changes on 2026-12-23 (section 9.1) |
+| **Status** | In use. Phases 0 and 1 are done, Phase 2 is in progress. What is decided is in section 0.1 |
+| **Where the work is** | Branch [`linux-port`](https://github.com/crafter-station/Muelle/tree/linux-port). Files this plan names, such as `apps/dock-linux`, are there and not on `main` yet |
 | **Companion document** | `plan.md` (Windows development plan, in Spanish, not versioned) |
 
 ---
@@ -33,11 +34,30 @@ A few points are marked **Strongly recommended**. They protect users and the Win
 | **Verify** | A fact that could not be confirmed when this plan was written. Confirm it with a spike before relying on it. |
 | **Open** | A decision deliberately left to Ismail. |
 
+When two parts disagree, the decision log (section 19) wins, then the phase results (section 20), then the rest.
+
+### 0.1 What applies today
+
+| Question | Answer | Decision |
+|---|---|---|
+| Can I use it as my dock? | Not yet. It shows your pinned apps and magnifies them, but a click does not start them. No package and no release date. | Section 20 |
+| X11? | No. Wayland only for the beta. | D-01 |
+| Which desktops? | KDE Plasma 6 first. Then Hyprland, Sway, niri, COSMIC and similar. | D-02 |
+| GNOME? | After the beta, through a Shell extension. A community extension may come earlier if someone contributes and maintains it; nothing is confirmed yet. | D-02, D-19 |
+| What is it made with? | Rust, without a GUI toolkit, drawn on the CPU. The GNOME extension is JavaScript, because GNOME Shell takes nothing else. | D-03, D-04, D-19 |
+| Is my Plasma panel changed? | Not yet. From Phase 4 it gives way while Muelle runs, and returns when Muelle quits or crashes. Your panel settings are never written. | D-11 |
+| Settings? | From Phase 5, the same app as on Windows, showing only what works on your desktop. | D-07 |
+| How will it be installed? | `.deb`, `.rpm` and the AUR; AppImage as an extra. No Flatpak of the dock. | D-08 |
+| How much may it use? | At rest: 0 % CPU, no wake-ups, at most 16 MB of private memory. | D-13 |
+| Where do pull requests go? | To `linux-port`, never to `main`. For more than a small fix, comment in [#232](https://github.com/crafter-station/Muelle/issues/232) first. | Section 15 |
+
+Still not decided: the app ID (D-10, needed before the first package), how releases are signed (section 13.4), and whether GNOME's 1.0 dock is the extension or the Rust dock with a companion (D-19).
+
 ---
 
 ## 1. Summary
 
-Muelle today is a Rust workspace of about 117,000 lines that replaces the Windows taskbar. It contains:
+Muelle today is a Rust workspace of about 145,000 lines that replaces the Windows taskbar. It contains:
 - a dock that is always running, about 16 MB of private memory and 0 % CPU at rest;
 - an optional top menu bar;
 - a search window and Launchpad;
@@ -54,8 +74,8 @@ It rewrites the platform layer: windows, rendering, app tracking, launching, sys
 | Display server | **Wayland only** for the beta. GNOME 50 removed its X11 session in March 2026 and Plasma 6.8 removes it too, so new development targets Wayland. X11 is an optional late phase. |
 | First desktop (Tier 1) | **KDE Plasma 6 (Wayland).** It has the most complete protocols for a third-party dock: layer-shell, its own window management with minimize geometry, live previews, and the standard blur. It is also the default desktop of the fastest-growing distributions (Fedora KDE, CachyOS, Kubuntu, Bazzite and SteamOS desktop mode). |
 | Tier 2 | wlroots-family and similar compositors: Hyprland, Sway, niri, labwc, Wayfire, river. Also COSMIC. They share `wlr-layer-shell` and the foreign-toplevel protocols. |
-| GNOME (Tier 3) | After the beta, through a small companion GNOME Shell extension. Mutter offers no layer-shell and no window-management protocol to third-party docks. |
-| Dock rendering | A native Wayland client (`smithay-client-toolkit`). CPU rasterization (`tiny-skia`) into shared-memory buffers, with the compositor doing blur and composition. A Phase 0 benchmark decides between that and a subsurface scene graph. No GPU context in the always-on process, the same lesson as the Windows WARP decision (37 MB saved). |
+| GNOME (Tier 3) | Through a GNOME Shell extension, because Mutter offers no layer-shell and no window-management protocol to third-party docks. Official support comes after the beta; a community extension is welcome before that (D-19). |
+| Dock rendering | A native Wayland client (`smithay-client-toolkit`). CPU rasterization (`tiny-skia`) into shared-memory buffers, with the compositor doing blur and composition. Phase 0 chose this over a subsurface scene graph (D-04). No GPU context in the always-on process, the same lesson as the Windows WARP decision (37 MB saved). |
 | Event loop | One UI thread on `calloop`. Wayland, timers, D-Bus and inotify are all file descriptors, so the dock sleeps at 0 % CPU. |
 | System services | D-Bus (`zbus`): MPRIS, UPower, NetworkManager, logind, StatusNotifierItem, portals and BlueZ. |
 | Settings | The **same Tauri 2 + React app** on WebKitGTK. It hides the options that don't apply to the session. |
@@ -90,7 +110,7 @@ It rewrites the platform layer: windows, rendering, app tracking, launching, sys
 | One-step install, no admin | A package from the distribution's tools, or an AppImage for the user. Root only for the package manager itself, never at runtime. |
 | Default behavior like macOS | Unchanged. |
 | Always reversible | No persistent change to the user's desktop configuration without a backup and an automatic restore. Prefer changes that vanish on their own when Muelle is not running (section 14). |
-| 0 % CPU at rest, no polling | Everything is a file descriptor in one event loop. There are no periodic timers except those the Windows plan already allows (the clock, once per minute; quota refresh, at most every 5 min). |
+| 0 % CPU at rest, no polling | Everything is a file descriptor in one event loop. There are no periodic timers except those the Windows plan already allows (the clock, once per minute; quota refresh, at most every 5 min; a phrase that changes, once per hour or day). |
 | Don't touch the system | Only public Wayland protocols, D-Bus APIs and freedesktop files. Privileged compositor interfaces only through their documented opt-in. |
 
 ---
@@ -125,7 +145,7 @@ It rewrites the platform layer: windows, rendering, app tracking, launching, sys
 |---|---|---|---|
 | **1** | KDE Plasma 6.6+ on Wayland (6.8+ is Wayland-only) | Beta (Phases 0–5) | Tested before every release on at least 2 distributions. Bugs block a release. |
 | **2** | Hyprland, Sway, niri, labwc, Wayfire, river, COSMIC | Backend in Phase 3 (optional for the beta); polished in Phase 10 | Tested on Hyprland and Sway in CI (headless) and manually before releases. Missing protocols degrade features; they never cause crashes. |
-| **3** | GNOME 50+ | Phase 10, with a companion Shell extension | Best effort. Each GNOME release (every 6 months) may need an extension update. |
+| **3** | GNOME 50+ | Official support in Phase 10; a community extension earlier if someone contributes it (D-19) | Best effort. Each GNOME release (every 6 months) may need an extension update. |
 | Not planned | X11 sessions (Xfce, Cinnamon, MATE, LTS distributions) | Phase 10, optional, only with demonstrated demand | — |
 
 ### 4.2 Why KDE Plasma first (recommended, Open to change)
@@ -139,13 +159,23 @@ It rewrites the platform layer: windows, rendering, app tracking, launching, sys
 
 ### 4.3 GNOME (Tier 3) options
 
-GNOME is the largest Linux desktop (Ubuntu, Fedora Workstation, Debian), so it matters for 1.0. The options, to be evaluated in a Phase 10 spike:
+GNOME is the largest Linux desktop (Ubuntu, Fedora Workstation, Debian), so it matters for 1.0. The options:
 
 | Option | Description | Cost / risk |
 |---|---|---|
 | **A. Companion extension "adopts" the Muelle window (recommended to evaluate first)** | Muelle runs as a normal Wayland toplevel. A small GNOME Shell extension (GJS):<br>- identifies the window by app id;<br>- positions it, keeps it above other windows and on all workspaces, and reserves screen space (struts);<br>- applies blur;<br>- exposes window list, activation and minimize geometry over D-Bus;<br>- optionally hides Ubuntu Dock or Dash to Dock while active. | A small extension, and the dock code is shared. It needs an extension update for each GNOME release and review on extensions.gnome.org. A precedent exists: other third-party docks already ship a companion extension. |
-| B. Re-implement the dock inside GNOME Shell (GJS/St) | A full extension like Dash to Dock. | The dock is duplicated in another language. Rejected unless A fails. |
+| B. Re-implement the dock inside GNOME Shell (GJS/St) | A full extension like Dash to Dock. | The dock is duplicated in another language, so every feature is written twice. It is also the only option that runs today: welcome as a community extension, not as the main dock (D-19). |
 | C. Run the dock under XWayland as an X11 "dock" window | `_NET_WM_WINDOW_TYPE_DOCK` plus struts. | **Verify** how Mutter treats X11 dock windows in a Wayland session. Likely fragile. Last resort. |
+
+**What applies (D-19):** a community extension of type B may live in `apps/dock-gnome` on `linux-port`. Option A is still the first candidate for official support, and Phase 10 compares the two with measurements if both exist. Whatever the extension learns about previews, struts and window lists serves A as well.
+
+Rules for `apps/dock-gnome`:
+- **Apart from the rest.** Only its folder and its install script. No changes to the Rust crates, the Windows code or `spikes`; its problems never hold up the beta or a Windows release.
+- **At rest it does nothing.** Signals and `Gio.FileMonitor` instead of timers that repeat. Section 10.2 applies: code in GNOME Shell runs inside the compositor, so a slow call there stops the whole desktop.
+- **`disable()` undoes everything:** actors, signals, timers and reserved space.
+- **Same names as Muelle.** Settings that also exist in `config.json` use the same keys and values, in a file of its own until both docks can share one.
+- **Readable modules,** not one large file, that its author can explain. The [review rules](https://gjs.guide/extensions/review-guidelines/review-guidelines.html) of extensions.gnome.org reject code that shows signs of being AI-generated, and ask for terms compatible with GPL-2.0-or-later, which MIT is.
+- **State what was tested:** GNOME version, distribution, scales and displays. GNOME 50 is the target; older ones are welcome if they cost little.
 
 ---
 
@@ -187,7 +217,7 @@ Protocols used, by phase:
 | `wl_data_device` / `wp-primary-selection` | Dropping files onto apps; dragging out of stacks | 5 |
 | `ext-image-copy-capture-v1` + `ext-foreign-toplevel-image-capture-source-v1`; KDE `zkde_screencast_unstable_v1` + PipeWire | Window previews | 7 |
 
-### 5.3 Rendering (decided by a Phase 0 benchmark)
+### 5.3 Rendering (decided: A, see D-04)
 
 On Windows the compositor (DWM) animates a retained visual tree, and the dock only describes it. Wayland has no client-visible animation API: **the client draws every frame of an animation**, in time with frame callbacks. Two candidate designs:
 
@@ -196,7 +226,7 @@ On Windows the compositor (DWM) animates a retained visual tree, and the dock on
 | **A. CPU raster (recommended baseline)** | `tiny-skia` draws the dock into double-buffered `wl_shm` buffers. Only damaged rows are redrawn and only damage is committed. Icons are cached pre-scaled (mip levels), so magnification is a cheap scaled blit. | No GPU context (≈0 MB GPU memory, no driver bugs, NVIDIA-proof). Simple, deterministic, testable with image snapshots. | Each animated frame costs CPU time. It must stay within the budget (section 10). |
 | B. Subsurface scene graph | Each icon is a `wl_subsurface` holding a buffer rendered once at the maximum magnified size. Magnification only changes positions and viewport destinations (`wp_viewporter`). Commits are synchronized. | The compositor (GPU) scales and composites, like DWM on Windows, so the per-frame client cost is close to zero. | Many surfaces, synchronized-commit complexity and compositor-specific performance quirks. Labels and the glass plate still need raster. |
 
-Recommended: implement **A** first (simplest, sufficient if it meets the budget). Prototype **B** in Phase 0 only for the magnification path and measure both on a 4K display at 144 Hz. Choose with the data and record it.
+Phase 0 measured both and **A** was chosen. With real icons it meets the frame times (section 20), but magnifying at 4K and 144 Hz took about 37 % of a core, above the 25 % of D-04. Phase 4 optimizes that path and moves only it to **B** if it is still above.
 
 Further rendering details:
 - **Pixel format:** `wl_shm` guarantees only `ARGB8888` and `XRGB8888` (BGRA in memory), while tiny-skia produces RGBA. Use `ABGR8888` when the compositor advertises it (most do), which needs no conversion. Otherwise swizzle only the damaged rows.
@@ -205,7 +235,7 @@ Further rendering details:
 
 ### 5.4 Text
 
-The UI is translated into 10 languages, including Arabic (right-to-left, shaping), Hindi and Bengali (complex scripts). **Recommended:** `cosmic-text` (shaping with HarfBuzz-compatible rules, font fallback, swash rasterization).
+The UI is translated into 14 languages, including Arabic and Persian (right-to-left, shaping), Simplified and Traditional Chinese, Korean, Hindi and Bengali (complex scripts). Spike (g) covered 11 of them; Persian, Turkish and Traditional Chinese came later and are to be checked with the labels. **Recommended:** `cosmic-text` (shaping with HarfBuzz-compatible rules, font fallback, swash rasterization).
 
 Memory rule: load fonts through fontconfig matching for the UI family and the fallback chain. Never load every system font, which costs startup time and megabytes. Cache shaped labels, as the Windows dock caches label bitmaps.
 
@@ -219,8 +249,8 @@ Memory rule: load fonts through fontconfig matching for the UI family and the fa
   The current theme comes from the portal or KDE settings and changes are followed live.
 - **SVG:** `resvg`, rasterized at the exact size needed.
 - **PNG:** the `png` crate (already a dependency).
-- **Disk cache:** `$XDG_CACHE_HOME/muelle/icons/`, keyed by icon path, mtime, size and scale, the same idea as the Windows icon cache (`plan.md` §8.2.7, startup 851 → 150 ms).
-- **Off the UI thread:** decoding and rasterizing run on a bounded worker, as on Windows (`assets.rs`).
+- **Disk cache:** none for now, because 12 icons are there after 0.1 s without one. D-18 says when it would come.
+- **Outside the dock:** each icon is drawn by a process of its own with limits of time and memory, so that a bad file cannot end the dock (D-18).
 
 ### 5.6 Event loop and threads
 
@@ -253,7 +283,7 @@ Memory rule: load fonts through fontconfig matching for the UI family and the fa
 | `org.kde.PlasmaShell` (scripting) | Plasma panel takeover and give-back (on by default, D-11) | 4 |
 | `org.freedesktop.login1` | Sleep and resume (`PrepareForSleep`), lock, power off, reboot, suspend | 4 / 6 |
 | `org.freedesktop.systemd1` (user) | Launching apps in their own scope (`StartTransientUnit`) | 3 |
-| `org.freedesktop.UPower` | Battery; also the battery of many wireless mice, keyboards and headsets | 6 / 9 |
+| `org.freedesktop.UPower` | Battery, battery saver (through `org.freedesktop.UPower.PowerProfiles`); also the battery of many wireless mice, keyboards and headsets | 6 / 9 |
 | `org.freedesktop.NetworkManager` | Network status | 6 |
 | `org.kde.StatusNotifierWatcher` + `com.canonical.dbusmenu` | Tray icons and their menus | 6 |
 | `org.mpris.MediaPlayer2.*` | Media controls, artwork, now playing | 9 |
@@ -282,7 +312,9 @@ Add a dependency only after measuring its cost in memory, startup time and binar
 
 ## 6. Current architecture (what exists today)
 
-### 6.1 Repository layout (current, December 2026)
+### 6.1 Repository layout (Windows part, December 2026)
+
+Line counts are of 2026-12-23. What the Linux port adds is in section 8.
 
 ```
 windock/                               # repository root (product name: Muelle)
@@ -304,15 +336,15 @@ windock/                               # repository root (product name: Muelle)
 ├─ .agents/skills/ · .claude/skills/   # project skills (rust-best-practices, perspective-shots)
 ├─ .signpath/                          # code-signing configuration (Windows)
 ├─ crates/
-│  ├─ muelle-core/                     # PURE logic, no OS calls (≈2.3k lines)
+│  ├─ muelle-core/                     # PURE logic, no OS calls (≈2.4k lines)
 │  │  └─ src/ attention.rs bounce.rs frame.rs genie.rs layout.rs magnify.rs
 │  │          preview.rs roster.rs spring.rs lib.rs
-│  ├─ muelle-config/                   # PURE settings schema + safe storage (≈3.2k lines)
+│  ├─ muelle-config/                   # PURE settings schema + safe storage (≈3.7k lines)
 │  │  └─ src/ lib.rs config.rs config/tests.rs dock.rs widgets.rs weather.rs
 │  │          look.rs menu_icon.rs search.rs store.rs store/tests.rs
-│  ├─ muelle-weather/                  # PURE weather client: MET Norway adapter, failover routing (≈2.2k)
+│  ├─ muelle-weather/                  # PURE weather client: MET Norway adapter, failover routing (≈2.3k)
 │  │  └─ src/ client.rs met.rs model.rs policy.rs routing.rs (+ tests)
-│  ├─ muelle-shell/                    # WINDOWS platform layer (≈22.8k lines, 48/53 files use windows-rs)
+│  ├─ muelle-shell/                    # WINDOWS platform layer (≈26.1k lines)
 │  │  └─ src/ taskbar.rs appbar.rs tracker.rs launcher.rs (+flyouts, panels) icons.rs
 │  │          icon_cache.rs pins.rs start_pins.rs jumplist.rs recycle_bin.rs files.rs
 │  │          folder.rs autostart.rs session.rs status.rs power.rs power_mode.rs
@@ -320,12 +352,13 @@ windock/                               # repository root (product name: Muelle)
 │  │          screen.rs sample.rs tiles.rs taskband.rs app_badges.rs end_task.rs
 │  │          browser_profiles.rs control_panel.rs dock_link.rs search_link.rs
 │  │          watch.rs updates.rs log.rs names.rs imagery.rs system.rs (+displays) …
-│  └─ muelle-search/                   # search window + Launchpad (≈11.1k lines; 16/34 files Windows)
+│  ├─ muelle-hook/                     # WINDOWS: small DLL that hears of a minimize early (Genie); not needed on Linux
+│  └─ muelle-search/                   # search window + Launchpad (≈11.9k lines)
 │     └─ src/ search.rs calc.rs history.rs launchpad.rs state.rs textfield.rs strings/*  ← PURE
 │             app.rs render.rs surface.rs index.rs contents.rs dictionary.rs
 │             hotkey.rs ime.rs mirror.rs shell.rs icons.rs uninstall.rs …           ← Windows
 ├─ apps/
-│  ├─ dock/                            # muelle.exe: dock + menu bar + guard (≈75.6k lines, 109/147 files Windows)
+│  ├─ dock/                            # muelle.exe: dock + menu bar + guard (≈94.9k lines)
 │  │  └─ src/
 │  │     ├─ main.rs                    # modes: dock, --guard, --restore, --quit, --autostart, workers
 │  │     ├─ app.rs + app/              # coordinator: lifecycle, events, rendering, input, drag, menus,
@@ -345,10 +378,12 @@ windock/                               # repository root (product name: Muelle)
 │  │     ├─ weather.rs + weather/      # weather card & popup (logic largely portable, drawing not)
 │  │     ├─ accessories.rs + accessories/  # wireless accessory battery (USB HID protocols)
 │  │     ├─ tray.rs + tray/            # promoted notification-area icons
-│  │     ├─ strings.rs + strings/      # dock UI text in 10 languages                       ← portable
+│  │     ├─ strings.rs + strings/      # dock UI text in 14 languages                       ← portable
+│  │     ├─ dock_*.rs                  # Dock cards: media, AI usage, status, monitor, shelf, phrase, notices
+│  │     ├─ shelf.rs quote.rs          # file shelf and own phrases, shared by the bar and the Dock
 │  │     └─ moments.rs claude.rs clock.rs bluetooth.rs overlays.rs drop.rs shell_work.rs …
 │  └─ settings/                        # muelle-settings.exe (Tauri 2 + React 19 + Vite)
-│     ├─ src/                          # App.tsx, sections, controls, i18n/*.json (10 langs) ← portable
+│     ├─ src/                          # App.tsx, sections, controls, i18n/*.json (14 langs) ← portable
 │     ├─ tests/                        # node tests: app, i18n, mascot-motion
 │     ├─ wallpapers/                   # bundled previews + catalog
 │     └─ src-tauri/
@@ -370,12 +405,13 @@ windock/                               # repository root (product name: Muelle)
 
 | Part | Lines | Portable today? | Plan |
 |---|---|---|---|
-| `muelle-core` | 2.3k | **Yes** (no OS calls) | Reuse as is. Extend with logic extracted from `apps/dock` when Linux needs it. |
-| `muelle-config` | 3.2k | **Almost** | Paths use `%APPDATA%`. Some store tests depend on Windows sharing violations. The search hotkey is stored as Windows virtual-key codes (wrong, it is text: D-14). Fix the first two in Phase 1. |
-| `muelle-weather` | 2.2k | **Yes** (reqwest + rustls) | Reuse. |
+| `muelle-core` | 2.4k | **Yes** (no OS calls) | Reuse as is. Extend with logic extracted from `apps/dock` when Linux needs it. |
+| `muelle-config` | 3.7k | **Yes**, since Phase 1 | Reuse. XDG paths and Linux store tests are in place; the search hotkey is text and stays as it is (D-14). |
+| `muelle-weather` | 2.3k | **Yes** (reqwest + rustls) | Reuse. |
 | `muelle-search` pure modules (`search.rs`, `calc.rs`, `history.rs`, `launchpad.rs`, `state.rs`, `textfield.rs`, `strings/`) | ≈3k | **Yes**, but they live in a Windows crate | Move them to a `muelle-search-core` crate when Phase 8 starts. |
-| `muelle-shell` | 22.8k | **No** | Windows only. Its *role* is mirrored by the new Linux crates (section 7). |
-| `apps/dock` | 75.6k | **Mostly no.** Portable islands: `usage/`, `strings/`, `moments.rs`, mascot scripts and timing, weather text and data, `recent_dedup.rs`, and the `display_apps` and `visibility` rules | Extract each island into a shared crate **just in time**, in the phase that needs it. Never as a big-bang refactor. |
+| `muelle-hook` | 0.2k | **No** | Windows only. KWin animates the minimize itself. |
+| `muelle-shell` | 26.1k | **No** | Windows only. Its *role* is mirrored by the new Linux crates (section 7). |
+| `apps/dock` | 94.9k | **Mostly no.** Portable islands: `usage/`, `strings/`, the choice of the phrase (`quote.rs`), what each Dock card shows, `moments.rs`, mascot scripts and timing, weather text and data, `recent_dedup.rs`, and the `display_apps` and `visibility` rules | Extract each island into a shared crate **just in time**, in the phase that needs it. Never as a big-bang refactor. |
 | `apps/settings` front end | — | **Yes** | Add platform filtering and Linux-specific options. |
 | `apps/settings/src-tauri` | 3.3k | Partly | Move the Windows code behind `#[cfg(windows)]` and add `platform/linux.rs`. |
 
@@ -451,7 +487,7 @@ Rules:
 The configuration **schema stays shared**:
 - Windows-only keys are kept and ignored on Linux.
 - Linux-only keys are added with `#[serde(default)]`, so a config copied between systems stays valid.
-- The search hotkey gets a platform-neutral representation (modifiers + key name), with a migration from Windows virtual-key codes. (**Not needed**, see D-14.)
+- The search hotkey stays the text it already is, such as `Win+S`; on Linux `Win` means the Super key (D-14).
 
 ### 7.6 Capabilities
 
@@ -484,7 +520,9 @@ Pins are stored as desktop-file IDs. For apps without a desktop file, they are s
 
 ---
 
-## 8. Proposed additions to the folder structure
+## 8. Additions to the folder structure
+
+The folders are decided; the file names inside are a sketch, and the code on `linux-port` is what counts.
 
 ```
 windock/
@@ -507,6 +545,7 @@ windock/
 │  ├─ dock-linux/                    # NEW: muelle-linux binary
 │  │  └─ src/ main.rs app.rs app/{lifecycle,events,input,visibility,menus,drag,…}.rs scene.rs
 │  │          draw/{glass,icons,labels,indicators}.rs menu.rs popups/ menubar/ (Phase 6) strings.rs
+│  ├─ dock-gnome/                    # COMMUNITY, only if contributed: GNOME Shell extension (D-19), GJS, outside the Cargo workspace
 │  └─ settings/src-tauri/src/platform/{mod.rs, windows.rs, linux.rs}   # NEW split
 ├─ packaging/
 │  ├─ winget/                        # existing
@@ -529,9 +568,9 @@ windock/
 │  ├─ test-headless.sh               # run protocol tests inside a headless compositor
 │  ├─ test-geometry.sh               # the same for sizes, scales and pixel formats
 │  └─ test-theme.sh                  # the same for the desktop's light and dark
-├─ spikes/linux/                     # NEW: Phase 0 prototypes (or a separate `spikes-linux` crate)
+├─ spikes/linux/                     # NEW: Phase 0 prototypes, a crate of their own
 └─ .github/workflows/
-   ├─ ci.yml                         # + ubuntu job (or ci-linux.yml): fmt, clippy, tests, headless tests
+   ├─ linux.yml                      # fmt, clippy, tests and headless tests on Ubuntu, apart from ci.yml
    └─ release.yml                    # + Linux job: deb, rpm, AppImage, checksums, signatures
 ```
 
@@ -587,9 +626,44 @@ Tier column: **K** = KDE, **W** = wlroots family, **C** = COSMIC, **G** = GNOME 
 | App badges (unread counts) | `com.canonical.Unity.LauncherEntry` D-Bus signals (used by many apps, and by KDE's task manager) | 9 | ✓ | ✓ | ✓ | ✓ |
 | Progress on icons | Same Unity LauncherEntry (`progress`) | 9 | ✓ | ✓ | ✓ | ✓ |
 | Updates | AppImage: Tauri updater (**verify** deb/rpm support in the current plugin); packages: repository or "update available" notice | 5 | ✓ | ✓ | ✓ | ✓ |
+| Volume mixer, battery saver, Bluetooth and sound menus | PipeWire/PulseAudio streams; `PowerProfiles`; BlueZ. Links open the desktop's own settings | 6 | ✓ | ✓ | ✓ | ✓ |
 | Accessibility | AccessKit (`accesskit_unix`, AT-SPI) for the dock and menus | 11 | ✓ | ✓ | ✓ | ✓ |
 
 ✓ planned · ~ degraded · ? to verify · \* COSMIC blur support to verify.
+
+The G column is the official support of Phase 10. A community extension, if there is one, says in its own README what it does (D-19).
+
+### 9.1 New in Muelle since this plan was written (0.1.41 to 2026-12-23)
+
+Reviewed so that Linux aims at today's Muelle and not at 0.1.40. Whoever syncs `main` into `linux-port` adds what is new.
+
+| Feature (Windows) | Since | On Linux | Phase |
+|---|---|---|---|
+| Drag an app onto the Dock to pin it where it is dropped | 0.1.41 | `wl_data_device` with a `.desktop` file; the pin is its desktop-file ID | 5 |
+| Search with an input method | 0.1.41 | `zwp_text_input_v3`, already planned | 8 |
+| Dark media and AI usage popups | 0.1.41 | Shared setting, Linux drawing | 9 |
+| Icon tile size, 75 to 125 % | 0.1.41 | Shared setting; the picture is drawn at that size | 5 |
+| Dock shimmer, can be turned off | 0.1.43 | Not planned: it would draw frames all the time, against the rule of 0 wake-ups at rest | — |
+| Persian and Turkish; Traditional Chinese | 0.1.44, 0.1.47; unreleased | Same strings. Labels need the Traditional Chinese face, not the Simplified one | 2 / 5 |
+| File shelf | 0.1.45 | Drop with `wl_data_device`; copies in `$XDG_CACHE_HOME/muelle/shelf`, mode 0700, same limits, deleted on quit | 9 |
+| Battery saver in the battery menu | 0.1.45 | `PowerProfiles` over D-Bus | 6 |
+| Lock and sign out in the system menu, optional | 0.1.45 | logind; sign-out per desktop | 6 |
+| Nearly opaque menus without transparency | 0.1.45 | Already the rule for the plate: glass only where the compositor blurs | 5 |
+| Finder and plain-logo icons for File Explorer and Start | 0.1.46 | Not planned: the file manager and the launcher keep the user's icon theme | — |
+| Intelligent hide with the desktop in front | 0.1.47 | Each dock stays hidden while a window reaches into it. KDE has the geometry; wlr only maximized and fullscreen | 4 |
+| Mascot's act with sunglasses | 0.1.49 | Shared art and timeline (`muelle-companion`). It must end and leave nothing running | 9 |
+| Media island reads "Not playing" instead of a saved song | 0.1.49 | Same rule with MPRIS: show only what a player reports | 9 |
+| **Dock cards** for those without the menu bar: media, AI usage, system status, system monitor, shelf | Unreleased | See below | 6 / 9 |
+| Own phrases, in the bar or as a card | Unreleased | Shared settings (`quotes`, `quote_change`); one `timerfd` for the next change, none if the phrase is fixed | 9 |
+| Claude Code's notices over the Dock | Unreleased | Same notices, in a layer popup | 9 |
+| Taskbar pins read outside the UI thread | Unreleased | Already the rule (section 10.2) | — |
+
+**Dock cards.** On Windows, all that the menu bar shows can now also be a card in the Dock. That matters more on Linux:
+- While the Plasma panel is away, so are its clock and tray (D-11). A status card can bring them back without the whole menu bar, so Phase 6 may start with it.
+- Each service has **one** reader, which serves the bar and the card, and stops when neither is shown.
+- Cards are off by default, can be reordered (`dock_widget_order`) and get shorter when there is no room. They show on the docks of all displays, and each popup opens on the display that was clicked.
+
+**Only for Windows,** nothing to port: the minimize hook and its exceptions for games, desktop icons kept on their display, Quick Settings moved between scales, the taskbar and lock-screen fixes, Telegram's path, and the installer. Readers for wireless accessories (such as the Razer BlackShark V3 Pro) are only ported where UPower does not report the device.
 
 ---
 
@@ -656,6 +730,15 @@ Measure on at least one Intel/AMD iGPU laptop on battery and one discrete NVIDIA
 
 Relative sizes are rough, for one developer: **S** ≈ up to 1 week, **M** ≈ 1–3 weeks, **L** ≈ 3–6 weeks. They are not deadlines; adjust freely.
 
+| Phase | State on 2026-12-23 |
+|---|---|
+| 0 Groundwork, 1 Foundations | Done |
+| 2 The dock surface | In progress: labels, a measurement of the whole dock and a check on real desktops are left |
+| 3 Live apps | Next |
+| 4 and 5, then the beta | Planned |
+| 6 to 11 | Planned, after the beta |
+| GNOME extension | Not started here; open to a community contribution (D-19) |
+
 ### Stage A — Beta (Phases 0–5)
 
 #### Phase 0 — Groundwork and risk spikes (M)
@@ -696,7 +779,7 @@ Spikes in `spikes/linux/`, each a small binary with a short written result:
 **Goal:** a static, beautiful dock that magnifies smoothly on KDE Plasma.
 - Layer surface per output, anchored to the bottom (left and right edges through `muelle-core::frame`), with the exclusive zone.
 - Glass, shadow, border, separators, labels, indicators and the running dot, drawn from the shared appearance tokens (`muelle-config::look`). The Material choices (Standard, Frosted, Clear, Liquid Glass) map to blur plus tint.
-- Pinned apps from the config (desktop IDs) and icons through `muelle-xdg` + resvg + the disk cache.
+- Pinned apps from the config (desktop IDs) and icons through `muelle-xdg` + resvg (without a disk cache, D-18).
 - Magnification, springs and labels with frame callbacks; input region equal to the dock silhouette; fractional scale; cursor shape.
 - Theme through the portal (light, dark, accent), live.
 
@@ -752,8 +835,8 @@ Spikes in `spikes/linux/`, each a small binary with a short written result:
   - D-Bus reload;
   - autostart toggle;
   - diagnostics (distribution, desktop, compositor, protocol list, capabilities).
-  - All new strings in all 10 languages.
-- Packaging: `.deb` (Debian 12+/Ubuntu 24.04+), `.rpm` (Fedora 42+/openSUSE), AUR `muelle-bin` (and `-git`), AppImage (with its limits documented after spike 0c). Also SHA-256 sums with a signature, AppStream metainfo and desktop files.
+  - All new strings in all 14 languages.
+- Packaging: `.deb` (Debian 12+/Ubuntu 24.04+), `.rpm` (Fedora 42+/openSUSE), AUR `muelle-bin` (and `-git`), AppImage (KWin does not give it the window list by itself, spike 0c, so its limits are documented). Also SHA-256 sums with a signature, AppStream metainfo and desktop files.
 - Documentation: README Linux section (install, supported desktops, known limits, how to report bugs), and a CHANGELOG entry.
 - A "Linux beta" note on the website (`muelle/`), if the maintainers agree.
 
@@ -771,6 +854,7 @@ These phases are independent enough to be reordered by user demand. Each one kee
 
 - A top layer surface per output (the "Each display shows the bar" option) with an exclusive zone, or auto-hide like the Windows version.
 - The app in front and its name; the clock (minute-aligned `timerfd`).
+- Built so that the same readers serve the Dock's status and monitor cards (section 9.1). The status card may come first.
 - The status area: network, volume (with device list), battery, Bluetooth, keyboard layout, and the microphone/camera-in-use indicator (PipeWire nodes, **Verify**).
 - The tray: SNI host with dbusmenu menus.
 - The "Apple-like" menu: about this PC, settings, recent apps, Force Quit, sleep, restart, shut down, lock and sign out, with confirmations.
@@ -799,13 +883,13 @@ These phases are independent enough to be reordered by user demand. Each one kee
 
 #### Phase 9 — Widgets and companions (M–L)
 
-- Media card (MPRIS); weather card and popup (shared crate, GeoClue opt-in); clock card; mascot and moments; AI usage island (`muelle-usage`); app badges and progress (Unity LauncherEntry); accessory battery (UPower); music visualizer (opt-in); wallpapers in Settings (per desktop).
+- Media card (MPRIS); weather card and popup (shared crate, GeoClue opt-in); clock card; mascot and moments; AI usage island (`muelle-usage`); the Dock cards for media, AI usage, shelf and phrases (section 9.1); app badges and progress (Unity LauncherEntry); accessory battery (UPower); music visualizer (opt-in); wallpapers in Settings (per desktop).
 - Extract `muelle-i18n` and `muelle-companion` (mascot scripts and timing) when the first of these needs shared strings or logic.
 
 #### Phase 10 — Desktop coverage (L)
 
 - Tier 2 polish: Hyprland (IPC geometry for intelligent hide), Sway, niri, labwc, COSMIC. Each gets a short support-matrix entry.
-- GNOME: the companion extension (option A in 4.3); a spike first, then implementation, extensions.gnome.org review, and a per-release update checklist.
+- GNOME: a spike of the companion extension (option A in 4.3), measured against the community extension if there is one (D-19); then the official one, with extensions.gnome.org review, and a per-release update checklist.
 - Optional: an X11 backend (EWMH through `x11rb`: `_NET_CLIENT_LIST`, `_NET_WM_WINDOW_TYPE_DOCK`, struts, `_NET_WM_ICON_GEOMETRY`), **only if users ask for it**.
 
 #### Phase 11 — Hardening and 1.0 (M)
@@ -828,7 +912,7 @@ These phases are independent enough to be reordered by user demand. Each one kee
 |---|---|---|
 | Unit (pure) | `muelle-core`, `muelle-config`, `muelle-xdg` (parsers, matcher, Exec quoting, Trash spec, icon lookup), `muelle-weather`, extracted crates | Ubuntu **and** Windows CI |
 | Rendering snapshots | Scene drawn to a buffer at 1×, 1.25× and 2×, light and dark, LTR and RTL. Compared with a tolerance, and reference PNGs are versioned. | Ubuntu CI |
-| Protocol integration | Run the dock against a **headless compositor**: Sway (`WLR_BACKENDS=headless`) in CI on every PR for layer-shell, wlr toplevels and DnD; KWin (`kwin_wayland --virtual`) in a container, nightly, for the KDE window management. Tests start real clients (e.g., `foot`) and assert the dock's model. | Ubuntu CI / nightly |
+| Protocol integration | Run the dock against a **headless compositor**: Sway (`WLR_BACKENDS=headless`) in CI on every PR (`linux.yml`; it does not run on a plain push to `linux-port`) for layer-shell, wlr toplevels and DnD; KWin (`kwin_wayland --virtual`) in a container, nightly, for the KDE window management. Tests start real clients (e.g., `foot`) and assert the dock's model. | Ubuntu CI / nightly |
 | D-Bus | `dbus-run-session` with mock services (UPower, MPRIS, logind) built with zbus | Ubuntu CI |
 | Settings | `pnpm test` (existing), plus platform filtering tests | Both |
 | Packaging | Install and uninstall the `.deb` and `.rpm` in containers (`debian:12`, `ubuntu:24.04`, `fedora:latest`); check files, desktop entry validation (`desktop-file-validate`) and AppStream (`appstreamcli validate`) | Release workflow |
@@ -861,7 +945,7 @@ Tests never change the developer's real desktop configuration: no real Plasma pa
 | `.deb` | Debian, Ubuntu, Kubuntu, KDE neon, Pop!_OS, Mint | The Tauri bundler. Dependencies: WebKitGTK 4.1 (Settings), fontconfig. Build on the **oldest supported base** (e.g., Ubuntu 22.04 or Debian 12 container) for glibc compatibility. |
 | `.rpm` | Fedora, openSUSE, Nobara | The Tauri bundler. On immutable Fedora variants it needs `rpm-ostree install` (document it). |
 | AUR (`muelle-bin`, `muelle-git`) | Arch, CachyOS, EndeavourOS, Manjaro | Very relevant for KDE and Hyprland users. |
-| AppImage | Any distribution, no root | **Verify** that KWin grants privileged interfaces to an AppImage (its executable path changes on every mount). If not, AppImage works only on Tier 2 or needs an installer step that copies the binary to `~/.local/bin` with a desktop file. |
+| AppImage | Any distribution, no root | KWin does not grant its window list to an AppImage by itself (spike 0c). So it works in full only on Tier 2, or needs an installer step that copies the binary to `~/.local/bin` with a desktop file. |
 | Flatpak | — | **Not for the dock** (recommended). The sandbox would need host app launching (`flatpak-spawn --host`), wide D-Bus access and host filesystem reads for desktop entries and icons, which defeats the sandbox and would likely be rejected by Flathub. Reconsider for Settings alone only if a use appears. |
 | Nix | NixOS | Welcome as a community contribution. |
 
@@ -873,7 +957,7 @@ Tests never change the developer's real desktop configuration: no real Plasma pa
 - `/usr/lib/systemd/user/muelle.service`. It is **not enabled globally:** the user enables it from the first run or from Settings, so a system install doesn't take over every account's desktop.
 - `/usr/share/metainfo/<app-id>.metainfo.xml`, `/usr/share/icons/hicolor/*/apps/<app-id>.png|svg`, `/usr/share/muelle/` (data, the WordNet download target is per user).
 
-### 13.3 App ID (Open)
+### 13.3 App ID (Open: decide before the first package)
 
 Use a reverse-DNS ID the project controls: `io.github.crafter_station.Muelle` (GitHub-based; underscores because hyphens are discouraged in D-Bus names), or a domain the project owns. Once released, it is hard to change: it names the desktop files, the D-Bus name and the config directory.
 
@@ -893,10 +977,10 @@ Use a reverse-DNS ID the project controls: `io.github.crafter_station.Muelle` (G
 This is the most important lesson from Windows. It was learned the hard way as recently as 2026-12-14: the Windows dock's own auto-hide was recorded as the user's preference, and the taskbar stayed hidden after uninstall.
 
 1. **Prefer changes that vanish on their own.** If Muelle's change exists only while it runs (a runtime hide, a stacking order, an inhibitor), a crash or uninstall cannot strand the user. Spike 0f looks for this first.
-2. **If a persistent change is unavoidable** (e.g., setting the Plasma panel's visibility mode through PlasmaShell scripting):
+2. **If a persistent change is unavoidable** (never for the Plasma panel, D-11):
    - **Opt-in**, with an explanation in Settings.
    - Record the original values **once**, in `$XDG_STATE_HOME/muelle/desktop-original.json`, before the first change. **Never record a value that Muelle itself set.** Keep the first known value in memory too, in case the file is removed by another process.
-   - Restore before showing the panel again; restore on quit, SIGTERM, `ExecStopPost`, `--restore`, and from Settings ("Give back the Plasma panel").
+   - Restore before showing the panel again; restore on quit, SIGTERM, `ExecStopPost`, `--restore`, and from Settings.
    - Distribution packages cannot run code inside user sessions at uninstall. So the **next login without Muelle** must still be correct. Either (a) the change is non-persistent, or (b) an autostart entry `muelle-restore.desktop` owned by the package restores the backup when the binary is gone. The package's removal removes that entry too, so (b) needs care. Prefer (a), and **verify**.
    - `scripts/linux/restore-desktop.sh` documents the manual lifeline.
 3. **Never change other shared preferences silently:** the Meta key, the KWin minimize animation, the wallpaper, global shortcuts. When an option needs one, ask, back it up and restore it.
@@ -935,6 +1019,8 @@ This is the most important lesson from Windows. It was learned the hard way as r
 
 ## 15. Way of working
 
+[LINUX.md](https://github.com/crafter-station/Muelle/blob/linux-port/LINUX.md) has the short version for a first contribution.
+
 These are the project's existing conventions (`CONTRIBUTING.md`, `plan.md` §3.1–3.2), so the Linux work fits in. Ismail may adapt the process as needed, while keeping the parts that protect the Windows release.
 
 | Area | Convention |
@@ -944,12 +1030,13 @@ These are the project's existing conventions (`CONTRIBUTING.md`, `plan.md` §3.1
 | Checks | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace --locked`, `pnpm --dir apps/settings test` and `build`. Run them on Linux and make sure Windows CI stays green. |
 | Formatting | Run rustfmt on the files you change; avoid reformatting files you didn't touch (other contributors work in parallel). |
 | PRs | One problem per PR, small and focused. Use the Problem / Solution / Verification / Evidence structure from `CONTRIBUTING.md`. Include before/after measurements for performance-sensitive changes, and screenshots or a short video for visual or animation changes. State what you could not test (e.g., "not tested on NVIDIA"). |
-| Branches | Suggested: `linux/phase-N-short-topic`. Merge into `main` behind the Linux target only, so Windows never ships half-done Linux code. |
+| Branches | Work on a branch of your fork, such as `linux/labels`, and open the PR against **`linux-port`**. The maintainers bring `main` into `linux-port` after Windows releases, and `linux-port` into `main` when a stage is ready, behind the Linux target only, so Windows never ships half-done Linux code. |
 | Changelog | Every user-visible change gets an entry in `CHANGELOG.md` → `[Unreleased]`, English and Spanish. Prefix Linux-only entries with "Linux:" / «Linux:». |
-| Translations | New UI text goes into all 10 languages (`apps/settings/src/i18n/*.json` and the dock strings). |
+| AI tools | Welcome, as in the rest of the project. You answer for the change: read it, test it and be able to explain it, and say what you did not test. |
+| Translations | New UI text goes into all 14 languages (`apps/settings/src/i18n/*.json` and the dock strings). |
 | Plan updates | At the end of each phase, add a "Result of phase N" entry to section 20: date, what was done, measurements, deviations and decisions. This is the same habit as `plan.md` §7. |
 | Shared crates | Changes to `muelle-core`, `muelle-config`, `muelle-weather` or any extracted crate are reviewed by a Windows maintainer too. They must keep Windows behavior identical unless agreed. |
-| Issues | Label Linux issues `platform: linux` and `desktop: kde` / `wlroots` / `gnome` …. The bug template asks for the distribution, desktop and version, compositor, GPU, scale, and Settings → Copy diagnostics. |
+| Issues | Start the title with "Linux:"; maintainers add the label `platform linux`. Give the distribution, desktop and version, compositor, GPU, scale and the end of the log. |
 | Testing on your machine | Use a nested compositor (`kwin_wayland --windowed`, or `sway` nested) or a separate user account for risky work such as the panel takeover, so a bug never breaks your own session. |
 
 ---
@@ -958,10 +1045,10 @@ These are the project's existing conventions (`CONTRIBUTING.md`, `plan.md` §3.1
 
 | # | Risk | Likelihood | Impact | Mitigation |
 |---|---|---|---|---|
-| R1 | KWin refuses `org_kde_plasma_window_management` for Muelle (packaging path, AppImage, future policy) | Medium | High | Spike 0c. Native packages with a stable path. Fallback: a KWin script (JS loaded through `org.kde.kwin.Scripting`) that exposes the window list over D-Bus. |
+| R1 | KWin refuses `org_kde_plasma_window_management` for Muelle (AppImage, future policy) | Low for packages, certain for a plain AppImage | High | Spike 0c: granted to an installed program with its desktop file. Native packages with a stable path. Fallback: a KWin script (JS loaded through `org.kde.kwin.Scripting`) that exposes the window list over D-Bus. |
 | R2 | CPU raster misses the frame budget at 4K/144 Hz | Medium | Medium | Spike 0b; design B (subsurfaces); damage-limited redraw; cached mip levels. |
-| R3 | No safe, non-persistent way to hide the Plasma panel | Medium | High | Opt-in persistent change with backup and restore (14.1), or no takeover at all: the dock coexists, and the user removes their panel by choice. |
-| R4 | GNOME extension maintenance burden | High | Medium | Tier 3; keep the extension tiny and mechanical; consider community co-maintainers. |
+| R3 | The non-persistent takeover of the Plasma panel (D-11) fails on some Plasma or KWin version | Low–Medium | High | Found and tested in spike 0f, not yet in a real session. If the scripts are refused, the dock leaves the panel alone and coexists; it never falls back to a persistent change. |
+| R4 | GNOME extension maintenance burden | High | Medium | Tier 3; a community extension only with an owner, apart from the Rust code (D-19). If nobody maintains it, it is marked as such and nothing else depends on it. |
 | R5 | Protocol churn (staging protocols change) | Medium | Low–Medium | Capability detection; feature flags per protocol version; protocol crates pinned and updated deliberately. |
 | R6 | App-id matching errors (wrong icon, duplicate entries) | High | Medium | Fixture-driven matcher tests; a diagnostics view of unmatched windows; a user override (pin by window class). |
 | R7 | Linux work slows down or breaks Windows releases | Low–Medium | High | cfg gating, binary naming (7.3), Windows CI as a gate, shared-crate reviews. |
@@ -1000,7 +1087,7 @@ These are the project's existing conventions (`CONTRIBUTING.md`, `plan.md` §3.1
 | Windows lesson | Linux application |
 |---|---|
 | §12.1 Restored windows opened behind ("it closes when I open it") | Always pass `xdg-activation` tokens when launching or activating. Test focus on every backend. |
-| §12.5 The dock took about 1 minute to appear at boot | Start with `graphical-session.target`; draw the dock before any slow work; load icons from the cache first. |
+| §12.5 The dock took about 1 minute to appear at boot | Start with `graphical-session.target`; draw the dock before any slow work; the first frame waits at most 50 ms for icons (D-18). |
 | §12.6 Invisible or blocked dock: recovery | systemd restart policy, compositor-loss handling, `--restore` lifeline. |
 | #230 / 2026-12-14: a backup of the user's taskbar preference was overwritten with Muelle's own value | Record originals once; never record Muelle's own value; restore before un-hiding (14.1). |
 | #235: mirrors on secondary displays never hid and covered windows | Every per-output surface follows the same visibility rules. Add a test for each rule with several outputs. |
@@ -1019,21 +1106,30 @@ Format: one entry per decision.
 Context: …   Decision: …   Alternatives: …   Consequences: …   Status: proposed | accepted | replaced by D-MM
 ```
 
-Initial entries. D-01 to D-06 and D-11 are decided, see the entries below; the others here (D-07 to D-10) are **proposed** until Ismail confirms or replaces them. D-12 to D-17 came up during the work and have only an entry below:
+Initial entries. Only D-10 is still **proposed**. D-12 to D-20 came up during the work:
 
-| ID | Decision | Section |
-|---|---|---|
-| D-01 | Wayland-only for the beta; X11 optional later | 3, 4 |
-| D-02 | KDE Plasma as Tier 1; wlroots family and COSMIC Tier 2; GNOME Tier 3 through an extension | 4 |
-| D-03 | Native Wayland client (SCTK), no GUI toolkit in the dock | 5.2 |
-| D-04 | CPU raster (tiny-skia + shm) unless Phase 0 data favors subsurfaces | 5.3 |
-| D-05 | `zbus` on one background thread; `calloop` single UI loop | 5.6, 5.7 |
-| D-06 | Same workspace; cfg gating; Linux binary `muelle-linux` installed as `muelle` | 5.1, 7.3 |
-| D-07 | Reuse the Tauri Settings app with capability filtering | 5.8 |
-| D-08 | Native packages + AUR first, AppImage portable, no Flatpak for the dock | 13 |
-| D-09 | systemd user service replaces the resident watchdog where available | 7.4 |
-| D-10 | App ID `io.github.crafter_station.Muelle` (or a project domain) | 13.3 |
-| D-11 | Panel takeover is opt-in; non-persistent mechanism preferred (**accepted with a change, see below**) | 14.1 |
+| ID | Decision | Section | Status |
+|---|---|---|---|
+| D-01 | Wayland only for the beta; X11 optional later | 3, 4 | Accepted |
+| D-02 | KDE Plasma as Tier 1; wlroots family and COSMIC Tier 2; GNOME Tier 3 through an extension | 4 | Accepted |
+| D-03 | Native Wayland client (SCTK), no GUI toolkit in the dock | 5.2 | Accepted |
+| D-04 | CPU raster into shm; subsurfaces for magnification only if Phase 4 needs them | 5.3 | Accepted, measured again in Phase 4 |
+| D-05 | `zbus` on one background thread; one UI loop on `calloop` | 5.6, 5.7 | Accepted |
+| D-06 | Same workspace; cfg gating; Linux binary `muelle-linux` installed as `muelle` | 5.1, 7.3 | Accepted |
+| D-07 | Reuse the Tauri Settings app with capability filtering | 5.8 | Accepted |
+| D-08 | Native packages and the AUR first, AppImage as an extra, no Flatpak for the dock | 13 | Accepted |
+| D-09 | A systemd user service replaces the resident watchdog where available | 7.4 | Accepted, tested in Phase 4 |
+| D-10 | App ID `io.github.crafter_station.Muelle` (or a project domain) | 13.3 | **Proposed** |
+| D-11 | The Plasma panel is taken by default, never persistently | 14.1 | Accepted |
+| D-12 | How Windows code is gated | 7.3 | Accepted |
+| D-13 | At most 16 MB of private memory at rest | 10.1 | Accepted |
+| D-14 | The search hotkey stays text, without a migration | 7.5 | Accepted |
+| D-15 | `muelle-xdg` has its own parsers, and `muelle-config` uses it | 7.2 | Accepted |
+| D-16 | Where `muelle-xdg` goes beyond the specifications | 7.7 | Accepted |
+| D-17 | The log also goes to stderr under the journal or in a terminal | 11 | Accepted |
+| D-18 | Icons are drawn by a process of their own, without a cache on disk | 5.5 | Accepted |
+| D-19 | A community GNOME extension is welcome beside the main dock | 4.3 | Accepted; no contribution confirmed yet |
+| D-20 | Names are drawn by a process of their own, and fontconfig is opened there | 5.4 | Accepted |
 
 ### D-12 — Phase 0 cfg gating: how §7.3 was applied (2026-12-17, Linux port)
 Context: `cargo check --workspace` stopped on Linux in `windows-future` (16 errors). The `windows` crate itself pulls it in, so `--keep-going` could not reach any Windows-only package until the `windows*` dependencies were gated.
@@ -1139,7 +1235,20 @@ Result (2026-12-23): the gray boxes did not disturb in a real Plasma session, so
 Consequences: 26 new packages, for the Linux dock only, and 1.7 MiB more program. Each icon costs a process of about 4 ms per size in use. Icons and apps that are installed later are seen at the next start, or for icons with the next theme.
 Status: accepted
 
-### D-19 — Names are drawn by a process of their own, and fontconfig is opened there (2026-12-23, Linux port)
+### D-07, D-08, D-09 — Settings, packages and the service (2026-12-23, maintainers)
+Context: the three were still "proposed", although later decisions already build on them (D-03 on D-07, D-11 on a program that is started again).
+Decision: accepted as proposed. Spike (c) supports D-08: KWin gives its window list to an installed program with its desktop file, and not to an AppImage by itself.
+Consequences: Phases 4 and 5 build on them. A better way found there replaces them with a new entry.
+Status: accepted
+
+### D-19 — A community GNOME extension is welcome beside the main dock (2026-12-23, maintainers)
+Context: in [#232](https://github.com/crafter-station/Muelle/issues/232#issuecomment-8010195884) @StephenLovino offered a working GNOME Shell extension, a dock of type B (section 4.3), tried on Zorin OS 18 (GNOME 46, Wayland). This plan had rejected B unless A fails, but A does not exist yet, and GNOME users have nothing until Phase 10.
+Decision: if its author sends it, it can go into `apps/dock-gnome` on `linux-port` as a community extension, under the rules of section 4.3 and with its author as its maintainer. Nobody has committed to it yet, so no phase depends on it. KDE stays first, and the extension is not part of the beta. If it is there by Phase 10, it is compared with a spike of option A (work per GNOME release, cost at rest and while magnifying, features) to choose the official one; if not, Phase 10 goes on with A.
+Alternatives: only a reference in a fork (its users and fixes would be lost to the project); a separate repository (possible later, if its releases need their own pace); making it the main GNOME dock now (every feature written twice, before A was tried).
+Consequences: the version of 2026-12-23 needs work before it is merged: it checks its settings file and the open windows once per second, all in one file of 4,100 lines, and its branch also has an older Rust dock of its own, which stays out.
+Status: accepted
+
+### D-20 — Names are drawn by a process of their own, and fontconfig is opened there (2026-12-23, Linux port)
 Context: a label needs fonts, which are files from outside, for any language. cosmic-text ends the program when it has no font, and what fontconfig and the fonts take (about 1 MiB and more for each font) would stay in the dock.
 Decision: (1) The dock's own program, started again as for the icons (D-18), draws the names of all pinned apps at once: once for each scale, after the icons. It gives back how much of each pixel the letters cover, and the pixels of emoji; the plate, the arrow and the color of the text come later, so a change of the theme draws no text. 512 MiB of address space, 10 s of CPU time and 15 s in all, because fontconfig may have to make its cache first. Only what fontconfig and the language need of the environment is handed on. (2) `libfontconfig.so.1` is opened with `dlopen`, in that process only: nothing to install for building, no cost for the dock, and without it the dock is there without labels. (3) Emoji are found in the text first and get the font for emoji, because other fonts have some of them in black and white. Then the user's `sans-serif`, and one more font for each writing system it does not have, 8 at most for a name. (4) A label is 320 px wide at most, as much as Windows keeps free beside a dock on a side, and ends in "…". (5) After a crash up to 8 names are tried one by one; after any other failure there are no labels until the next start.
 Alternatives: cosmic-text in the dock (a font can end it, and its memory stays); linking fontconfig (a package to build with, and it is loaded at every start); the `fontconfig` feature of cosmic-text (it loads every installed font); one process for each name (12 times the start of fontconfig).
@@ -1586,7 +1695,7 @@ Two traps. resvg draws what lies outside of the drawing's own area; the dock cut
 
 #### Labels (2026-12-23)
 
-The name of the icon under the pointer is shown at once, on a `wl_subsurface` with an empty input region above the dock (D-19; the sizes and colors are those of `label_brush` on Windows). It is committed together with the dock's surface, so it moves with its icon. While only its place changes nothing is drawn, and with magnification off the dock is not drawn for it either. Near the end of the screen the label stays on it, and its arrow still points at the icon. Groups have no label yet.
+The name of the icon under the pointer is shown at once, on a `wl_subsurface` with an empty input region above the dock (D-20; the sizes and colors are those of `label_brush` on Windows). It is committed together with the dock's surface, so it moves with its icon. While only its place changes nothing is drawn, and with magnification off the dock is not drawn for it either. Near the end of the screen the label stays on it, and its arrow still points at the icon. Groups have no label yet.
 
 Release build, headless Sway 1.11, pixman, on mains power, 12 real apps; "before" is the build of the last change, measured on the same day except for the frames:
 
@@ -1656,7 +1765,7 @@ Open apps have a place and a dot, and closed ones stay as the last used. The ord
 
 - **Which app:** `AppMatcher`, by app ID or the class of an X11 window. All installed apps are read on a thread that then ends, and again when they change (see below); until then the dock has only what is pinned and what the settings list as used last, and the first frame does not wait. A window of no app has the icon `application-x-executable` and its app ID for a name (D-16), and is not remembered once it closes. Neither is one whose entry says `NoDisplay`, or whose program is gone.
 - **A new list:** `Shell::rearrange` asks for the placement of each dock again. No dock is drawn between the new list and the layout for it. A pointer that rests on the dock keeps its place on the screen while the bar changes around its middle. Between the request for a new size and its first picture, places of the pointer do not count: they may be for either size. One that came meanwhile counts once the picture is there.
-- **Pictures** are kept by the name of the icon, and labels by their text, instead of by number: only what is new is drawn, once and in the size of the new list, and what is gone is dropped. A name that cannot be drawn no longer ends the others; only a missing font or fontconfig does (D-19).
+- **Pictures** are kept by the name of the icon, and labels by their text, instead of by number: only what is new is drawn, once and in the size of the new list, and what is gone is dropped. A name that cannot be drawn no longer ends the others; only a missing font or fontconfig does (D-20).
 - **Memory:** a second after the last picture or the last change of the list the dock lets go of sizes and scales it no longer shows, and calls `malloc_trim` (§5.7). Without it glibc kept about twice as much after apps had come and gone.
 - A separator at an end of the dock, or next to another, is not shown, as on Windows.
 
@@ -1726,6 +1835,7 @@ Open: a settings file that is a symbolic link is replaced by a file, as `muelle-
 - Plasma goes Wayland-only (KDE blog): https://blogs.kde.org/2025/11/26/going-all-in-on-a-wayland-future/
 - GNOME 50 removes the X11 session: https://www.ghacks.net/2026/03/20/gnome-50-releases-with-x11-session-support-removed-and-wayland/
 - GNOME adds ext-background-effect-v1: https://phoronix.com/news/GNOME-Mutter-Background-Blur
+- GNOME Shell extension review guidelines: https://gjs.guide/extensions/review-guidelines/review-guidelines.html
 - Freedesktop specifications (Desktop Entry, Icon Theme, Trash, Base Directory, Autostart): https://specifications.freedesktop.org/
 - XDG Desktop Portal: https://flatpak.github.io/xdg-desktop-portal/
 - systemd desktop environment integration (app scopes): https://systemd.io/DESKTOP_ENVIRONMENTS/

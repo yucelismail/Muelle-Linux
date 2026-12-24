@@ -10,6 +10,52 @@ copia la sección de la versión que se publica a la release de GitHub.
 
 ### English
 
+- Typing in Start no longer makes Search appear off to one side or in the top
+  left corner after Start was opened from the Dock.
+- The Dock's media card has a button to go back to the previous track, beside
+  play and next. When the Dock runs out of room and shortens the card, only
+  play and next stay; the player still has all three.
+- In Settings → Dock, every Dock card shows what it looks like beside its
+  switch, so you can tell them apart at a glance.
+- Desktop icons no longer split across two displays when Muelle starts or
+  quits after you gathered them on one. Windows brought back the layout it
+  remembered from before, and Muelle returned only some of the icons; now it
+  returns them all, and checks that they stay (#292).
+- The notification bell, in the menu bar and in the Dock's status card, is
+  crossed out while Windows is on do not disturb or has notifications off. On
+  Windows 10 only the latter shows. Suggested by @PaulCopet (#225).
+- Settings is easier to scan: colored icons for what the search finds and
+  where it looks, names that no longer break in two, one color for every
+  switch, and the island's options lined up as a plain list.
+
+### Español
+
+- Al escribir en Inicio, la búsqueda ya no aparece desplazada a un lado ni en
+  la esquina superior izquierda después de abrir Inicio desde el Dock.
+- La tarjeta multimedia del Dock tiene un botón para volver a la pista
+  anterior, junto a reproducir y siguiente. Si al Dock le falta espacio y
+  acorta la tarjeta, quedan solo reproducir y siguiente; el reproductor sigue
+  teniendo los tres.
+- En Ajustes → Dock, cada tarjeta del Dock muestra cómo es junto a su
+  interruptor, para reconocerlas de un vistazo.
+- Los iconos del escritorio ya no se reparten entre dos pantallas al abrir o
+  cerrar Muelle después de juntarlos en una. Windows recuperaba la colocación
+  que recordaba de antes y Muelle solo devolvía algunos; ahora los devuelve
+  todos y comprueba que se quedan (#292).
+- La campana de notificaciones, en la barra superior y en la tarjeta de estado
+  del Dock, aparece tachada mientras Windows está en «No molestar» o tiene las
+  notificaciones apagadas. En Windows 10 solo se ve lo segundo. Idea de
+  @PaulCopet (#225).
+- Ajustes se lee mejor: iconos de color para lo que encuentra la búsqueda y
+  dónde busca, nombres que ya no se parten en dos, un solo color para todos
+  los interruptores y las opciones de la isla alineadas como una lista.
+
+## [0.1.50]
+
+### English
+
+- No more thin line at the top of the screen while a maximized window flies
+  into or out of the Dock with the genie effect (#319).
 - A media player for the Dock, for those who hide the menu bar: a card like
   the weather's with the cover, title, progress, play and next. A click on
   the cover or title opens the same player as the menu bar, with volume and
@@ -42,9 +88,20 @@ copia la sección de la versión que se publica a la release de GitHub.
   every hour or every day, and click the phrase to choose another. In the bar
   it takes the size of the date and only the room left free. Off by default
   (#320).
+- Quick Settings and the other Windows panels opened from the menu bar are no
+  longer cut off on a display with a different scale from the main one. The
+  0.1.49 fix only moved them; now they also get the size they need there
+  (#308).
+- Muelle starts sooner after signing in: the apps pinned to the Windows
+  taskbar are read in the background, so a busy disk no longer delays or
+  freezes the Dock. Thanks to @daniloofrs for finding and measuring it (#321).
+- In Settings → Dock, the File Explorer and Start icon choices show only the
+  icon you are choosing, without the other one beside it.
 
 ### Español
 
+- Ya no aparece una línea fina arriba de la pantalla mientras una ventana
+  maximizada entra o sale del Dock con el efecto genio (#319).
 - Un reproductor multimedia para el Dock, para quien oculta la barra
   superior: una tarjeta como la del clima con la carátula, el título, el
   progreso, reproducir y siguiente. Un clic en la carátula o el título abre
@@ -78,6 +135,15 @@ copia la sección de la versión que se publica a la release de GitHub.
   deja una fija o haz que cambien cada hora o cada día, y haz clic en la frase
   para elegir otra. En la barra usa el tamaño de la fecha y sólo el espacio
   que quede libre. Viene desactivado (#320).
+- Configuración rápida y los demás paneles de Windows que se abren desde la
+  barra superior ya no salen cortados en una pantalla con otra escala que la
+  principal. El arreglo de la 0.1.49 sólo los movía; ahora también reciben el
+  tamaño que necesitan allí (#308).
+- Muelle arranca antes al iniciar sesión: las apps fijadas en la barra de
+  Windows se leen en segundo plano, así que un disco ocupado ya no retrasa ni
+  congela el Dock. Gracias a @daniloofrs por encontrarlo y medirlo (#321).
+- En Ajustes → Dock, las opciones del icono del Explorador y de Inicio muestran
+  solo el icono que eliges, sin el otro al lado.
 
 ## [0.1.49]
 

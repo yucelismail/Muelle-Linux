@@ -814,7 +814,7 @@ test("the menu bar icon starts as Windows and a refused picture says why without
   } finally { unmount(); }
 });
 
-test("the notifications button is opt-in and the clock target can be chosen and reset", async () => {
+test("the notifications button is on by default and the clock target can be chosen and reset", async () => {
   const picked = "C:\\Apps\\Calendar.lnk";
   const native = { clockTarget: picked };
   const view = fixture("menubar", { menuBarNotifications: undefined, menuBarClockTarget: undefined }, async () => { }, native);
@@ -823,14 +823,14 @@ test("the notifications button is opt-in and the clock target can be chosen and 
   const markup = () => renderToStaticMarkup(view.body());
   const unmount = await view.mount();
   try {
-    assert.equal(bell(), false);
+    assert.equal(bell(), true);
     assert.match(markup(), new RegExp(texts.en.clockTargetDefault));
     assert.doesNotMatch(markup(), new RegExp(texts.en.clockTargetReset));
-    view.change(texts.en.menuBarNotifications, true);
+    view.change(texts.en.menuBarNotifications, false);
     view.fire(32);
     await settle();
-    assert.equal(bell(), true);
-    assert.deepEqual(view.calls, [{ menuBarNotifications: true }]);
+    assert.equal(bell(), false);
+    assert.deepEqual(view.calls, [{ menuBarNotifications: false }]);
 
     view.button(texts.en.clockTargetChoose);
     await settle();
@@ -1198,9 +1198,9 @@ test("dock choices save only the selected preferences and preserve icon size", a
       node.props.label === texts.en.startIcon && "options" in node.props);
     assert.equal(startChoice.props.value, "logo");
     const logoOption = startChoice.props.options.find((option) => option.value === "logo");
-    assert.equal(logoOption.preview.props.start, "logo");
     const previewTree = logoOption.preview.type(logoOption.preview.props);
-    assert.equal([...elements(previewTree)].some((node) => node.props.item === "trash"), false);
+    assert.deepEqual([...elements(previewTree)].map((node) => node.props.item).filter(Boolean), ["start-logo"],
+      "the preview shows only the icon being chosen");
     for (const label of [texts.en.showStart, texts.en.pinExplorer, texts.en.showTrash, texts.en.showDownloads]) {
       assert.equal(controls.find((node) => node.props.label === label && "checked" in node.props).props.checked, false);
     }
@@ -2076,8 +2076,16 @@ test("the phrases start with samples, keep one per line and are shared by the ba
 });
 
 test("the Dock's phrase shows in the cards preview only when there is one", () => {
-  const html = (config) => renderToStaticMarkup(fixture("dock", config).body());
+  const html = (config) => renderToStaticMarkup(fixture("dock", config).body()).split('class="cards-hint"')[0];
   assert.ok(!html({ dockQuote: true, quotes: [] }).includes("mini-quote"));
   assert.ok(!html({ menuBarQuote: true, quotes: ["Mine"] }).includes("mini-quote"));
   assert.match(html({ dockQuote: true, quotes: ["Mine"] }), /mini-quote[^>]*><span>Mine</);
+});
+
+test("every Dock card is drawn beside its switch, even while all are off", () => {
+  const html = renderToStaticMarkup(fixture("dock", { weather: false, quotes: [] }).body());
+  const rows = html.split('class="dock-card-icon"').slice(1);
+  assert.deepEqual(rows.map((row) => row.match(/class="mini-([a-z]+)"/)[1]),
+    ["clock", "weather", "media", "usage", "monitor", "shelf", "quote", "status"]);
+  assert.ok(html.includes(texts.en.quotesSample.split("\n")[0]), "a sample phrase stands in until there is one");
 });
