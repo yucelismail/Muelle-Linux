@@ -6,6 +6,50 @@ copies the section of the version being published into the GitHub release.
 Cada versión lista sus cambios en inglés y en español. El flujo de publicación
 copia la sección de la versión que se publica a la release de GitHub.
 
+## [Unreleased]
+
+### English
+
+- Typing in Start no longer makes Search appear off to one side or in the top
+  left corner after Start was opened from the Dock.
+- The Dock's media card has a button to go back to the previous track, beside
+  play and next. When the Dock runs out of room and shortens the card, only
+  play and next stay; the player still has all three.
+- In Settings → Dock, every Dock card shows what it looks like beside its
+  switch, so you can tell them apart at a glance.
+- Desktop icons no longer split across two displays when Muelle starts or
+  quits after you gathered them on one. Windows brought back the layout it
+  remembered from before, and Muelle returned only some of the icons; now it
+  returns them all, and checks that they stay (#292).
+- The notification bell, in the menu bar and in the Dock's status card, is
+  crossed out while Windows is on do not disturb or has notifications off. On
+  Windows 10 only the latter shows. Suggested by @PaulCopet (#225).
+- Settings is easier to scan: colored icons for what the search finds and
+  where it looks, names that no longer break in two, one color for every
+  switch, and the island's options lined up as a plain list.
+
+### Español
+
+- Al escribir en Inicio, la búsqueda ya no aparece desplazada a un lado ni en
+  la esquina superior izquierda después de abrir Inicio desde el Dock.
+- La tarjeta multimedia del Dock tiene un botón para volver a la pista
+  anterior, junto a reproducir y siguiente. Si al Dock le falta espacio y
+  acorta la tarjeta, quedan solo reproducir y siguiente; el reproductor sigue
+  teniendo los tres.
+- En Ajustes → Dock, cada tarjeta del Dock muestra cómo es junto a su
+  interruptor, para reconocerlas de un vistazo.
+- Los iconos del escritorio ya no se reparten entre dos pantallas al abrir o
+  cerrar Muelle después de juntarlos en una. Windows recuperaba la colocación
+  que recordaba de antes y Muelle solo devolvía algunos; ahora los devuelve
+  todos y comprueba que se quedan (#292).
+- La campana de notificaciones, en la barra superior y en la tarjeta de estado
+  del Dock, aparece tachada mientras Windows está en «No molestar» o tiene las
+  notificaciones apagadas. En Windows 10 solo se ve lo segundo. Idea de
+  @PaulCopet (#225).
+- Ajustes se lee mejor: iconos de color para lo que encuentra la búsqueda y
+  dónde busca, nombres que ya no se parten en dos, un solo color para todos
+  los interruptores y las opciones de la isla alineadas como una lista.
+
 ## [0.1.50]
 
 ### English
