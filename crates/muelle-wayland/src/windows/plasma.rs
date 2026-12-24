@@ -181,6 +181,10 @@ impl Dispatch2<OrgKdePlasmaWindow, Shell> for WindowId {
                 let (state, skipped) = read(flags);
                 model.set_state(*self, state, skipped);
             }
+            Event::ParentWindow { parent } => {
+                let parent = parent.and_then(|parent| parent.data::<Self>().copied());
+                model.set_parent(*self, parent);
+            }
             Event::Geometry {
                 x,
                 y,

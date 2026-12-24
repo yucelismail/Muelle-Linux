@@ -62,6 +62,8 @@ pub struct Window {
 struct Entry {
     window: Window,
     place: Place,
+    /// The window whose dialog this is, whatever program that belongs to.
+    parent: Option<WindowId>,
     /// The first description is complete.
     ready: bool,
     /// Not for docks and the like: a panel, a desktop.
@@ -195,6 +197,13 @@ impl Model {
         });
     }
 
+    /// No news: only whoever asks for it then needs it.
+    pub fn set_parent(&mut self, id: WindowId, parent: Option<WindowId>) {
+        if let Some(entry) = self.entries.get_mut(&id) {
+            entry.parent = parent;
+        }
+    }
+
     pub fn enter_desktop(&mut self, id: WindowId, desktop: String) {
         self.change(id, |entry| {
             let new = !entry.window.desktops.contains(&desktop);
@@ -326,6 +335,27 @@ impl Model {
             .filter(|&id| self.get(id).is_some())
     }
 
+    /// The nearest window that is told of and has this one for a dialog, or
+    /// for a dialog of its dialog.
+    pub fn parent(&self, id: WindowId) -> Option<WindowId> {
+        let parent = |id: &WindowId| self.entries.get(id)?.parent;
+        // Programs may name parents in a circle.
+        std::iter::successors(parent(&id), parent)
+            .take(self.entries.len())
+            .find(|&parent| self.get(parent).is_some())
+            .filter(|&parent| parent != id)
+    }
+
+    /// Whether the window is active, or a dialog of it that is not told of:
+    /// some programs want theirs in no dock.
+    pub fn has_focus(&self, id: WindowId) -> bool {
+        let of_it = |(&dialog, entry): (&WindowId, &Entry)| {
+            let known = dialog == id || (!entry.told && self.parent(dialog) == Some(id));
+            entry.window.state.active && known
+        };
+        self.entries.iter().any(of_it)
+    }
+
     /// Windows whose desktop is not known are on every one.
     pub fn is_here(&self, window: &Window) -> bool {
         window.desktops.is_empty()
@@ -414,6 +444,40 @@ mod tests {
         let news = model.take_news(nowhere).expect("a late app id");
         assert_eq!(news.changed, [id]);
         assert_eq!(model.get(id).expect("open").app_id, "late");
+    }
+
+    #[test]
+    fn a_dialog_belongs_to_the_nearest_window_that_is_told_of() {
+        let mut model = listed();
+        let active = State {
+            active: true,
+            ..State::default()
+        };
+        let (window, hidden, dialog) = (
+            open(&mut model, "a"),
+            open(&mut model, "a"),
+            open(&mut model, "a"),
+        );
+        model.set_state(hidden, State::default(), true);
+        model.set_parent(dialog, Some(hidden));
+        model.set_parent(hidden, Some(window));
+        model.take_news(nowhere);
+        assert_eq!(model.parent(dialog), Some(window));
+        assert_eq!(model.parent(window), None);
+        assert!(!model.has_focus(window));
+        model.set_state(dialog, active, false);
+        assert!(!model.has_focus(window), "the dialog has it by itself");
+        model.set_state(dialog, State::default(), false);
+        model.set_state(hidden, active, true);
+        assert!(model.has_focus(window), "nobody else tells it");
+        assert!(!model.has_focus(dialog));
+        // A circle.
+        model.set_parent(window, Some(dialog));
+        assert_eq!(model.parent(dialog), Some(window));
+        model.set_parent(window, Some(window));
+        assert_eq!(model.parent(window), None);
+        model.remove(window);
+        assert_eq!(model.parent(dialog), None);
     }
 
     #[test]

@@ -2,7 +2,10 @@
 //! commands from stdin, one per line, and prints `done` after each, once it is
 //! on its way to the compositor:
 //!
-//! - `open APP_ID`; `rename APP_ID NEW`; `title APP_ID TEXT`; `close APP_ID`;
+//! - `open APP_ID [NAME]`, where the other commands call the window by its
+//!   name, which is also its title; without one it is the app ID;
+//! - `dialog APP_ID NAME PARENT`: a window that belongs to another one;
+//! - `rename APP_ID NEW`; `title APP_ID TEXT`; `close APP_ID`;
 //! - `long APP_ID BYTES`: a title of three-byte characters;
 //! - `storm APP_ID HZ SECONDS`: another title this often;
 //! - `cycle APP_ID TIMES`: opens a window and closes it 10 ms after it
@@ -73,6 +76,7 @@ mod linux {
         buffer: Buffer,
         connection: Connection,
         qh: QueueHandle<Self>,
+        /// By name.
         windows: Vec<(String, Window)>,
         /// What to open again, and how often.
         cycle: Option<(String, u32)>,
@@ -81,14 +85,17 @@ mod linux {
     }
 
     impl Client {
-        fn open(&mut self, app_id: &str) {
+        fn open(&mut self, app_id: &str, name: &str, parent: Option<usize>) {
             let surface = self.compositor.create_surface(&self.qh);
             let decorations = WindowDecorations::None;
             let window = self.shell.create_window(surface, decorations, &self.qh);
             window.set_app_id(app_id);
-            window.set_title(app_id);
+            window.set_title(name);
+            if let Some(parent) = parent {
+                window.set_parent(Some(&self.windows[parent].1));
+            }
             window.commit();
-            self.windows.push((app_id.to_owned(), window));
+            self.windows.push((name.to_owned(), window));
         }
 
         fn close(&mut self, app_id: &str) {
@@ -105,7 +112,12 @@ mod linux {
                 found.map(|(_, window)| window).ok_or("no such window")
             };
             match words.as_slice() {
-                ["open", app_id] => self.open(app_id),
+                ["open", app_id] => self.open(app_id, app_id, None),
+                ["open", app_id, name] => self.open(app_id, name, None),
+                ["dialog", app_id, name, parent] => {
+                    let parent = self.windows.iter().position(|(id, _)| id == parent);
+                    self.open(app_id, name, Some(parent.ok_or("no such window")?));
+                }
                 ["close", app_id] => self.close(app_id),
                 ["title", app_id, title] => window(app_id)?.set_title(*title),
                 ["long", app_id, bytes] => {
@@ -132,7 +144,7 @@ mod linux {
                 }
                 ["cycle", app_id, times] => {
                     self.cycle = Some(((*app_id).to_owned(), times.parse()?));
-                    self.open(app_id);
+                    self.open(app_id, app_id, None);
                 }
                 _ => return Err(format!("unknown command {command}").into()),
             }
@@ -221,7 +233,7 @@ mod linux {
             let added = self.handle.insert_source(timer, move |_, (), client| {
                 client.close(&app_id);
                 if times > 1 {
-                    client.open(&app_id);
+                    client.open(&app_id, &app_id, None);
                     client.cycle = Some((app_id.clone(), times - 1));
                 } else {
                     println!("cycled");

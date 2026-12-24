@@ -146,6 +146,17 @@ impl Windows {
         self.model.is_here(window)
     }
 
+    /// The window whose dialog this one is.
+    pub fn parent(&self, id: WindowId) -> Option<WindowId> {
+        self.model.parent(id)
+    }
+
+    /// Whether the window has the keyboard, or a dialog of it that is not
+    /// among the windows here.
+    pub fn has_focus(&self, id: WindowId) -> bool {
+        self.model.has_focus(id)
+    }
+
     /// Brings the window to the front, also a minimized one.
     pub fn activate(&self, id: WindowId, seat: &WlSeat) {
         match self.handles.get(&id) {

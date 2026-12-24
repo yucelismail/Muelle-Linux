@@ -31,6 +31,7 @@ pub enum Slot {
         running: bool,
     },
     App {
+        id: Arc<str>,
         /// `Icon=`, if there is one.
         icon: Option<Arc<str>>,
         /// What the label says; empty for none.
@@ -132,6 +133,7 @@ impl Catalog {
         if let Some(app) = self.apps.get(id) {
             // Its window is there, whatever became of the program.
             return (app.installed || running).then(|| Slot::App {
+                id: id.into(),
                 icon: app.icon.clone(),
                 name: Arc::clone(&app.name),
                 running,
@@ -143,6 +145,7 @@ impl Catalog {
             None => return None,
         };
         Some(Slot::App {
+            id: id.into(),
             icon: Some(PROGRAM_ICON.into()),
             name: name.into(),
             running,
@@ -203,13 +206,15 @@ pub struct Open<'a> {
 }
 
 /// An open window whose app has been found.
-struct Owned<'a> {
+struct Owned {
+    number: u64,
     app: String,
+    /// As far as the settings leave out other desktops.
     here: bool,
-    outputs: &'a [String],
+    outputs: Vec<String>,
 }
 
-impl Owned<'_> {
+impl Owned {
     /// `None` is an output whose name no window tells. A window that is on no
     /// known output is on every one, or it would be in no dock.
     fn is_on(&self, output: Option<&str>) -> bool {
@@ -247,6 +252,7 @@ pub struct Apps {
     other_desktops: bool,
     /// Each dock has only the windows on its output.
     by_output: bool,
+    windows: Vec<Owned>,
     shown: Shown,
 }
 
@@ -265,6 +271,7 @@ impl Apps {
             separate_pinned: config.separate_pinned,
             other_desktops: config.show_other_workspaces,
             by_output: config.dock_apps == DockApps::Display,
+            windows: Vec::new(),
             shown: Shown::default(),
         };
         apps.shown = apps.arranged(&[]);
@@ -333,7 +340,7 @@ impl Apps {
             return false;
         };
         let mut before = std::mem::take(&mut self.origins);
-        let mut owners: Vec<Owned<'a>> = Vec::new();
+        let mut owners = Vec::new();
         for open in windows {
             let Open {
                 number,
@@ -362,12 +369,13 @@ impl Apps {
                 self.origins.insert(number, origin);
             }
             owners.push(Owned {
+                number,
                 app: found.map_or_else(
                     || Catalog::made_up(number, app_id),
                     |found| found.id.to_owned(),
                 ),
                 here: open.here || self.other_desktops,
-                outputs: open.outputs,
+                outputs: open.outputs.to_vec(),
             });
         }
         self.make_room(&owners);
@@ -379,12 +387,13 @@ impl Apps {
         let shown = self.arranged(&owners);
         let changed = self.shown != shown;
         self.shown = shown;
+        self.windows = owners;
         changed
     }
 
     /// Forgets last used apps that are no longer installed, but only as many
     /// as those that close now push out: they go before any that is shown.
-    fn make_room(&mut self, owners: &[Owned<'_>]) {
+    fn make_room(&mut self, owners: &[Owned]) {
         let is_open = |id: &str| owners.iter().any(|owner| owner.app == id);
         let closed = self.roster.apps().into_iter().filter(|app| {
             app.running
@@ -412,6 +421,24 @@ impl Apps {
         let shown = &self.shown;
         let own = |output| shown.outputs.get(output).or(shown.others.as_ref());
         output.and_then(own).unwrap_or(&shown.anywhere)
+    }
+
+    /// The numbers of the windows for which this app has its dot in the dock on
+    /// this output.
+    pub fn windows_of<'a>(
+        &'a self,
+        app: &'a str,
+        output: Option<&'a str>,
+    ) -> impl Iterator<Item = u64> + 'a {
+        // Without a name the dock has the list for `anywhere`.
+        let anywhere = !self.by_output || output.is_none();
+        let counts = move |window: &&Owned| {
+            window.here && window.app == app && (anywhere || window.is_on(output))
+        };
+        self.windows
+            .iter()
+            .filter(counts)
+            .map(|window| window.number)
     }
 
     /// The icons of all apps that are or may soon be in a dock, each once.
@@ -443,13 +470,13 @@ impl Apps {
         hidden
     }
 
-    fn arranged(&self, windows: &[Owned<'_>]) -> Shown {
+    fn arranged(&self, windows: &[Owned]) -> Shown {
         let here = || windows.iter().filter(|window| window.here);
         let on = |output| self.listed(here().filter(|window| window.is_on(output)));
         let others = self.by_output.then(|| on(None));
         let mut outputs = BTreeMap::new();
         if self.by_output {
-            for output in here().flat_map(|window| window.outputs) {
+            for output in here().flat_map(|window| &window.outputs) {
                 if !outputs.contains_key(output) {
                     outputs.insert(output.clone(), on(Some(output)));
                 }
@@ -468,7 +495,7 @@ impl Apps {
     /// The order of `current_entries` in `apps/dock/src/app/rendering.rs`:
     /// what is pinned, what else is open, what was open last. Only these
     /// windows count, as in `filter_entries` of `apps/dock/src/app/display_apps.rs`.
-    fn listed<'a>(&self, windows: impl Iterator<Item = &'a Owned<'a>>) -> Vec<Slot> {
+    fn listed<'a>(&self, windows: impl Iterator<Item = &'a Owned>) -> Vec<Slot> {
         let open: HashSet<&str> = windows.map(|window| window.app.as_str()).collect();
         let mut list = Vec::new();
         let pinned = self.roster.pinned().len();
