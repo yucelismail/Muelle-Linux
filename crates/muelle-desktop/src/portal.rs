@@ -35,7 +35,8 @@ use crate::{
 const PORTAL: &str = "org.freedesktop.portal.Desktop";
 const PATH: &str = "/org/freedesktop/portal/desktop";
 const INTERFACE: &str = "org.freedesktop.portal.Settings";
-const BUS: &str = "org.freedesktop.DBus";
+pub(crate) const BUS: &str = "org.freedesktop.DBus";
+pub(crate) const BUS_PATH: &str = "/org/freedesktop/DBus";
 const KDE_ICONS: &str = "org.kde.KIconLoader";
 /// How many messages may wait. They are taken all the time, and any program
 /// can send some that hold open files.
@@ -43,7 +44,7 @@ const WAITING: usize = 8;
 /// The longest wait for one answer.
 const PATIENCE: Duration = Duration::from_secs(5);
 /// How much of the text of an error counts, in characters.
-pub(crate) const LONGEST_ERROR: usize = 256;
+const LONGEST_ERROR: usize = 256;
 /// Between two readings: any program can send the signal for new icons, as
 /// often as it likes.
 const PACE: Duration = Duration::from_millis(100);
@@ -100,11 +101,38 @@ pub(crate) async fn follow(
         // Without launches there is still the theme.
         future::pending().await
     };
-    or(
-        or(read_and_wait(&connection, on_theme, log), drive),
-        launching,
-    )
-    .await
+    let following = async {
+        let error = match read_and_wait(&connection, on_theme, log).await {
+            Err(error) if launches.is_some() && !lost(&error) => error,
+            result => return result,
+        };
+        // The bus is still there for the launches.
+        log(&format!("no more news of the desktop's theme: {error}"));
+        for rule in rules() {
+            let ended =
+                connection.call_method(Some(BUS), BUS_PATH, Some(BUS), "RemoveMatch", &rule);
+            // Those that were never added are not there to remove.
+            let _ = patient(ended).await;
+        }
+        let mut messages = MessageStream::from(&connection);
+        while let Some(message) = messages.next().await {
+            message?;
+        }
+        Err(closed())
+    };
+    let end = or(or(following, drive), launching).await;
+    // What launches left to the executor holds the connection, and the
+    // connection holds the executor. Without this neither would ever go.
+    let rest = async {
+        while !executor.is_empty() {
+            executor.tick().await;
+        }
+    };
+    or(rest, async {
+        Timer::after(PACE).await;
+    })
+    .await;
+    end
 }
 
 async fn read_and_wait(
@@ -119,8 +147,7 @@ async fn read_and_wait(
         told: false,
     };
     for rule in rules() {
-        let path = "/org/freedesktop/DBus";
-        let subscribed = connection.call_method(Some(BUS), path, Some(BUS), "AddMatch", &rule);
+        let subscribed = connection.call_method(Some(BUS), BUS_PATH, Some(BUS), "AddMatch", &rule);
         news.during(patient(subscribed)).await??;
     }
     let portal: Proxy<'_> = zbus::proxy::Builder::new(connection)
@@ -301,7 +328,7 @@ fn absent(error: &zbus::Error) -> bool {
     )
 }
 
-fn closed() -> zbus::Error {
+pub(crate) fn closed() -> zbus::Error {
     io::Error::new(io::ErrorKind::BrokenPipe, "the session bus is gone").into()
 }
 

@@ -21,7 +21,9 @@ use std::{
 };
 
 use futures_lite::future::block_on;
-use muelle_desktop::{Bus, Environment, How, Launch, Launcher, Outcome, serve};
+use muelle_desktop::{
+    Bus, Environment, How, Kind, Launch, Launcher, Outcome, Problem, Settings, Theme, serve,
+};
 use zbus::{
     Connection,
     connection::Builder,
@@ -46,8 +48,17 @@ struct TestBus {
 
 impl TestBus {
     fn start(name: &str) -> Result<Self, Error> {
+        Self::with(name, "")
+    }
+
+    /// `extra` goes into the settings of the bus.
+    fn with(name: &str, extra: &str) -> Result<Self, Error> {
         let folder = folder(name)?;
-        let config = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/linux/bus.conf");
+        let shared = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/linux/bus.conf");
+        let settings = fs::read_to_string(shared)?;
+        let config = folder.join("bus.conf");
+        let end = format!("{extra}</busconfig>");
+        fs::write(&config, settings.replace("</busconfig>", &end))?;
         let address = format!("unix:path={}", folder.join("bus").display());
         let mut daemon = Command::new("dbus-daemon")
             .arg(format!("--config-file={}", config.display()))
@@ -91,6 +102,14 @@ fn folder(name: &str) -> std::io::Result<PathBuf> {
     Ok(folder)
 }
 
+#[derive(Debug, zbus::DBusError)]
+#[zbus(prefix = "org.freedesktop.systemd1")]
+enum Refusal {
+    #[zbus(error)]
+    ZBus(zbus::Error),
+    AlreadySubscribed(String),
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Behavior {
     /// The job ends with this result.
@@ -98,6 +117,8 @@ enum Behavior {
     Refuses,
     /// The answer is that somebody else gave none.
     LosesTheAnswer,
+    /// Nor does this one.
+    NeverAnswers,
     /// Takes the job and never tells of its end.
     IsSilent,
 }
@@ -114,8 +135,12 @@ struct Systemd {
 
 #[interface(name = "org.freedesktop.systemd1.Manager")]
 impl Systemd {
-    fn subscribe(&mut self) {
+    fn subscribe(&mut self) -> Result<(), Refusal> {
+        if self.subscribed {
+            return Err(Refusal::AlreadySubscribed("twice".to_owned()));
+        }
         self.subscribed = true;
+        Ok(())
     }
 
     async fn start_transient_unit(
@@ -147,7 +172,10 @@ impl Systemd {
             };
         match self.behavior {
             Behavior::Ends(result) => {
-                tell(&self.stranger, alone, &job, "from a stranger").await?;
+                // More than any queue holds.
+                for _ in 0..100 {
+                    tell(&self.stranger, alone, &job, "from a stranger").await?;
+                }
                 // On its way before the answer.
                 thread::sleep(Duration::from_millis(20));
                 tell(connection, None, &other, "of another job").await?;
@@ -155,6 +183,7 @@ impl Systemd {
             }
             Behavior::Refuses => return Err(fdo::Error::AccessDenied("no".to_owned())),
             Behavior::LosesTheAnswer => return Err(fdo::Error::NoReply("lost".to_owned())),
+            Behavior::NeverAnswers => std::future::pending().await,
             Behavior::IsSilent => {}
         }
         Ok(job)
@@ -191,6 +220,13 @@ fn environment() -> Environment {
     )
 }
 
+/// Whether a line of the log tells what was started.
+fn tells(line: &str) -> bool {
+    ["Test", "example", "/", "sh", "muelle-no"]
+        .iter()
+        .any(|part| line.contains(part))
+}
+
 /// The lines of its log come with it.
 fn launcher(bus: Option<&TestBus>) -> std::io::Result<(Launcher, Receiver<String>)> {
     let (sender, lines) = mpsc::channel();
@@ -205,9 +241,10 @@ fn launcher(bus: Option<&TestBus>) -> std::io::Result<(Launcher, Receiver<String
 /// signals are those of `grep`: a shell blocks its own while it starts one.
 fn report(file: &Path, args: &[&str]) -> Launch {
     let script = format!(
-        "{{ printf '%s\\n' \"$PWD\" \"$WAYLAND_DISPLAY\" \"${{XDG_ACTIVATION_TOKEN-none}}\" \
+        "out=$(readlink /proc/$$/fd/1) err=$(readlink /proc/$$/fd/2); {{ printf '%s\\n' \"$PWD\" \"$WAYLAND_DISPLAY\" \"${{XDG_ACTIVATION_TOKEN-none}}\" \
          \"${{DESKTOP_STARTUP_ID-none}}\" \"$@\"; cat /proc/$$/stat; \
-         grep SigBlk /proc/self/status; readlink /proc/$$/fd/0 /proc/$$/fd/1; }} \
+         grep SigBlk /proc/self/status; readlink /proc/$$/fd/0; \
+         echo \"$out\"; echo \"$err\"; env; }} \
          > '{0}.new' 2>&1; mv '{0}.new' '{0}'; exec sleep 1",
         file.display()
     );
@@ -242,6 +279,10 @@ fn outcome(launcher: &Launcher, launch: Launch) -> Result<Outcome, Error> {
         Err(mpsc::RecvTimeoutError::Disconnected)
     );
     Ok(outcome)
+}
+
+fn problem(launcher: &Launcher, launch: Launch) -> Result<Problem, Error> {
+    Ok(outcome(launcher, launch)?.err().ok_or("no error")?)
 }
 
 fn wait_for(file: &Path) -> Result<String, Error> {
@@ -304,11 +345,20 @@ fn a_service_gets_all_that_the_program_needs() -> TestResult {
             .iter()
             .any(|variable| variable.starts_with("PATH=/"))
     );
-    assert!(!with.contains_key("UnsetEnvironment"));
+    let missing = [
+        "DISPLAY",
+        "XAUTHORITY",
+        "XDG_CURRENT_DESKTOP",
+        "XDG_SESSION_TYPE",
+    ];
+    assert_eq!(list(with, "UnsetEnvironment"), missing);
+    let tokens = ["XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"];
     assert_eq!(
         list(without, "UnsetEnvironment"),
-        ["XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"]
+        [&missing[..], &tokens].concat()
     );
+    let ignored = with.get("IgnoreSIGPIPE").ok_or("not said")?;
+    assert!(!bool::try_from(ignored)?);
     let commands = with.get("ExecStartEx").ok_or("no command")?.try_clone()?;
     let commands: Vec<(String, Vec<String>, Vec<String>)> = Value::from(commands).try_into()?;
     let [(program, arguments, flags)] = commands.as_slice() else {
@@ -317,25 +367,26 @@ fn a_service_gets_all_that_the_program_needs() -> TestResult {
     assert!(program.starts_with('/') && program.ends_with("/sh"));
     assert_eq!(arguments, &["sh", "$HOME %h", ""]);
     assert_eq!(flags, &["no-env-expand"]);
-    assert!(!lines.try_iter().any(|line| line.contains("Test-App")));
+    // The first subscriber stays, and that is no reason to go without.
+    assert!(!lines.try_iter().any(|line| line.contains("application")));
     Ok(())
 }
 
 #[test]
 fn a_failed_job_is_told_and_not_tried_again() -> TestResult {
-    for (name, behavior, reason) in [
-        ("failed", Behavior::Ends("failed"), "ended: failed"),
-        ("lost", Behavior::LosesTheAnswer, "lost"),
+    for (name, behavior, kind) in [
+        ("failed", Behavior::Ends("failed"), Kind::ServiceFailed),
+        ("lost", Behavior::LosesTheAnswer, Kind::Unanswered),
+        ("never", Behavior::NeverAnswers, Kind::Unanswered),
     ] {
         let bus = TestBus::start(name)?;
         let (_systemd, units) = systemd(&bus, behavior)?;
         let (launcher, lines) = launcher(Some(&bus))?;
         let file = bus.folder.join("report");
-        let error = outcome(&launcher, report(&file, &[]))?
-            .err()
-            .ok_or("no error")?;
-        assert!(error.contains(reason), "{error}");
-        assert!(lines.try_iter().any(|line| line.contains(&error)));
+        assert_eq!(problem(&launcher, report(&file, &[]))?.kind, kind);
+        let lines: Vec<String> = lines.try_iter().collect();
+        assert!(lines.contains(&format!("cannot start an application: {kind}")));
+        assert!(!lines.iter().any(|line| tells(line)), "{lines:?}");
         thread::sleep(SHORT);
         assert!(!file.exists());
         assert_eq!(units.lock().map_err(|error| error.to_string())?.len(), 1);
@@ -404,7 +455,9 @@ fn without_systemd_the_program_is_on_its_own() -> TestResult {
     assert_ne!(session, own_session()?, "in the dock's session");
     assert_eq!(terminal, "0");
     assert_eq!(parts.next(), Some("SigBlk:\t0000000000000000"));
-    assert_eq!(parts.next(), Some("/dev/null"));
+    for _ in 0..3 {
+        assert_eq!(parts.next(), Some("/dev/null"));
+    }
     assert!(
         lines
             .try_iter()
@@ -447,25 +500,31 @@ fn a_refusal_and_text_that_is_not_utf8_start_it_directly() -> TestResult {
 
 #[test]
 fn programs_that_cannot_run_are_told() -> TestResult {
-    let (launcher, _lines) = launcher(None)?;
-    let error = |launch| -> Result<String, Error> {
-        Ok(outcome(&launcher, launch)?.err().ok_or("no error")?)
-    };
-    let missing = error(run("muelle-no-such-program", Vec::new()))?;
-    assert!(missing.contains("no program muelle-no-such-program"));
+    let (launcher, lines) = launcher(None)?;
+    let missing = problem(&launcher, run("muelle-no-such-program", Vec::new()))?;
+    assert_eq!(missing.kind, Kind::NoProgram);
+    assert_eq!(missing.detail, "muelle-no-such-program");
     // There, but its interpreter is not: only starting it shows that.
     let folder = folder("broken")?;
-    let script = folder.join("script");
-    fs::write(&script, "#!/nowhere/interpreter\n")?;
-    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-    fs::set_permissions(&script, mode)?;
-    let broken = error(run(&script.to_string_lossy(), Vec::new()))?;
+    let script = program_with(&folder, "#!/nowhere/interpreter\n")?;
+    let broken = problem(&launcher, run(&script.to_string_lossy(), Vec::new()))?;
     fs::remove_dir_all(&folder)?;
-    assert!(broken.contains("os error 2"), "{broken}");
+    assert_eq!(broken.kind, Kind::Failed(std::io::ErrorKind::NotFound));
     let mut launch = run("sh", Vec::new());
     launch.how = How::Activate;
-    assert!(error(launch)?.contains("no session bus"));
+    assert_eq!(problem(&launcher, launch)?.kind, Kind::NoBus);
+    let lines: Vec<String> = lines.try_iter().collect();
+    assert_eq!(lines.len(), 3);
+    assert!(!lines.iter().any(|line| tells(line)), "{lines:?}");
     Ok(())
+}
+
+fn program_with(folder: &Path, text: &str) -> std::io::Result<PathBuf> {
+    let script = folder.join("script");
+    fs::write(&script, text)?;
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    fs::set_permissions(&script, mode)?;
+    Ok(script)
 }
 
 #[test]
@@ -480,9 +539,10 @@ fn launches_go_on_after_the_bus() -> TestResult {
     thread::sleep(SHORT);
     drop(systemd);
     bus.end();
-    // systemd had taken it. It is told one way or the other.
-    let _ = outcomes.recv_timeout(LONG)?;
-    while !lines.recv_timeout(LONG)?.contains("no more news") {}
+    // systemd had taken it. Which end is seen first is open.
+    let told = outcomes.recv_timeout(LONG)?;
+    assert!(told.is_ok() || told.is_err_and(|problem| problem.kind == Kind::BusGone));
+    while !lines.recv_timeout(LONG)?.contains("no more use") {}
     let file = bus.folder.join("report");
     assert_eq!(outcome(&launcher, report(&file, &[]))?, Ok(()));
     wait_for(&file)?;
@@ -575,8 +635,7 @@ fn a_terminal_gets_the_program_after_two_dashes() -> TestResult {
     fs::remove_file(&terminal)?;
     std::os::unix::fs::symlink("/bin/sh", folder.join("sh"))?;
     let launcher = with_path(folder.display().to_string())?;
-    let error = outcome(&launcher, in_terminal())?.err().ok_or("no error")?;
-    assert!(error.contains("xdg-terminal-exec"), "{error}");
+    assert_eq!(problem(&launcher, in_terminal())?.kind, Kind::NoTerminal);
     fs::remove_dir_all(&folder)?;
     Ok(())
 }
@@ -641,18 +700,284 @@ fn the_real_systemd() -> TestResult {
     assert_eq!(outcome(&launcher, launch)?, Ok(()));
     wait_for(&left)?;
 
-    let script = folder.join("script");
-    fs::write(&script, "#!/nowhere/interpreter\n")?;
-    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-    fs::set_permissions(&script, mode)?;
-    let error = outcome(&launcher, run(&script.to_string_lossy(), Vec::new()))?;
-    println!("{error:?}");
-    assert!(error.is_err_and(|error| error.contains("ended: failed")));
+    // Without `#!`, and with a title that would be a setting of its own.
+    let signals = folder.join("signals");
+    let text = format!(
+        "grep SigIgn /proc/self/status > '{}'\nsleep 1\n",
+        signals.display()
+    );
+    let mut launch = run(&program_with(&folder, &text)?.to_string_lossy(), Vec::new());
+    launch.title = "one\nX-Injected=two".to_owned();
+    assert_eq!(outcome(&launcher, launch)?, Ok(()));
+    let units = Path::new(&env::var("XDG_RUNTIME_DIR")?).join("systemd/transient");
+    let mut titles = Vec::new();
+    for unit in fs::read_dir(units)? {
+        // Others may go meanwhile.
+        let text = fs::read_to_string(unit?.path()).unwrap_or_default();
+        assert!(!text.contains("\nX-Injected"));
+        titles.extend(text.lines().map(str::to_owned));
+    }
+    assert!(
+        titles
+            .iter()
+            .any(|line| line == "Description=one X-Injected=two")
+    );
+    thread::sleep(SHORT);
+    assert_eq!(fs::read_to_string(&signals)?, "SigIgn:\t0000000000000000\n");
+
+    let script = program_with(&folder, "#!/nowhere/interpreter\n")?;
+    let failed = problem(&launcher, run(&script.to_string_lossy(), Vec::new()))?;
+    println!("{failed:?}");
+    assert_eq!(failed.kind, Kind::ServiceFailed);
     let lines: Vec<String> = lines.try_iter().collect();
     assert!(
         !lines.iter().any(|line| line.contains("without systemd")),
         "{lines:?}"
     );
+    fs::remove_dir_all(&folder)?;
+    Ok(())
+}
+
+/// Says light or dark, and that it has changed.
+struct Portal(Arc<Mutex<u32>>);
+
+#[interface(name = "org.freedesktop.portal.Settings")]
+impl Portal {
+    fn read_all(&self, _namespaces: Vec<String>) -> fdo::Result<Settings> {
+        let scheme = self.0.lock().map_or(0, |scheme| *scheme);
+        let value = Value::from(scheme)
+            .try_into_owned()
+            .map_err(|error| fdo::Error::Failed(error.to_string()))?;
+        let values = HashMap::from([("color-scheme".to_owned(), value)]);
+        Ok(HashMap::from([(APPEARANCE.to_owned(), values)]))
+    }
+}
+
+const APPEARANCE: &str = "org.freedesktop.appearance";
+const PORTAL: &str = "/org/freedesktop/portal/desktop";
+
+struct Desktop {
+    scheme: Arc<Mutex<u32>>,
+    connection: Connection,
+    themes: Receiver<Option<Theme>>,
+    launcher: Launcher,
+    lines: Receiver<String>,
+}
+
+impl Desktop {
+    fn start(bus: &TestBus) -> Result<Self, Error> {
+        let scheme = Arc::new(Mutex::new(1));
+        let connection = block_on(
+            Builder::address(bus.address.as_str())?
+                .serve_at(PORTAL, Portal(Arc::clone(&scheme)))?
+                .name("org.freedesktop.portal.Desktop")?
+                .build(),
+        )?;
+        let (sender, themes) = mpsc::channel();
+        let on_theme = move |theme| {
+            let _ = sender.send(theme);
+        };
+        let (sender, lines) = mpsc::channel();
+        let log = move |line: &str| {
+            let _ = sender.send(line.to_owned());
+        };
+        let launcher = serve(Some(Bus::at(&bus.address)), environment(), on_theme, log)?;
+        Ok(Self {
+            scheme,
+            connection,
+            themes,
+            launcher,
+            lines,
+        })
+    }
+
+    fn change(&self, scheme: u32) -> TestResult {
+        *self.scheme.lock().map_err(|error| error.to_string())? = scheme;
+        let body = (APPEARANCE, "color-scheme", Value::from(scheme));
+        let interface = "org.freedesktop.portal.Settings";
+        block_on(self.connection.emit_signal(
+            None::<&str>,
+            PORTAL,
+            interface,
+            "SettingChanged",
+            &body,
+        ))?;
+        Ok(())
+    }
+
+    fn is_light(&self, wait: Duration) -> Result<bool, Error> {
+        Ok(self.themes.recv_timeout(wait)?.ok_or("not read")?.light)
+    }
+}
+
+#[test]
+fn the_theme_is_followed_while_launches_wait() -> TestResult {
+    let bus = TestBus::start("theme")?;
+    let (_systemd, units) = systemd(&bus, Behavior::IsSilent)?;
+    let desktop = Desktop::start(&bus)?;
+    assert!(!desktop.is_light(LONG)?);
+    let (sender, outcomes) = mpsc::channel();
+    for _ in 0..8 {
+        let sender = sender.clone();
+        desktop
+            .launcher
+            .start(run("sh", Vec::new()), move |outcome| {
+                let _ = sender.send(outcome);
+            });
+    }
+    let end = Instant::now() + LONG;
+    while units.lock().map_err(|error| error.to_string())?.len() < 8 {
+        assert!(Instant::now() < end);
+        thread::sleep(Duration::from_millis(5));
+    }
+    desktop.change(2)?;
+    assert!(desktop.is_light(LONG)?);
+    // None of them had to end for that.
+    assert!(outcomes.try_recv().is_err());
+    for _ in 0..8 {
+        assert_eq!(outcomes.recv_timeout(LONG)?, Ok(()));
+    }
+    Ok(())
+}
+
+#[test]
+fn text_that_the_bus_would_not_take_harms_nothing_else() -> TestResult {
+    let bus = TestBus::start("nul")?;
+    let (_systemd, units) = systemd(&bus, Behavior::Ends("done"))?;
+    let desktop = Desktop::start(&bus)?;
+    assert!(!desktop.is_light(LONG)?);
+    let mut token = run("sh", Vec::new());
+    token.token = Some("a\0b".to_owned());
+    let mut app = run("sh", Vec::new());
+    app.app = "a\0b".to_owned();
+    let mut activated = token.clone();
+    activated.how = How::Activate;
+    let argument = run("sh", vec!["a\0b".into()]);
+    for launch in [argument, run("s\0h", Vec::new()), token, app, activated] {
+        assert_eq!(problem(&desktop.launcher, launch)?.kind, Kind::BadText);
+    }
+    // The title is only shown to people.
+    let mut launch = run("sh", Vec::new());
+    launch.title = "a\0b\nc".to_owned();
+    assert_eq!(outcome(&desktop.launcher, launch)?, Ok(()));
+    let units = units.lock().map_err(|error| error.to_string())?;
+    let [(_, properties)] = units.as_slice() else {
+        return Err(format!("{} units", units.len()).into());
+    };
+    let title = properties.get("Description").ok_or("no title")?;
+    assert_eq!(<&str>::try_from(title)?, "a b c");
+    desktop.change(2)?;
+    assert!(desktop.is_light(LONG)?);
+    Ok(())
+}
+
+#[test]
+fn launches_do_not_need_the_theme() -> TestResult {
+    // Too few rules for the theme, and enough for one launch.
+    let limit = "<limit name=\"max_match_rules_per_connection\">2</limit>";
+    let mut bus = TestBus::with("rules", limit)?;
+    let (_systemd, units) = systemd(&bus, Behavior::Ends("done"))?;
+    let desktop = Desktop::start(&bus)?;
+    assert!(desktop.lines.recv_timeout(LONG)?.contains("no more news"));
+    // Whoever waits for the first theme is let go.
+    assert_eq!(
+        desktop.themes.recv_timeout(LONG),
+        Err(mpsc::RecvTimeoutError::Disconnected)
+    );
+    for _ in 0..3 {
+        assert_eq!(outcome(&desktop.launcher, run("sh", Vec::new()))?, Ok(()));
+    }
+    assert_eq!(units.lock().map_err(|error| error.to_string())?.len(), 3);
+    // The end of the bus is still noticed.
+    bus.end();
+    assert!(desktop.lines.recv_timeout(LONG)?.contains("no more use"));
+    let file = bus.folder.join("report");
+    assert_eq!(outcome(&desktop.launcher, report(&file, &[]))?, Ok(()));
+    wait_for(&file)?;
+    Ok(())
+}
+
+struct Slow(mpsc::Sender<()>);
+
+#[interface(name = "org.freedesktop.Application")]
+impl Slow {
+    async fn activate(&self, _platform: HashMap<String, OwnedValue>) {
+        let _ = self.0.send(());
+        std::future::pending().await
+    }
+}
+
+#[test]
+fn an_application_that_is_slow_to_answer_is_no_failure() -> TestResult {
+    let bus = TestBus::start("slow")?;
+    let (sender, calls) = mpsc::channel();
+    let _application = block_on(
+        Builder::address(bus.address.as_str())?
+            .serve_at("/org/example/Slow", Slow(sender))?
+            .name("org.example.Slow")?
+            .build(),
+    )?;
+    let (launcher, _lines) = launcher(Some(&bus))?;
+    let mut launch = run("sh", Vec::new());
+    launch.app = "org.example.Slow".to_owned();
+    launch.how = How::Activate;
+    assert_eq!(outcome(&launcher, launch)?, Ok(()));
+    assert_eq!(calls.try_iter().count(), 1);
+    Ok(())
+}
+
+const INNER: &str = "MUELLE_TEST_FOLDER";
+
+/// The part of a dock, for the test below: starts a program and is killed.
+#[test]
+fn inner_dock() -> TestResult {
+    let Some(folder) = env::var_os(INNER).map(PathBuf::from) else {
+        return Ok(());
+    };
+    let (launcher, _lines) = launcher(None)?;
+    let mut launch = report(&folder.join("report"), &[]);
+    if let How::Run { args, .. } = &mut launch.how {
+        let script = args.get_mut(1).ok_or("no script")?;
+        let mut waiting = OsString::from(format!(
+            "until [ -e '{}/go' ]; do sleep 0.01; done; ",
+            folder.display()
+        ));
+        waiting.push(&script);
+        *script = waiting;
+    }
+    assert_eq!(outcome(&launcher, launch)?, Ok(()));
+    // SAFETY: ends this process, as is wanted.
+    unsafe { libc::raise(libc::SIGKILL) };
+    Ok(())
+}
+
+#[test]
+fn a_program_outlives_the_dock_and_gets_nothing_of_its_own() -> TestResult {
+    use std::os::unix::process::ExitStatusExt;
+    let folder = folder("killed")?;
+    let gone = [
+        "NOTIFY_SOCKET",
+        "INVOCATION_ID",
+        "LISTEN_FDS",
+        "DISPLAY",
+        "XDG_ACTIVATION_TOKEN",
+        "DESKTOP_STARTUP_ID",
+    ];
+    let status = Command::new(env::current_exe()?)
+        .args(["--exact", "inner_dock"])
+        .envs(gone.map(|name| (name, "of-the-dock")))
+        .env("KEPT", "of-the-user")
+        .env(INNER, &folder)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()?
+        .status;
+    assert_eq!(status.signal(), Some(libc::SIGKILL));
+    fs::write(folder.join("go"), "")?;
+    let text = wait_for(&folder.join("report"))?;
+    assert!(text.contains("KEPT=of-the-user"));
+    assert!(!text.contains("of-the-dock"), "{text}");
+    assert_eq!(text.lines().filter(|line| *line == "/dev/null").count(), 3);
     fs::remove_dir_all(&folder)?;
     Ok(())
 }

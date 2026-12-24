@@ -2610,6 +2610,7 @@ dependencies = [
  "async-io",
  "futures-lite",
  "libc",
+ "rustix",
  "zbus",
 ]
 

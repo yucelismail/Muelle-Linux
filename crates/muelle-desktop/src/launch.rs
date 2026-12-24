@@ -2,11 +2,17 @@
 //! the theme (D-05).
 
 use std::{
+    collections::HashMap,
     ffi::OsString,
+    fmt,
     future::{Future, poll_fn},
     io,
     path::PathBuf,
     pin::{Pin, pin},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
     task::Poll,
     thread,
 };
@@ -17,16 +23,21 @@ use zbus::{Connection, names::WellKnownName, zvariant::Value};
 
 use crate::{
     Bus, Environment, Theme, direct,
-    portal::{self, LONGEST_ERROR, patient},
+    portal::{self, closed, patient},
     systemd::{self, Failure},
 };
 
 /// How many launches may wait, and how many may be under way at once.
 const MOST: usize = 8;
+/// How many threads may be stuck with a folder that does not answer.
+const MOST_ASIDE: usize = 2 * MOST;
 /// Where programs look for the token that lets their window come to the
 /// front: Wayland's name for it, and the older one of X11.
 pub(crate) const TOKENS: [&str; 2] = ["XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"];
 const TERMINAL: &str = "xdg-terminal-exec";
+/// In characters.
+const LONGEST_TITLE: usize = 128;
+const LONGEST_DETAIL: usize = 256;
 
 /// An application to start.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -53,11 +64,81 @@ pub enum How {
     Activate,
 }
 
-/// The reason is for the log.
-pub type Outcome = Result<(), String>;
+pub type Outcome = Result<(), Problem>;
+
+/// Why an application did not start. As text it is only the kind, which is
+/// fit for the log: that is not to tell what the user starts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Problem {
+    pub kind: Kind,
+    /// May name the application, its files or the user. Not for the log.
+    pub detail: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Kind {
+    /// Too many launches at once.
+    Busy,
+    /// Its text cannot be passed on.
+    BadText,
+    NoProgram,
+    NoTerminal,
+    /// It can only be started over D-Bus, and there is no bus.
+    NoBus,
+    /// The bus went away meanwhile. It may have been started.
+    BusGone,
+    /// It may still start.
+    Unanswered,
+    /// The system could not run the program.
+    Failed(io::ErrorKind),
+    /// systemd could not run the program.
+    ServiceFailed,
+    /// The application, or the bus for it, said no.
+    NotActivated,
+}
+
+impl fmt::Display for Kind {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::Busy => "too many launches at once",
+            Self::BadText => "its text cannot be passed on",
+            Self::NoProgram => "its program is not there",
+            Self::NoTerminal => "there is no xdg-terminal-exec",
+            Self::NoBus => "there is no session bus",
+            Self::BusGone => "the session bus is gone",
+            Self::Unanswered => "no answer in time",
+            Self::Failed(kind) => return write!(formatter, "it does not run: {kind}"),
+            Self::ServiceFailed => "its service failed",
+            Self::NotActivated => "it was not activated",
+        })
+    }
+}
+
+impl fmt::Display for Problem {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.kind.fmt(formatter)
+    }
+}
+
+impl std::error::Error for Problem {}
+
+impl Problem {
+    pub(crate) fn new(kind: Kind, detail: impl fmt::Display) -> Self {
+        // The text may be any program's.
+        let detail = detail.to_string().chars().take(LONGEST_DETAIL).collect();
+        Self { kind, detail }
+    }
+}
+
+impl From<Kind> for Problem {
+    fn from(kind: Kind) -> Self {
+        Self::new(kind, "")
+    }
+}
 
 /// A program that was found, and all that it is started with.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Prepared {
     pub program: PathBuf,
     /// What the program sees as its own name.
@@ -80,7 +161,7 @@ impl Answer {
 impl Drop for Answer {
     fn drop(&mut self) {
         if let Some(tell) = self.0.take() {
-            tell(Err("the session bus is gone".to_owned()));
+            tell(Err(Kind::BusGone.into()));
         }
     }
 }
@@ -97,12 +178,7 @@ impl Launcher {
     pub fn start(&self, launch: Launch, tell: impl FnOnce(Outcome) + Send + 'static) {
         let answer = Answer(Some(Box::new(tell)));
         if let Err(error) = self.0.try_send((launch, answer)) {
-            let reason = if error.is_full() {
-                "too many launches at once"
-            } else {
-                "launches have ended"
-            };
-            error.into_inner().1.give(Err(reason.to_owned()));
+            error.into_inner().1.give(Err(Kind::Busy.into()));
         }
     }
 }
@@ -110,12 +186,13 @@ impl Launcher {
 /// The other end of a [`Launcher`].
 pub(crate) struct Launches {
     receiver: Receiver<(Launch, Answer)>,
-    environment: Environment,
+    environment: Arc<Environment>,
+    aside: Aside,
 }
 
 /// Like [`watch`](crate::watch), and also starts applications. Without a bus
 /// and after its end they are started without systemd; the thread stays until
-/// the last [`Launcher`] is dropped.
+/// the last [`Launcher`] is dropped. The log never says which application.
 ///
 /// # Errors
 ///
@@ -129,13 +206,14 @@ pub fn serve(
     let (sender, receiver) = async_channel::bounded(MOST);
     let launches = Launches {
         receiver,
-        environment,
+        environment: Arc::new(environment),
+        aside: Aside::default(),
     };
     let run = move || {
         if let Some(bus) = bus {
             let end = future::block_on(portal::follow(&bus, on_theme, &log, Some(&launches)));
             if let Err(error) = end {
-                log(&format!("no more news of the desktop's theme: {error}"));
+                log(&format!("no more use of the session bus: {error}"));
             }
         } else {
             drop(on_theme);
@@ -159,9 +237,9 @@ impl Launches {
                 match waiting.as_mut().poll_next(context) {
                     Poll::Ready(Some((launch, answer))) => {
                         let mut work = Box::pin(async move {
-                            let outcome = self.start(&launch, connection, log).await;
-                            if let Err(error) = &outcome {
-                                log(&short(&format!("cannot start {}: {error}", launch.app)));
+                            let outcome = self.start(launch, connection, log).await;
+                            if let Err(problem) = &outcome {
+                                log(&format!("cannot start an application: {problem}"));
                             }
                             answer.give(outcome);
                         });
@@ -180,86 +258,221 @@ impl Launches {
 
     async fn start(
         &self,
-        launch: &Launch,
+        launch: Launch,
         connection: Option<&Connection>,
         log: &dyn Fn(&str),
     ) -> Outcome {
+        // The bus ends the connection of whoever sends one, and with it the
+        // theme and all other launches.
+        if launch.has_nul() {
+            return Err(Kind::BadText.into());
+        }
         let app = launch.app.strip_suffix(".desktop").unwrap_or(&launch.app);
         let token = launch.token.as_deref();
-        let Some(prepared) = self.prepare(&launch.how)? else {
-            let connection = connection.ok_or("there is no session bus")?;
-            return activate(connection, app, token).await;
-        };
-        if let Some(connection) = connection {
-            let title = &launch.title;
-            let environment = &self.environment;
-            match systemd::start(connection, app, title, &prepared, environment, token).await {
-                Ok(()) => return Ok(()),
-                Err(Failure::Failed(error)) => return Err(short(&error)),
-                Err(Failure::Refused(error)) => {
-                    log(&short(&format!("{app} starts without systemd: {error}")));
-                }
-            }
-        }
-        direct::start(&prepared, &self.environment, token)
-            .map_err(|error| format!("{}: {error}", prepared.program.display()))
-    }
-
-    /// Looks for the program before anything is started: systemd only says
-    /// that a job failed. `None` when there is no program to run.
-    fn prepare(&self, how: &How) -> Result<Option<Prepared>, String> {
         let How::Run {
             program,
             args,
             folder,
             terminal,
-        } = how
+        } = launch.how
         else {
-            return Ok(None);
+            let connection = connection.ok_or(Kind::NoBus)?;
+            return activate(connection, app, token).await;
         };
-        let find = |name: &OsString| {
-            let missing = || format!("there is no program {}", name.display());
-            self.environment.program(name).ok_or_else(missing)
-        };
-        let mut prepared = Prepared {
-            program: find(program)?,
-            name: program.clone(),
-            args: args.clone(),
-            folder: self.environment.folder(folder.as_deref()),
-        };
-        if *terminal {
-            // What follows `--` is the program, whatever it is called.
-            let inside = ["--".into(), prepared.program.into_os_string()];
-            prepared.args.splice(0..0, inside);
-            prepared.name = TERMINAL.into();
-            prepared.program = find(&prepared.name)?;
+        let environment = Arc::clone(&self.environment);
+        let prepared = self
+            .aside
+            .run(move || prepare(&environment, program, args, folder, terminal))
+            .await??;
+        if let Some(connection) = connection {
+            let title = plain(&launch.title);
+            let environment = &self.environment;
+            match systemd::start(connection, app, &title, &prepared, environment, token).await {
+                Ok(()) => return Ok(()),
+                Err(Failure::Failed(problem)) => return Err(problem),
+                Err(Failure::Refused(why)) => {
+                    log(&format!("an application starts without systemd: {why}"));
+                }
+            }
         }
-        Ok(Some(prepared))
+        let environment = Arc::clone(&self.environment);
+        let token = launch.token;
+        self.aside
+            .run(move || direct::start(&prepared, &environment, token.as_deref()))
+            .await?
+            .map_err(|error| Problem::new(Kind::Failed(error.kind()), error))
+    }
+}
+
+impl Launch {
+    fn has_nul(&self) -> bool {
+        let has = |bytes: &[u8]| bytes.contains(&0);
+        let in_command = match &self.how {
+            How::Run { program, args, .. } => std::iter::once(program)
+                .chain(args)
+                .any(|text| has(text.as_encoded_bytes())),
+            How::Activate => false,
+        };
+        in_command
+            || has(self.app.as_bytes())
+            || self
+                .token
+                .as_ref()
+                .is_some_and(|token| has(token.as_bytes()))
+    }
+}
+
+/// systemd writes the title into a file as it is, where a new line would be
+/// one more setting.
+fn plain(title: &str) -> String {
+    title
+        .chars()
+        .map(|char| if char.is_control() { ' ' } else { char })
+        .take(LONGEST_TITLE)
+        .collect()
+}
+
+/// Looks for the program before anything is started: systemd only says that a
+/// job failed.
+fn prepare(
+    environment: &Environment,
+    program: OsString,
+    mut args: Vec<OsString>,
+    folder: Option<PathBuf>,
+    terminal: bool,
+) -> Result<Prepared, Problem> {
+    let mut name = program;
+    let mut program = environment
+        .program(&name)
+        .ok_or_else(|| Problem::new(Kind::NoProgram, name.display()))?;
+    if terminal {
+        // What follows `--` is the program, whatever it is called.
+        args.splice(0..0, ["--".into(), program.into_os_string()]);
+        name = TERMINAL.into();
+        program = environment.program(&name).ok_or(Kind::NoTerminal)?;
+    }
+    if direct::is_bare_script(&program) {
+        // As shells and the C library do, but systemd does not.
+        args.insert(0, program.into_os_string());
+        name = "sh".into();
+        program = "/bin/sh".into();
+    }
+    Ok(Prepared {
+        program,
+        name,
+        args,
+        folder: environment.folder(folder.as_deref()),
+    })
+}
+
+/// Work that touches files, which can take forever with a network folder that
+/// is gone. On the thread of the bus it would stop everything else.
+#[derive(Default)]
+struct Aside(Arc<AtomicUsize>);
+
+/// One of the threads, for as long as it runs.
+struct Place(Arc<AtomicUsize>);
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+impl Aside {
+    /// Whether `work` is done when this gives up on it is not known.
+    async fn run<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<T, Problem> {
+        let taken = self.0.fetch_add(1, Ordering::Relaxed);
+        let place = Place(Arc::clone(&self.0));
+        if taken >= MOST_ASIDE {
+            return Err(Kind::Busy.into());
+        }
+        let (sender, receiver) = async_channel::bounded(1);
+        let run = move || {
+            let result = work();
+            drop(place);
+            let _ = sender.try_send(result);
+        };
+        thread::Builder::new()
+            .name("muelle-launch".into())
+            .spawn(run)
+            .map_err(|error| Problem::new(Kind::Failed(error.kind()), error))?;
+        patient(async { receiver.recv().await.map_err(|_| closed()) })
+            .await
+            .map_err(|_| Kind::Unanswered.into())
     }
 }
 
 /// `org.freedesktop.Application` of the Desktop Entry specification.
 async fn activate(connection: &Connection, app: &str, token: Option<&str>) -> Outcome {
-    let name = WellKnownName::try_from(app).map_err(|error| short(&error.to_string()))?;
+    let refused = |error: zbus::Error| Problem::new(Kind::NotActivated, error);
+    let name = WellKnownName::try_from(app).map_err(|error| refused(error.into()))?;
     let path = format!("/{}", app.replace('.', "/").replace('-', "_"));
-    let platform: Vec<(&str, Value<'_>)> = match token {
-        Some(token) => ["activation-token", "desktop-startup-id"]
-            .map(|key| (key, token.into()))
-            .into(),
-        None => Vec::new(),
-    };
-    let platform: std::collections::HashMap<_, _> = platform.into_iter().collect();
+    let mut platform: HashMap<&str, Value<'_>> = HashMap::new();
+    if let Some(token) = token {
+        for key in ["activation-token", "desktop-startup-id"] {
+            platform.insert(key, token.into());
+        }
+    }
     let interface = Some("org.freedesktop.Application");
     let body = (platform,);
     let call = connection.call_method(Some(name), path, interface, "Activate", &body);
     match patient(call).await {
         // It has the message, and may only be slow to start.
         Err(zbus::Error::InputOutput(error)) if error.kind() == io::ErrorKind::TimedOut => Ok(()),
-        result => result.map(drop).map_err(|error| short(&error.to_string())),
+        result => result.map(drop).map_err(refused),
     }
 }
 
-/// The text may be any program's.
-fn short(text: &str) -> String {
-    text.chars().take(LONGEST_ERROR).collect()
+#[cfg(test)]
+mod tests {
+    use std::{sync::mpsc, time::Duration};
+
+    use super::*;
+
+    #[test]
+    fn a_title_is_one_short_line() {
+        assert_eq!(plain("one\nX=two\r\0\u{85}é"), "one X=two   é");
+        assert_eq!(plain(&"é".repeat(500)).chars().count(), LONGEST_TITLE);
+    }
+
+    #[test]
+    fn the_text_of_a_problem_is_fit_for_the_log() {
+        let problem = Problem::new(Kind::NoProgram, "/home/someone/secret".repeat(100));
+        assert_eq!(problem.to_string(), "its program is not there");
+        assert_eq!(problem.detail.len(), LONGEST_DETAIL);
+        let problem = Problem::from(Kind::Failed(io::ErrorKind::NotFound));
+        assert_eq!(problem.to_string(), "it does not run: entity not found");
+    }
+
+    #[test]
+    fn work_that_hangs_is_left_and_does_not_pile_up() {
+        let aside = Aside::default();
+        let kind = |result: Result<bool, Problem>| result.map_err(|problem| problem.kind);
+        let mut held = Vec::new();
+        for _ in 0..MOST_ASIDE {
+            let (hold, wait) = mpsc::channel::<()>();
+            held.push(hold);
+            let work = aside.run(move || wait.recv().is_ok());
+            // Started, and given up like a launch when the bus ends.
+            assert!(future::block_on(future::poll_once(work)).is_none());
+        }
+        assert_eq!(future::block_on(aside.run(|| true)), Err(Kind::Busy.into()));
+        drop(held);
+        let mut result = Err(Kind::Busy);
+        for _ in 0..2000 {
+            result = kind(future::block_on(aside.run(|| true)));
+            if result.is_ok() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(result, Ok(true));
+        let (_hold, wait) = mpsc::channel::<()>();
+        let hangs = future::block_on(aside.run(move || wait.recv().is_ok()));
+        assert_eq!(kind(hangs), Err(Kind::Unanswered));
+    }
 }

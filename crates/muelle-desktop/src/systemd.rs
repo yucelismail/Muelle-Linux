@@ -6,20 +6,21 @@ use std::{
     collections::hash_map::RandomState,
     fmt::Write,
     hash::{BuildHasher, Hasher},
+    io::ErrorKind,
 };
 
 use futures_lite::StreamExt;
 use zbus::{
     Connection, MatchRule, MessageStream,
     message::Type,
-    proxy::{CacheProperties, MethodFlags, Proxy},
+    names::OwnedUniqueName,
     zvariant::{OwnedObjectPath, Value},
 };
 
 use crate::{
     Environment,
-    launch::{Prepared, TOKENS},
-    portal::patient,
+    launch::{Kind, Prepared, Problem, TOKENS},
+    portal::{BUS, BUS_PATH, patient},
 };
 
 const NAME: &str = "org.freedesktop.systemd1";
@@ -31,10 +32,11 @@ const LONGEST_UNIT: usize = 255;
 /// Why there is no service.
 #[derive(Debug)]
 pub(crate) enum Failure {
-    /// Surely nothing was started, so another way may be tried.
+    /// Surely nothing was started, so another way may be tried. The reason is
+    /// fit for the log.
     Refused(String),
     /// Started and failed, or perhaps started: not to be tried again.
-    Failed(String),
+    Failed(Problem),
 }
 
 pub(crate) async fn start(
@@ -45,62 +47,46 @@ pub(crate) async fn start(
     environment: &Environment,
     token: Option<&str>,
 ) -> Result<(), Failure> {
-    let refused = |error: zbus::Error| Failure::Refused(error.to_string());
+    let refused = |error: zbus::Error| Failure::Refused(reason(&error));
     let unit = unit_name(app, RandomState::new().build_hasher().finish());
     let properties = properties(title, prepared, environment, token)
         .ok_or_else(|| Failure::Refused("a text is not UTF-8".to_owned()))?;
-    let manager: Proxy<'_> = zbus::proxy::Builder::new(connection)
-        .destination(NAME)
-        .and_then(|builder| builder.path(PATH))
-        .and_then(|builder| builder.interface(INTERFACE))
-        .map_err(refused)?
-        .cache_properties(CacheProperties::No)
-        .build()
-        .await
-        .map_err(refused)?;
-    // Without a subscriber systemd tells of no job. Where it does not run,
-    // the bus is not to try to start it.
-    let flags = MethodFlags::NoAutoStart.into();
-    match patient(manager.call_with_flags::<_, _, ()>("Subscribe", flags, &())).await {
+    // By the name that nobody else can have, the bus sends to this systemd
+    // alone, does not try to start one, and zbus drops the signals of others.
+    let body = (NAME,);
+    let owner = connection.call_method(Some(BUS), BUS_PATH, Some(BUS), "GetNameOwner", &body);
+    let owner = patient(owner).await.map_err(refused)?;
+    let owner: OwnedUniqueName = owner.body().deserialize().map_err(refused)?;
+    // Without a subscriber systemd tells of no job.
+    let subscribed = connection.call_method(Some(&owner), PATH, Some(INTERFACE), "Subscribe", &());
+    match patient(subscribed).await {
         Err(zbus::Error::MethodError(name, ..))
             if name.as_str() == "org.freedesktop.systemd1.AlreadySubscribed" => {}
         result => drop(result.map_err(refused)?),
     }
-    // Only this job's end: others must not wake the dock.
-    let rule = MatchRule::builder()
-        .msg_type(Type::Signal)
-        .sender(NAME)
-        .and_then(|rule| rule.path(PATH))
-        .and_then(|rule| rule.interface(INTERFACE))
-        .and_then(|rule| rule.member("JobRemoved"))
-        .and_then(|rule| rule.arg(2, unit.as_str()))
-        .map_err(refused)?
-        .build();
+    let rule = rule(&owner, &unit).map_err(refused)?;
     let ends = MessageStream::for_match_rule(rule, connection, Some(4));
     let mut ends = patient(ends).await.map_err(refused)?;
 
     let auxiliary: [(&str, Vec<(&str, Value<'_>)>); 0] = [];
     let body = (unit.as_str(), "fail", properties, auxiliary.as_slice());
-    let reply = patient(manager.call_method("StartTransientUnit", &body)).await;
-    let reply = reply.map_err(|error| {
+    let member = "StartTransientUnit";
+    let reply = connection.call_method(Some(&owner), PATH, Some(INTERFACE), member, &body);
+    let reply = patient(reply).await.map_err(|error| {
         if says_no(&error) {
-            Failure::Refused(error.to_string())
-        } else {
-            Failure::Failed(error.to_string())
+            return refused(error);
         }
+        let kind = match &error {
+            zbus::Error::InputOutput(error) if error.kind() != ErrorKind::TimedOut => Kind::BusGone,
+            _ => Kind::Unanswered,
+        };
+        Failure::Failed(Problem::new(kind, error))
     })?;
-    let job: OwnedObjectPath = match reply.body().deserialize() {
-        Ok(job) => job,
-        Err(error) => return Err(Failure::Failed(error.to_string())),
-    };
-    // The bus writes the sender; anybody could send a signal like this one.
-    let header = reply.header();
+    let unclear = |error: zbus::Error| Failure::Failed(Problem::new(Kind::Unanswered, error));
+    let job: OwnedObjectPath = reply.body().deserialize().map_err(unclear)?;
     let result = patient(async {
         while let Some(message) = ends.next().await {
             let message = message?;
-            if message.header().sender() != header.sender() {
-                continue;
-            }
             let body = message.body();
             let (_, ended, _, result): (u32, OwnedObjectPath, String, String) =
                 body.deserialize()?;
@@ -112,12 +98,34 @@ pub(crate) async fn start(
     })
     .await;
     match result {
-        Ok(Some(result)) if result != "done" => Err(Failure::Failed(format!(
-            "the job of {unit} ended: {result}"
-        ))),
+        Ok(Some(result)) if result != "done" => {
+            let detail = format!("the job of {unit} ended: {result}");
+            Err(Failure::Failed(Problem::new(Kind::ServiceFailed, detail)))
+        }
         // Without an end it is still busy, such as with a slow disk. systemd
         // took it, so it is not for the dock to say that it failed.
         _ => Ok(()),
+    }
+}
+
+/// Only this job's end: others must not wake the dock.
+fn rule<'a>(owner: &'a OwnedUniqueName, unit: &'a str) -> zbus::Result<MatchRule<'a>> {
+    Ok(MatchRule::builder()
+        .msg_type(Type::Signal)
+        .sender(owner)?
+        .path(PATH)?
+        .interface(INTERFACE)?
+        .member("JobRemoved")?
+        .arg(2, unit)?
+        .build())
+}
+
+/// Only what kind of error it is. The text could name files.
+fn reason(error: &zbus::Error) -> String {
+    match error {
+        zbus::Error::MethodError(name, ..) => name.as_str().to_owned(),
+        zbus::Error::InputOutput(error) => error.kind().to_string(),
+        _ => "it cannot be asked over D-Bus".to_owned(),
     }
 }
 
@@ -162,13 +170,17 @@ fn properties<'a>(
         ("Slice", "app.slice".into()),
         ("CollectMode", "inactive-or-failed".into()),
         ("WorkingDirectory", prepared.folder.to_str()?.into()),
+        // Otherwise it would be ignored, also in what a terminal runs.
+        ("IgnoreSIGPIPE", false.into()),
         ("ExecStartEx", vec![command].into()),
     ];
+    let mut unset: Vec<&str> = environment.missing().collect();
     match token {
         Some(token) => variables.extend(TOKENS.map(|name| format!("{name}={token}"))),
         // One that systemd has from the start of the session is long used.
-        None => properties.push(("UnsetEnvironment", TOKENS.to_vec().into())),
+        None => unset.extend(TOKENS),
     }
+    properties.push(("UnsetEnvironment", unset.into()));
     properties.push(("Environment", variables.into()));
     Some(properties)
 }
@@ -215,6 +227,16 @@ mod tests {
         ] {
             assert_eq!(name(app), format!("app-muelle-{escaped}{end}"));
         }
+    }
+
+    #[test]
+    fn only_the_end_of_the_one_job_is_heard() -> zbus::Result<()> {
+        let owner = OwnedUniqueName::try_from(":1.7")?;
+        assert_eq!(
+            rule(&owner, r"app-a\x2db@1.service")?.to_string(),
+            r"type='signal',sender=':1.7',interface='org.freedesktop.systemd1.Manager',member='JobRemoved',path='/org/freedesktop/systemd1',arg2='app-a\x2db@1.service'"
+        );
+        Ok(())
     }
 
     #[test]

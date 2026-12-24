@@ -1,8 +1,10 @@
 //! Starting a program without systemd.
 
 use std::{
-    io,
+    fs::File,
+    io::{self, Read},
     os::unix::process::CommandExt,
+    path::Path,
     process::{Command, Stdio},
 };
 
@@ -11,9 +13,34 @@ use crate::{
     launch::{Prepared, TOKENS},
 };
 
+/// What systemd tells the dock about itself, when the dock is a service. A
+/// program that takes it for its own would speak in the dock's name.
+const OWN: [&str; 17] = [
+    "NOTIFY_SOCKET",
+    "INVOCATION_ID",
+    "JOURNAL_STREAM",
+    "LISTEN_PID",
+    "LISTEN_PIDFDID",
+    "LISTEN_FDS",
+    "LISTEN_FDNAMES",
+    "MAINPID",
+    "MANAGERPID",
+    "MANAGERPIDFDID",
+    "SYSTEMD_EXEC_PID",
+    "WATCHDOG_PID",
+    "WATCHDOG_USEC",
+    "FDSTORE",
+    "CREDENTIALS_DIRECTORY",
+    "MEMORY_PRESSURE_WATCH",
+    "MEMORY_PRESSURE_WRITE",
+];
+
 /// Starts the program in a session of its own and as nobody's child, so that
 /// it outlives the dock and leaves no dead process behind. Returns once it
 /// runs, or with the reason why it does not.
+///
+/// It stays in the dock's control group. Where the dock is a service and
+/// systemd still has refused, stopping that service ends the program too.
 ///
 /// The standard library clears the signals that the dock blocks.
 pub(crate) fn start(
@@ -30,6 +57,9 @@ pub(crate) fn start(
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    for name in environment.missing().chain(OWN) {
+        command.env_remove(name);
+    }
     for name in TOKENS {
         match token {
             Some(token) => command.env(name, token),
@@ -60,4 +90,12 @@ fn detach() -> io::Result<()> {
             _ => libc::_exit(0),
         }
     }
+}
+
+/// Whether the file is a shell script that does not say so with `#!`. Text
+/// has no zero bytes, and whatever else can be run has some at its start.
+pub(crate) fn is_bare_script(program: &Path) -> bool {
+    let mut start = Vec::new();
+    let read = File::open(program).and_then(|file| file.take(128).read_to_end(&mut start));
+    read.is_ok() && !start.is_empty() && !start.starts_with(b"#!") && !start.contains(&0)
 }

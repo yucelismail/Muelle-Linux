@@ -4,9 +4,10 @@
 use std::{
     env,
     ffi::{OsStr, OsString},
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
 };
+
+use rustix::fs::{Access, access};
 
 /// What the user's systemd may not know, or know from another session. It
 /// does not start programs in the dock's environment but in its own.
@@ -19,6 +20,16 @@ const PASSED_ON: [&str; 7] = [
     "XDG_SESSION_TYPE",
     "XDG_DATA_DIRS",
     "PATH",
+];
+
+/// Those that belong to one session. When the dock has none, one that systemd
+/// still has is of another session.
+const OF_SESSION: [&str; 5] = [
+    "WAYLAND_DISPLAY",
+    "DISPLAY",
+    "XAUTHORITY",
+    "XDG_CURRENT_DESKTOP",
+    "XDG_SESSION_TYPE",
 ];
 
 /// The part of the environment that launches need, read once.
@@ -47,6 +58,13 @@ impl Environment {
         self.variables
             .iter()
             .map(|(name, value)| (*name, value.as_os_str()))
+    }
+
+    /// The variables that a program is not to have.
+    pub(crate) fn missing(&self) -> impl Iterator<Item = &'static str> {
+        OF_SESSION
+            .into_iter()
+            .filter(|name| self.variables.iter().all(|(set, _)| set != name))
     }
 
     /// The file of a program, looked up in the dock's `PATH`: systemd would
@@ -79,13 +97,12 @@ impl Environment {
 }
 
 fn is_program(path: &Path) -> bool {
-    path.metadata()
-        .is_ok_and(|data| data.is_file() && data.permissions().mode() & 0o111 != 0)
+    path.is_file() && access(path, Access::EXEC_OK).is_ok()
 }
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
+    use std::{fs, os::unix::fs::PermissionsExt};
 
     use super::*;
 
@@ -111,6 +128,16 @@ mod tests {
             [
                 ("WAYLAND_DISPLAY", OsStr::new("wayland-7")),
                 ("PATH", OsStr::new("/bin"))
+            ]
+        );
+        let missing: Vec<_> = environment.missing().collect();
+        assert_eq!(
+            missing,
+            [
+                "DISPLAY",
+                "XAUTHORITY",
+                "XDG_CURRENT_DESKTOP",
+                "XDG_SESSION_TYPE"
             ]
         );
     }

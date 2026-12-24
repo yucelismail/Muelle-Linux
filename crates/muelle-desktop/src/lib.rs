@@ -13,6 +13,6 @@ mod theme;
 
 pub use bus::Bus;
 pub use environment::Environment;
-pub use launch::{How, Launch, Launcher, Outcome, serve};
+pub use launch::{How, Kind, Launch, Launcher, Outcome, Problem, serve};
 pub use portal::watch;
 pub use theme::{Settings, Theme};
