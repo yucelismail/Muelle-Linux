@@ -59,8 +59,16 @@ pub fn action(windows: &[Window], able: Able) -> Action {
     // The one at the very back. What is active can be there too: a window may
     // be kept below the others.
     let others = families.values().filter(|family| !is_active(family));
-    match others.min_by_key(|family| family.last()) {
+    let back = others.min_by_key(|family| family.last());
+    match back {
         Some(back) => to_front(windows, back.clone(), able),
+        // Several seats, each with a window of its own.
+        None if families.len() > 1 => {
+            let back = families
+                .into_values()
+                .min_by_key(|family| family.last().copied());
+            to_front(windows, back.unwrap_or_default(), able)
+        }
         None if able.minimize => Action::Minimize(families.into_values().flatten().collect()),
         None => Action::Nothing,
     }
@@ -81,15 +89,15 @@ fn to_front(windows: &[Window], mut set: Vec<usize>, able: Able) -> Action {
 }
 
 /// The window that this one belongs to in the end. Programs may name parents
-/// in a circle.
+/// in a circle: then it is the first of those in it, for all of them.
 fn root(windows: &[Window], index: usize) -> usize {
     let parent = |&index: &usize| windows.get(index)?.parent;
-    let line = std::iter::successors(Some(index), parent).take(windows.len());
-    let mut root = index;
-    for index in line {
-        root = index;
+    let line = |from| std::iter::successors(Some(from), parent).take(windows.len());
+    let end = line(index).last().unwrap_or(index);
+    if parent(&end).is_none() {
+        return end;
     }
-    root
+    line(end).min().unwrap_or(end)
 }
 
 #[cfg(test)]
@@ -151,6 +159,8 @@ mod tests {
             assert_eq!(action(&windows("oa"), able), activate([0]));
             // The active one is kept below, or the order is not the newest.
             assert_eq!(action(&windows("aoo"), able), activate([1]));
+            // Two people at one computer, each with a window.
+            assert_eq!(action(&windows("aa"), able), activate([0]));
         }
     }
 
@@ -192,7 +202,10 @@ mod tests {
         // The dialog of a dialog, whose window is in front.
         let two = with_dialogs("oao", &[(2, 0), (0, 1)]);
         assert_eq!(action(&two, KWIN), Action::Minimize(vec![0, 1, 2]));
-        // Another window is at the back, and one with a dialog.
+        // From a window with a dialog to another one.
+        let away = with_dialogs("ooa", &[(2, 1)]);
+        assert_eq!(action(&away, KWIN), activate([0]));
+        // And back to it.
         let more = with_dialogs("ooa", &[(1, 0)]);
         assert_eq!(action(&more, KWIN), activate([0, 1]));
         assert_eq!(action(&more, SWAY), activate([1]));
@@ -204,11 +217,13 @@ mod tests {
     #[test]
     fn parents_in_a_circle_come_to_an_end() {
         let circle = with_dialogs("oa", &[(0, 1), (1, 0)]);
-        assert_ne!(action(&circle, KWIN), Action::Nothing);
+        assert_eq!(action(&circle, KWIN), Action::Minimize(vec![0, 1]));
+        let beside = with_dialogs("ooao", &[(1, 2), (2, 1), (3, 2)]);
+        assert_eq!(action(&beside, KWIN), activate([0]));
         let itself = with_dialogs("a", &[(0, 0)]);
         assert_eq!(action(&itself, KWIN), Action::Minimize(vec![0]));
         let nowhere = with_dialogs("a", &[(0, 7)]);
-        assert_ne!(action(&nowhere, KWIN), Action::Nothing);
+        assert_eq!(action(&nowhere, KWIN), Action::Minimize(vec![0]));
     }
 
     #[test]
