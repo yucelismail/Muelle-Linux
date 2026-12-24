@@ -163,24 +163,8 @@ print(hashlib.md5(rows).hexdigest())'
   ((count_display <= count_all)) || fail "$count_display drawings instead of $count_all"
   DOCK_ENV=()
 else
-  call() { # path, method, arguments
-    isolated env DBUS_SESSION_BUS_ADDRESS="$BUS" gdbus call --session --dest org.kde.KWin \
-      --object-path "$1" --method "$2" "${@:3}"
-  }
-  # Runs JavaScript in KWin. `find` there is the window with an app ID.
-  script() {
-    local number
-    scripts=$((${scripts:-0} + 1))
-    printf '%s\n' 'const find = (id) => workspace.windowList().find((w) => w.resourceClass == id);' "$1" \
-      >"$WORK/script$scripts.js"
-    number=$(call /Scripting org.kde.kwin.Scripting.loadScript "$WORK/script$scripts.js" "s$scripts" | tr -dc 0-9-)
-    [[ $number =~ ^[0-9]+$ ]] || fail "KWin does not take the script: $1"
-    call "/Scripting/Script$number" org.kde.kwin.Script.run >/dev/null
-  }
   desktop() { script "workspace.currentDesktop = workspace.desktops[$1];"; }
   to() { script "workspace.sendClientToScreen(find('$1'), workspace.screens.find((s) => s.name == '$2'));"; }
-  bus_works() { call /Scripting org.freedesktop.DBus.Peer.Ping >/dev/null 2>&1; }
-  eventually bus_works || fail "KWin is not on the bus"
   script "workspace.createDesktop(1, 'two');"
   two_desktops() {
     call /VirtualDesktopManager org.freedesktop.DBus.Properties.Get org.kde.KWin.VirtualDesktopManager count | grep -q 2
