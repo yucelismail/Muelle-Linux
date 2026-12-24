@@ -4,9 +4,11 @@
 //! and is tested on every system. Only the Linux dock uses it.
 
 pub mod applications;
+pub mod defaults;
 pub mod dirs;
 pub mod entry;
 pub mod exec;
+mod files;
 mod gettext;
 pub mod icons;
 pub mod locale;

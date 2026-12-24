@@ -22,6 +22,7 @@ fn defaults_are_inside_the_home_folder() {
         dirs(&[], Some("/home/demo")),
         BaseDirs {
             config_home: "/home/demo/.config".into(),
+            config_dirs: vec!["/etc/xdg".into()],
             cache_home: "/home/demo/.cache".into(),
             state_home: "/home/demo/.local/state".into(),
             data_home: "/home/demo/.local/share".into(),
@@ -35,6 +36,7 @@ fn defaults_are_inside_the_home_folder() {
 fn every_variable_sets_its_own_folder() -> Result<(), Box<dyn std::error::Error>> {
     let vars = [
         ("XDG_CONFIG_HOME", "/x/config"),
+        ("XDG_CONFIG_DIRS", &joined(&["/d", "/c"])?),
         ("XDG_CACHE_HOME", "/x/cache"),
         ("XDG_STATE_HOME", "/x/state"),
         ("XDG_DATA_HOME", "/x/data"),
@@ -45,6 +47,7 @@ fn every_variable_sets_its_own_folder() -> Result<(), Box<dyn std::error::Error>
         dirs(&vars, Some("/home/demo")),
         BaseDirs {
             config_home: "/x/config".into(),
+            config_dirs: vec!["/d".into(), "/c".into()],
             cache_home: "/x/cache".into(),
             state_home: "/x/state".into(),
             data_home: "/x/data".into(),

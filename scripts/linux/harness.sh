@@ -94,6 +94,10 @@ shown() { grep -c "dock shown" "$LOG" 2>/dev/null || true; }
 
 start_dock() { # settings
   settings "$1"
+  run_dock
+}
+
+run_dock() { # with the settings that are there
   rm -f "$LOG"
   isolated_bg "${OWN_HOME[@]}" "${PLAIN[@]}" "${DOCK_ENV[@]}" WAYLAND_DISPLAY="$DISPLAY_SOCKET" \
     "$BIN" 2>>"$WORK/dock.log"

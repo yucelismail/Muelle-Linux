@@ -115,7 +115,8 @@ mkdir -p "$WORK/home/muelle" "$WORK/home/applications"
 for ((id = 0; id < PINS; id++)); do
   printf '%s\n' '[Desktop Entry]' Type=Application "Name=Application $id" Exec=true >"$WORK/home/applications/$id.desktop"
 done
-if [[ -n ${CONFIG:-} ]]; then cp "$CONFIG" "$WORK/home/muelle/config.json"; fi
+# Without a file the first start would pin apps of this computer.
+if [[ -n ${CONFIG:-} ]]; then cp "$CONFIG" "$WORK/home/muelle/config.json"; else echo '{}' >"$WORK/home/muelle/config.json"; fi
 OWN_HOME=(HOME="$WORK/home" XDG_CONFIG_HOME="$WORK/home" XDG_CACHE_HOME="$WORK/home"
   XDG_DATA_HOME="$WORK/home" XDG_STATE_HOME="$WORK/home")
 LOG=$WORK/home/muelle/muelle.log

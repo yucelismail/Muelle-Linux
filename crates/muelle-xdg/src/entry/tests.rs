@@ -20,6 +20,7 @@ X-SnapInstanceName=viewer
 NoDisplay=true
 OnlyShowIn=GNOME;KDE;
 NotShowIn=XFCE
+Categories=Graphics;Viewer;
 Actions=New;Gallery;
 X-Other=kept out
 
@@ -71,6 +72,7 @@ fn every_key_is_read() -> Result<(), EntryError> {
             hidden: false,
             only_show_in: Some(texts(&["GNOME", "KDE"])),
             not_show_in: texts(&["XFCE"]),
+            categories: texts(&["Graphics", "Viewer"]),
             actions: vec![
                 DesktopAction {
                     id: "New".into(),
@@ -109,6 +111,7 @@ fn missing_keys_have_plain_defaults() -> Result<(), EntryError> {
             hidden: false,
             only_show_in: None,
             not_show_in: Vec::new(),
+            categories: Vec::new(),
             actions: Vec::new(),
         }
     );

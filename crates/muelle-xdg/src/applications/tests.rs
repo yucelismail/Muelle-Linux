@@ -298,3 +298,37 @@ fn names_come_from_the_catalog_that_the_entry_names() -> io::Result<()> {
     }
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn every_folder_of_applications_is_a_place_to_watch() -> io::Result<()> {
+    let scratch = Scratch::new("places");
+    scratch.app("home/applications/wine/Programs/a.desktop", "A", "")?;
+    scratch.app("home/applications/b.desktop", "B", "")?;
+    fs::create_dir_all(scratch.0.join("second"))?;
+    // Both lead to folders that are already there.
+    std::os::unix::fs::symlink("..", scratch.0.join("home/applications/wine/up"))?;
+    std::os::unix::fs::symlink("home", scratch.0.join("first"))?;
+    let folder = |path: &str| Place::Folder(scratch.0.join(path));
+    let above = |path: &str, name: &str| Place::Above {
+        folder: scratch.0.join(path),
+        name: name.into(),
+    };
+    let expected = [
+        folder("home/applications"),
+        above("second", "applications"),
+        folder("home/applications/wine"),
+        folder("home/applications/wine/Programs"),
+    ];
+    assert_eq!(places(&scratch.dirs(), 64), expected);
+    assert_eq!(places(&scratch.dirs(), 2), expected[..2]);
+    // Several folders may be missing at once.
+    fs::remove_dir(scratch.0.join("second"))?;
+    let missing = BaseDirs {
+        data_home: scratch.0.join("no/such/home"),
+        data_dirs: vec![scratch.0.join("no/other"), scratch.0.join("second")],
+        ..scratch.dirs()
+    };
+    assert_eq!(places(&missing, 64), [above("", "no"), above("", "second")]);
+    Ok(())
+}

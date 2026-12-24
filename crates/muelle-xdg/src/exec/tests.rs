@@ -219,3 +219,32 @@ fn invalid_command_lines_are_refused() {
         assert_eq!(one(exec), Err(error), "{exec:?}");
     }
 }
+
+/// An entry of 1 MB could otherwise ask for 100 GB.
+#[test]
+fn fields_that_expand_to_too_much_are_an_error() -> Result<(), ExecError> {
+    let name = "n".repeat(1024);
+    let fields = Fields {
+        name: &name,
+        icon: Some(&name),
+        path: name.clone().into(),
+    };
+    let most = MAX_FIELD_BYTES / name.len();
+    for code in ["%c ", "%c", "%k ", "%i "] {
+        let line = |times| {
+            command_lines(
+                &format!("x a{}", format!(" {code}").repeat(times)),
+                &fields,
+                &[],
+            )
+        };
+        assert!(line(most).is_ok(), "{code}");
+        assert_eq!(line(most + 1), Err(ExecError::TooLong), "{code}");
+    }
+    // In one argument, and with files, which do not count.
+    let exec = format!("x {}", "%c".repeat(most + 1));
+    assert_eq!(command_lines(&exec, &fields, &[]), Err(ExecError::TooLong));
+    let file = Target::File("f".repeat(MAX_FIELD_BYTES + 1).into());
+    assert_eq!(command_lines("x %c %f", &fields, &[file])?.len(), 1);
+    Ok(())
+}

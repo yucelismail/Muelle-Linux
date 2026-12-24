@@ -5,10 +5,11 @@
 //! a catalog can have many thousands of texts, and one of them is wanted.
 
 use std::{
-    fs::File,
     io::{self, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
 };
+
+use crate::files::open_regular;
 
 const MAGIC: u32 = 0x9504_12DE;
 /// Names are short. Anything longer means a damaged catalog.
@@ -43,7 +44,7 @@ fn is_file_name(name: &str) -> bool {
 }
 
 fn look_up(path: &Path, text: &[u8]) -> io::Result<Option<String>> {
-    let mut catalog = Catalog::open(File::open(path)?)?;
+    let mut catalog = Catalog::open(open_regular(path)?)?;
     // The originals are sorted by their bytes.
     let (mut first, mut end) = (0, catalog.count);
     while first < end {

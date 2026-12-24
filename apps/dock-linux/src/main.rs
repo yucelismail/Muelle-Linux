@@ -6,6 +6,8 @@ mod app;
 #[cfg(target_os = "linux")]
 mod apps;
 #[cfg(target_os = "linux")]
+mod first;
+#[cfg(target_os = "linux")]
 mod helper;
 #[cfg(target_os = "linux")]
 mod icon;
@@ -21,6 +23,12 @@ mod palette;
 mod picture;
 #[cfg(target_os = "linux")]
 mod plate;
+#[cfg(target_os = "linux")]
+mod proc;
+#[cfg(target_os = "linux")]
+mod watch;
+#[cfg(target_os = "linux")]
+mod worker;
 
 #[cfg(target_os = "linux")]
 fn main() -> std::process::ExitCode {

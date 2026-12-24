@@ -1,7 +1,8 @@
 //! Finding the installed applications.
 
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashSet, VecDeque},
+    ffi::OsString,
     fs,
     path::{Path, PathBuf},
 };
@@ -50,6 +51,67 @@ pub fn find(dirs: &BaseDirs, locale: &Locale, id: &str) -> Option<DesktopEntry> 
         .find_map(|(_, path)| DesktopEntry::read(&path, locale).ok())
         // Hidden: the user deleted it, whatever the next folders have.
         .filter(|entry| !entry.hidden)
+}
+
+/// Where to watch for applications that come and go.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Place {
+    /// It can hold desktop files, and more folders.
+    Folder(PathBuf),
+    /// Nearest to one that is not there: that starts with `name` in here.
+    Above { folder: PathBuf, name: OsString },
+}
+
+/// The places that [`installed`] looks at, at most `most`. Those that every
+/// application folder starts with come before what is below them, and the
+/// user's own come first.
+#[must_use]
+pub fn places(dirs: &BaseDirs, most: usize) -> Vec<Place> {
+    let mut places = Vec::new();
+    let roots = dirs.data_paths("applications").map(|root| (root, true));
+    let mut pending: VecDeque<_> = roots.collect();
+    let mut visited = HashSet::new();
+    while places.len() < most
+        && let Some((folder, is_root)) = pending.pop_front()
+    {
+        if !folder.is_dir() {
+            // One further down has gone just now, from a folder that is
+            // among the places.
+            let above = is_root.then(|| nearest(&folder)).flatten();
+            places.extend(above.filter(|above| !places.contains(above)));
+            continue;
+        }
+        if !fs::canonicalize(&folder).is_ok_and(|real| visited.insert(real)) {
+            continue;
+        }
+        let mut below: Vec<_> = fs::read_dir(&folder)
+            .into_iter()
+            .flatten()
+            .flatten()
+            // Almost all are files, which need no closer look.
+            .filter(|item| item.file_type().is_ok_and(|kind| !kind.is_file()))
+            .map(|item| item.path())
+            .filter(|path| path.is_dir())
+            .collect();
+        below.sort();
+        pending.extend(below.into_iter().map(|path| (path, false)));
+        places.push(Place::Folder(folder));
+    }
+    places
+}
+
+fn nearest(missing: &Path) -> Option<Place> {
+    let mut path = missing;
+    loop {
+        let (folder, name) = (path.parent()?, path.file_name()?);
+        if folder.is_dir() {
+            return Some(Place::Above {
+                folder: folder.to_owned(),
+                name: name.to_owned(),
+            });
+        }
+        path = folder;
+    }
 }
 
 /// The `.desktop` files below `root` and their IDs: the path from `root`, with

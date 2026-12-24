@@ -8,7 +8,7 @@ use std::{
     collections::{HashMap, HashSet},
     env,
     ffi::{OsStr, OsString},
-    fs::{self, File},
+    fs,
     io::{self, Read},
     path::{Path, PathBuf},
 };
@@ -17,6 +17,7 @@ use thiserror::Error;
 
 use crate::{
     exec::{self, CommandLine, ExecError, Fields, Target},
+    files::open_regular,
     locale::{Locale, without_encoding},
 };
 
@@ -72,6 +73,8 @@ pub struct DesktopEntry {
     /// `None` without the key, which is not the same as an empty list.
     pub only_show_in: Option<Vec<String>>,
     pub not_show_in: Vec<String>,
+    /// What kind of application it is, such as `WebBrowser`.
+    pub categories: Vec<String>,
     pub actions: Vec<DesktopAction>,
 }
 
@@ -88,7 +91,7 @@ pub struct DesktopAction {
 impl DesktopEntry {
     pub fn read(path: &Path, locale: &Locale) -> Result<Self, EntryError> {
         let mut bytes = Vec::new();
-        File::open(path)?
+        open_regular(path)?
             .take(MAX_BYTES + 1)
             .read_to_end(&mut bytes)?;
         if bytes.len() as u64 > MAX_BYTES {
@@ -119,6 +122,7 @@ impl DesktopEntry {
             hidden: main.flag("Hidden"),
             only_show_in: main.list("OnlyShowIn"),
             not_show_in: main.list("NotShowIn").unwrap_or_default(),
+            categories: main.list("Categories").unwrap_or_default(),
             actions: actions(&groups, main, dbus_activatable, locale),
         })
     }

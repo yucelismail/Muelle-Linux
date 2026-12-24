@@ -10,6 +10,9 @@ use std::{
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BaseDirs {
     pub config_home: PathBuf,
+    /// System settings folders, most important first. `config_home` is not
+    /// included.
+    pub config_dirs: Vec<PathBuf>,
     pub cache_home: PathBuf,
     pub state_home: PathBuf,
     pub data_home: PathBuf,
@@ -40,24 +43,35 @@ impl BaseDirs {
                 .map(PathBuf::from)
                 .filter(|path| is_absolute(path))
         };
-        let mut data_dirs: Vec<PathBuf> = var("XDG_DATA_DIRS")
-            .map(|value| {
-                env::split_paths(&value)
-                    .filter(|path| is_absolute(path))
-                    .collect()
-            })
-            .unwrap_or_default();
-        if data_dirs.is_empty() {
-            data_dirs = vec!["/usr/local/share".into(), "/usr/share".into()];
-        }
+        let folders = |name, default: &[&str]| {
+            let mut folders: Vec<PathBuf> = var(name)
+                .map(|value| {
+                    env::split_paths(&value)
+                        .filter(|path| is_absolute(path))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if folders.is_empty() {
+                folders = default.iter().map(PathBuf::from).collect();
+            }
+            folders
+        };
         Self {
             config_home: folder("XDG_CONFIG_HOME").unwrap_or_else(|| home.join(".config")),
             cache_home: folder("XDG_CACHE_HOME").unwrap_or_else(|| home.join(".cache")),
             state_home: folder("XDG_STATE_HOME").unwrap_or_else(|| home.join(".local/state")),
             data_home: folder("XDG_DATA_HOME").unwrap_or_else(|| home.join(".local/share")),
             runtime_dir: folder("XDG_RUNTIME_DIR"),
-            data_dirs,
+            config_dirs: folders("XDG_CONFIG_DIRS", &["/etc/xdg"]),
+            data_dirs: folders("XDG_DATA_DIRS", &["/usr/local/share", "/usr/share"]),
         }
+    }
+
+    /// Every settings folder, the user's own first.
+    pub fn config_paths(&self) -> impl Iterator<Item = &Path> {
+        std::iter::once(&self.config_home)
+            .chain(&self.config_dirs)
+            .map(PathBuf::as_path)
     }
 
     /// `name` inside every data folder, the user's own first.

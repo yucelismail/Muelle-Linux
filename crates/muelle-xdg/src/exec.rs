@@ -23,7 +23,14 @@ pub enum ExecError {
     TakesNoFiles,
     #[error("the application only opens local files")]
     OnlyLocalFiles,
+    #[error("the field codes stand for more than {MAX_FIELD_BYTES} bytes")]
+    TooLong,
 }
+
+/// For all field codes of a command line but those for files. Linux takes no
+/// argument that is longer; an entry that repeats its name could fill the
+/// memory.
+const MAX_FIELD_BYTES: usize = 128 * 1024;
 
 /// Something to open with an application. File paths should be absolute: a
 /// relative one that starts with `-` would be read as an option.
@@ -165,6 +172,11 @@ fn expand(
     files: &[OsString],
 ) -> Result<CommandLine, ExecError> {
     let mut expanded = Vec::new();
+    let mut room = MAX_FIELD_BYTES;
+    let mut take = |length: usize| {
+        room = room.checked_sub(length).ok_or(ExecError::TooLong)?;
+        Ok(())
+    };
     for (index, argument) in arguments.iter().enumerate() {
         let mut files = if file_index == Some(index) {
             files
@@ -174,6 +186,7 @@ fn expand(
         match argument.only_code() {
             Some('i') => {
                 if let Some(icon) = fields.icon {
+                    take(icon.len())?;
                     expanded.extend(["--icon".into(), icon.into()]);
                 }
                 continue;
@@ -202,8 +215,14 @@ fn expand(
                         files = rest;
                     }
                 }
-                'c' => value.push(fields.name),
-                'k' => value.push(&fields.path),
+                'c' => {
+                    take(fields.name.len())?;
+                    value.push(fields.name);
+                }
+                'k' => {
+                    take(fields.path.len())?;
+                    value.push(&fields.path);
+                }
                 // The deprecated codes, and `%i` where it is not allowed.
                 _ => {}
             }

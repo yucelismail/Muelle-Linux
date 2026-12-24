@@ -8,11 +8,11 @@ use std::{
     sync::Arc,
 };
 
-use muelle_config::Config;
-use muelle_core::roster::{Group, Roster, is_group_id, is_separator_id};
+use muelle_config::{Config, DockGroup};
+use muelle_core::roster::{Group, MAX_RECENT, Roster, is_group_id, is_separator_id};
 use muelle_xdg::{AppMatcher, DesktopEntry, matcher};
 
-use crate::label::name;
+use crate::{label::name, proc::Process};
 
 /// Before the app ID of windows that belong to no installed app. They have a
 /// place all the same (plan-linux.md D-16), but cannot be started again.
@@ -108,17 +108,23 @@ impl Catalog {
         self.apps.len()
     }
 
-    /// Whose window it is: the ID of an app, or one made up for it.
-    fn owner(matcher: &AppMatcher, number: u64, app_id: &str) -> String {
-        let window = matcher::Window {
-            app_id,
-            ..matcher::Window::default()
-        };
-        match (matcher.find(window), app_id.trim()) {
-            (Some(found), _) => found.id.to_owned(),
-            (None, "") => format!("{NAMELESS}{number}"),
-            (None, app_id) => format!("{UNMATCHED}{app_id}"),
+    /// Stands for a window of no app.
+    fn made_up(number: u64, app_id: &str) -> String {
+        match app_id.trim() {
+            "" => format!("{NAMELESS}{number}"),
+            app_id => format!("{UNMATCHED}{app_id}"),
         }
+    }
+
+    fn installs(&self, id: &str) -> bool {
+        self.apps.get(id).is_some_and(|app| app.installed)
+    }
+
+    /// What cannot be started again is not worth remembering.
+    fn remembers(&self, id: &str) -> bool {
+        self.apps
+            .get(id)
+            .is_some_and(|app| app.installed && app.lasting)
     }
 
     /// `None` for an app that has no place in the dock.
@@ -144,9 +150,56 @@ impl Catalog {
     }
 }
 
+/// What the dock itself changes in the settings.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Lists {
+    pub pinned: Vec<String>,
+    pub groups: Vec<DockGroup>,
+    pub recent: Vec<String>,
+}
+
+impl Lists {
+    pub fn of(config: &Config) -> Self {
+        Self {
+            pinned: config.pinned.clone(),
+            groups: config.groups.clone(),
+            recent: config.recent.clone(),
+        }
+    }
+
+    pub fn put_into(&self, config: &mut Config) {
+        config.pinned.clone_from(&self.pinned);
+        config.groups.clone_from(&self.groups);
+        config.recent.clone_from(&self.recent);
+    }
+
+    fn roster(self) -> Roster {
+        let groups = self.groups.into_iter().map(|group| Group {
+            id: group.id,
+            apps: group.apps,
+        });
+        // Which may pin apps of a group that is not whole.
+        Roster::new(self.pinned, self.recent).with_groups(groups.collect())
+    }
+}
+
+/// Of a window whose app ID says nothing.
+struct Origin {
+    pid: u32,
+    /// `None` until it is known, and for good if it cannot be read.
+    process: Option<Process>,
+}
+
+/// An open window: its number, app ID and process.
+pub type Open<'a> = (u64, &'a str, Option<u32>);
+
 pub struct Apps {
     roster: Roster,
     catalog: Catalog,
+    /// By the number of the window.
+    origins: HashMap<u64, Origin>,
+    /// The windows and processes that are to be looked at.
+    asks: Vec<(u64, u32)>,
     show_recents: bool,
     separate_pinned: bool,
     list: Vec<Slot>,
@@ -155,18 +208,14 @@ pub struct Apps {
 impl Apps {
     /// With the apps that `find` reads. Until `set_catalog` no other is known.
     pub fn new(config: &Config, path: &OsStr, find: impl Fn(&str) -> Option<DesktopEntry>) -> Self {
-        let groups = config.groups.iter().map(|group| Group {
-            id: group.id.clone(),
-            apps: group.apps.clone(),
-        });
-        // Which may pin apps of a group that is not whole.
-        let roster =
-            Roster::new(config.pinned.clone(), config.recent.clone()).with_groups(groups.collect());
+        let roster = Lists::of(config).roster();
         let recent = roster.recent().iter().filter(|_| config.show_recents);
         let catalog = Catalog::of(roster.pinned().iter().chain(recent), path, find);
         let mut apps = Self {
             roster,
             catalog,
+            origins: HashMap::new(),
+            asks: Vec::new(),
             show_recents: config.show_recents,
             separate_pinned: config.separate_pinned,
             list: Vec::new(),
@@ -175,15 +224,49 @@ impl Apps {
         apps
     }
 
-    /// `follow` then takes what has changed.
-    pub fn set_catalog(&mut self, catalog: Catalog) {
-        self.catalog = catalog;
-        // They would take the place of those that can be shown.
-        for id in self.roster.recent().to_vec() {
-            if !self.catalog.apps.get(&id).is_some_and(|app| app.installed) {
-                self.roster.forget_recent(&id);
-            }
+    /// `follow` then takes what has changed. Apps that are no longer there
+    /// are only hidden: an update takes them away for a moment. Returns whether
+    /// all apps were known before.
+    pub fn set_catalog(&mut self, catalog: Catalog) -> bool {
+        std::mem::replace(&mut self.catalog, catalog)
+            .matcher
+            .is_some()
+    }
+
+    /// Starts anew with these, before any window has been followed.
+    pub fn set_lists(&mut self, lists: Lists) {
+        self.roster = lists.roster();
+    }
+
+    /// As the settings are to have them.
+    pub fn lists(&self) -> Lists {
+        let groups = self.roster.groups().iter().map(|group| DockGroup {
+            id: group.id.clone(),
+            apps: group.apps.clone(),
+        });
+        Lists {
+            pinned: self.roster.pinned().to_vec(),
+            groups: groups.collect(),
+            recent: self.roster.recent().to_vec(),
         }
+    }
+
+    /// The windows and processes that `set_process` is to tell about, each
+    /// once.
+    pub fn take_asks(&mut self) -> Vec<(u64, u32)> {
+        std::mem::take(&mut self.asks)
+    }
+
+    /// `follow` then takes what has changed. Returns whether the window is
+    /// still there: its number does not come again, but that of the process
+    /// may.
+    pub fn set_process(&mut self, number: u64, pid: u32, process: Process) -> bool {
+        let origin = self.origins.get_mut(&number);
+        let Some(origin) = origin.filter(|origin| origin.pid == pid) else {
+            return false;
+        };
+        origin.process = Some(process);
+        true
     }
 
     /// All apps cannot be known: windows are shown without.
@@ -191,27 +274,70 @@ impl Apps {
         self.catalog.matcher.get_or_insert_default();
     }
 
-    /// Takes the number and the app ID of every open window, in the order in
-    /// which they opened. Returns whether the list is another one.
-    pub fn follow<'a>(&mut self, windows: impl Iterator<Item = (u64, &'a str)>) -> bool {
+    /// Takes every open window, in the order in which they opened. Returns
+    /// whether the list is another one.
+    pub fn follow<'a>(&mut self, windows: impl Iterator<Item = Open<'a>>) -> bool {
         let Some(matcher) = &self.catalog.matcher else {
             return false;
         };
-        let owners: Vec<String> = windows
-            .map(|(number, app_id)| Catalog::owner(matcher, number, app_id))
-            .collect();
-        // What cannot be started again is not worth remembering.
-        let known = &self.catalog.apps;
+        let mut before = std::mem::take(&mut self.origins);
+        let mut owners: Vec<String> = Vec::new();
+        for (number, app_id, pid) in windows {
+            let window = matcher::Window {
+                app_id,
+                ..matcher::Window::default()
+            };
+            let mut found = matcher.find(window);
+            if let (None, Some(pid)) = (found, pid) {
+                let known = before.remove(&number).filter(|origin| origin.pid == pid);
+                let origin = known.unwrap_or_else(|| {
+                    self.asks.push((number, pid));
+                    Origin { pid, process: None }
+                });
+                found = origin.process.as_ref().and_then(|process| {
+                    matcher.find(matcher::Window {
+                        exe: Some(&process.exe),
+                        args: &process.args,
+                        ..window
+                    })
+                });
+                self.origins.insert(number, origin);
+            }
+            owners.push(found.map_or_else(
+                || Catalog::made_up(number, app_id),
+                |found| found.id.to_owned(),
+            ));
+        }
+        self.make_room(&owners);
+        let catalog = &self.catalog;
         self.roster
             .sync_with_recent(owners.iter().map(String::as_str), |id| {
-                known
-                    .get(id)
-                    .is_some_and(|app| app.installed && app.lasting)
+                catalog.remembers(id)
             });
         let list = self.listed();
         let changed = self.list != list;
         self.list = list;
         changed
+    }
+
+    /// Forgets last used apps that are no longer installed, but only as many
+    /// as those that close now push out: they go before any that is shown.
+    fn make_room(&mut self, owners: &[String]) {
+        let is_open = |id: &str| owners.iter().any(|owner| owner == id);
+        let closed = self.roster.apps().into_iter().filter(|app| {
+            app.running
+                && !self.roster.is_pinned(&app.id)
+                && !is_open(&app.id)
+                && self.catalog.remembers(&app.id)
+        });
+        let stay = self.roster.recent().iter().filter(|id| !is_open(id));
+        let excess = (closed.count() + stay.count()).saturating_sub(MAX_RECENT);
+        let gone = self.roster.recent().iter().rev();
+        let gone = gone.filter(|id| !is_open(id) && !self.catalog.installs(id));
+        let gone: Vec<String> = gone.take(excess).cloned().collect();
+        for id in gone {
+            self.roster.forget_recent(&id);
+        }
     }
 
     /// Never empty.
@@ -240,9 +366,7 @@ impl Apps {
     pub fn hidden(&self) -> Vec<&str> {
         let mut hidden = Vec::new();
         for id in self.roster.pinned() {
-            let known = is_separator_id(id)
-                || is_group_id(id)
-                || self.catalog.apps.get(id).is_some_and(|app| app.installed);
+            let known = is_separator_id(id) || is_group_id(id) || self.catalog.installs(id);
             if !known && !hidden.contains(&id.as_str()) {
                 hidden.push(id);
             }

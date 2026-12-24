@@ -67,7 +67,8 @@ fn apps(pinned: &str, recent: &str) -> Apps {
 }
 
 fn open(apps: &mut Apps, windows: &[&str]) -> bool {
-    apps.follow((1..).zip(windows.iter().copied()))
+    let windows = windows.iter().zip(1..);
+    apps.follow(windows.map(|(app_id, number)| (number, *app_id, None)))
 }
 
 /// A letter for each app, with a `.` after what is open.
@@ -197,6 +198,104 @@ fn recent_apps_that_are_gone_take_no_place() {
     open(&mut apps, &["D"]);
     open(&mut apps, &[]);
     assert_eq!(shown(&apps), "A|DBC");
+}
+
+#[test]
+fn an_app_that_is_gone_for_a_moment_comes_back() {
+    let mut apps = apps("AB", "CDE");
+    let before = apps.lists();
+    apps.set_catalog(Catalog::all(&BTreeMap::new(), path()));
+    assert!(open(&mut apps, &[]));
+    assert_eq!(shown(&apps), "g");
+    assert_eq!(apps.lists(), before);
+    apps.set_catalog(all());
+    assert!(open(&mut apps, &[]));
+    assert_eq!(shown(&apps), "AB|CDE");
+}
+
+#[test]
+fn apps_that_are_gone_go_first_and_only_as_many_as_needed() {
+    let mut apps = apps("A", "xCy");
+    open(&mut apps, &["D"]);
+    assert_eq!(apps.lists().recent, ["x", "C", "y"]);
+    open(&mut apps, &[]);
+    assert_eq!(apps.lists().recent, ["D", "x", "C"]);
+    open(&mut apps, &["C", "E"]);
+    open(&mut apps, &[]);
+    assert_eq!(apps.lists().recent, ["E", "C", "D"]);
+}
+
+#[test]
+fn the_lists_for_the_settings_are_those_of_the_dock() {
+    let config = config("A|gB", "CD");
+    let mut apps = start(&config);
+    assert_eq!(apps.lists(), Lists::of(&config));
+    apps.set_catalog(all());
+    open(&mut apps, &["C", "A", "odd"]);
+    assert_eq!(apps.lists().recent, ["D"]);
+    open(&mut apps, &[]);
+    let mut saved = Config {
+        icon_size: 64,
+        ..Config::default()
+    };
+    apps.lists().put_into(&mut saved);
+    assert_eq!((saved.icon_size, &saved.pinned), (64, &config.pinned));
+    assert_eq!((&saved.groups, saved.recent.len()), (&config.groups, 2));
+    // What the first start finds replaces an empty dock.
+    let mut first = start(&Config::default());
+    first.set_catalog(all());
+    first.set_lists(Lists::of(&config));
+    assert!(open(&mut first, &["B"]));
+    assert_eq!(shown(&first), "A|gB.|CD");
+}
+
+#[test]
+fn a_process_tells_whose_window_it_is() {
+    let mut entries = BTreeMap::new();
+    let text = "[Desktop Entry]\nType=Application\nName=P\nIcon=icon-P\nExec=/bin/program\n";
+    if let Ok(entry) = DesktopEntry::parse(text.as_bytes(), Path::new("P"), &Locale::default()) {
+        entries.insert("P.desktop".to_owned(), entry);
+    }
+    let catalog = || Catalog::all(&entries, path());
+    let process = |exe: &str| Process {
+        exe: exe.into(),
+        args: Vec::new(),
+    };
+    let mut apps = start(&Config::default());
+    apps.set_catalog(catalog());
+    let one = [(1, "odd", Some(7))];
+    assert!(apps.follow(one.into_iter()));
+    assert_eq!(shown(&apps), "?.");
+    assert_eq!(apps.take_asks(), [(1, 7)]);
+    // Asked only once.
+    assert!(!apps.follow(one.into_iter()));
+    assert!(apps.take_asks().is_empty());
+    // Of another process, or of a window that is not there.
+    assert!(!apps.set_process(1, 8, process("/bin/program")));
+    assert!(!apps.set_process(2, 7, process("/bin/program")));
+    assert!(apps.set_process(1, 7, process("/bin/program")));
+    assert!(apps.follow(one.into_iter()));
+    assert_eq!(shown(&apps), "P.");
+    // It is still known when the installed apps are read again.
+    apps.set_catalog(catalog());
+    assert!(!apps.follow(one.into_iter()));
+    assert!(apps.take_asks().is_empty());
+    // Another process, then none that is any app's.
+    assert!(apps.follow([(1, "odd", Some(9))].into_iter()));
+    assert_eq!(apps.take_asks(), [(1, 9)]);
+    assert!(apps.set_process(1, 9, process("/bin/other")));
+    assert!(!apps.follow([(1, "odd", Some(9))].into_iter()));
+    assert_eq!(shown(&apps), "?.");
+    // What closes is forgotten.
+    apps.follow([].into_iter());
+    assert!(!apps.set_process(1, 9, process("/bin/program")));
+}
+
+#[test]
+fn a_process_is_not_asked_for_when_the_app_id_is_enough() {
+    let mut apps = apps("A", "");
+    apps.follow([(1, "A", Some(7)), (2, "odd", None)].into_iter());
+    assert!(apps.take_asks().is_empty());
 }
 
 #[test]
