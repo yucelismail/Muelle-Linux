@@ -58,7 +58,7 @@ use crate::{
     frames::{Frames, Motion},
     geometry::{Geometry, Placement, SHADOW_ROOM, oriented},
     hover::{Hover, Pose},
-    icons::{self, Teller},
+    icons::{Teller, Told as IconsTold},
     label::{self, Change, Label, Labels, Shown, Tools},
     pixels::PixelFormat,
     pointer::Pointers,
@@ -350,6 +350,12 @@ impl Dock {
         self.fitted = self.room;
     }
 
+    /// Whether it goes from one size or output to another: what is on the
+    /// surface may no longer fit its items.
+    fn changes(&self) -> bool {
+        self.probe.is_some() || self.phase != Phase::Ready
+    }
+
     /// Whether magnification has something to draw, and may.
     fn animates(&self) -> bool {
         let wants = self.moved || self.hover.is_moving() || self.postponed;
@@ -480,7 +486,7 @@ pub struct Shell {
     /// For `settle`.
     clicks: Vec<Click>,
     /// The places of the icons that the compositor knows.
-    icons_told: icons::Told<WindowId, ObjectId>,
+    icons_told: IconsTold<WindowId, ObjectId>,
     /// They may be other ones by now.
     icons_due: bool,
     hold: Hold,
@@ -511,7 +517,7 @@ impl Shell {
             arrangement: 0,
             label_version: 0,
             clicks: Vec::new(),
-            icons_told: icons::Told::default(),
+            icons_told: IconsTold::default(),
             icons_due: false,
             hold: options.hold.map_or(Hold::Released, Hold::Held),
             options,
@@ -1055,12 +1061,9 @@ impl Shell {
                 self.docks[index].motion.forget();
             }
         }
-        // Not while a dock goes from one size or output to the next: its last
-        // drawing no longer fits its items, and others would tell for it. Its
-        // end is an event, after which this comes again.
-        let changes = |dock: &Dock| dock.probe.is_some() || dock.phase != Phase::Ready;
-        if self.icons_due && !self.docks.iter().any(changes) {
-            self.icons_due = false;
+        // The end of a change is an event, after which this comes again.
+        let changes = self.docks.iter().any(Dock::changes);
+        if std::mem::replace(&mut self.icons_due, changes) {
             self.tell_icons();
         }
     }
@@ -1072,15 +1075,16 @@ impl Shell {
         if !self.windows.takes_icons() {
             return;
         }
-        let docks = self.docks.iter().filter_map(|dock| {
-            Some(Teller {
-                surface: dock.layer.wl_surface().id(),
-                output: dock.name.clone(),
-                icons: dock.targets.as_ref()?.icons(),
-            })
+        let docks = self.docks.iter().map(|dock| Teller {
+            surface: dock.layer.wl_surface().id(),
+            output: dock.name.clone(),
+            icons: match &dock.targets {
+                Some(targets) if !dock.changes() => Some(targets.icons()),
+                _ => None,
+            },
         });
         let docks: Vec<_> = docks.collect();
-        let places = icons::places(
+        let places = self.icons_told.places(
             &docks,
             |key, output| (self.options.windows_of)(&self.windows, key, output),
             |id, output| {

@@ -13,38 +13,9 @@ pub(crate) struct Teller<'a, S> {
     pub surface: S,
     /// The connector name of its output, if known.
     pub output: Option<String>,
-    /// Its items and where they are on the surface at rest.
-    pub icons: Vec<(&'a Key, Area)>,
-}
-
-/// The places to tell. `windows_of` are the windows for which an item stands
-/// in the dock on an output, and `is_on` whether one is on an output.
-pub(crate) fn places<W: Copy + Eq + Hash, S: Clone + Eq + Hash>(
-    docks: &[Teller<'_, S>],
-    windows_of: impl Fn(&Key, Option<&str>) -> Vec<W>,
-    is_on: impl Fn(W, &str) -> bool,
-) -> HashMap<(W, S), Area> {
-    let mut all: HashMap<W, Vec<(S, bool, Area)>> = HashMap::new();
-    for dock in docks {
-        let output = dock.output.as_deref();
-        for &(key, area) in &dock.icons {
-            for window in windows_of(key, output) {
-                let near = output.is_some_and(|output| is_on(window, output));
-                let places = all.entry(window).or_default();
-                places.push((dock.surface.clone(), near, area));
-            }
-        }
-    }
-    let mut chosen = HashMap::new();
-    for (window, places) in all {
-        let any_near = places.iter().any(|(_, near, _)| *near);
-        for (surface, near, area) in places {
-            if near || !any_near {
-                chosen.insert((window, surface), area);
-            }
-        }
-    }
-    chosen
+    /// Its items and where they are on the surface at rest. `None` while they
+    /// are about to change: then it keeps what it has told.
+    pub icons: Option<Vec<(&'a Key, Area)>>,
 }
 
 /// What KWin has been told.
@@ -58,6 +29,50 @@ impl<W, S> Default for Told<W, S> {
 }
 
 impl<W: Copy + Eq + Hash, S: Clone + Eq + Hash> Told<W, S> {
+    /// The places to tell. `windows_of` are the windows for which an item
+    /// stands in the dock on an output, and `is_on` whether one is on an
+    /// output.
+    pub fn places(
+        &self,
+        docks: &[Teller<'_, S>],
+        windows_of: impl Fn(&Key, Option<&str>) -> Vec<W>,
+        is_on: impl Fn(W, &str) -> bool,
+    ) -> HashMap<(W, S), Area> {
+        let is_near = |window, dock: &Teller<'_, S>| {
+            let output = dock.output.as_deref();
+            output.is_some_and(|output| is_on(window, output))
+        };
+        let mut all: HashMap<W, Vec<(S, bool, Area)>> = HashMap::new();
+        for dock in docks {
+            let mut add = |window, area| {
+                let place = (dock.surface.clone(), is_near(window, dock), area);
+                all.entry(window).or_default().push(place);
+            };
+            if let Some(icons) = &dock.icons {
+                for &(key, area) in icons {
+                    for window in windows_of(key, dock.output.as_deref()) {
+                        add(window, area);
+                    }
+                }
+            } else {
+                let told = self.0.iter().filter(|((_, on), _)| *on == dock.surface);
+                told.for_each(|(&(window, _), &area)| add(window, area));
+            }
+        }
+        let mut chosen = HashMap::new();
+        for (window, places) in all {
+            // One that is about to change will tell: no other does meanwhile.
+            let waits = |dock: &Teller<'_, S>| dock.icons.is_none() && is_near(window, dock);
+            let any_near = places.iter().any(|(_, near, _)| *near) || docks.iter().any(waits);
+            for (surface, near, area) in places {
+                if near || !any_near {
+                    chosen.insert((window, surface), area);
+                }
+            }
+        }
+        chosen
+    }
+
     /// Takes the places there are now. Returns those that are not what KWin
     /// knows; `None` is for one that is no more.
     pub fn update(&mut self, places: HashMap<(W, S), Area>) -> Vec<(W, S, Option<Area>)> {
@@ -92,7 +107,7 @@ mod tests {
         Teller {
             surface,
             output: (!output.is_empty()).then(|| output.to_owned()),
-            icons: icons.iter().map(|&(key, x)| (key, area(x))).collect(),
+            icons: Some(icons.iter().map(|&(key, x)| (key, area(x))).collect()),
         }
     }
 
@@ -105,7 +120,7 @@ mod tests {
         };
         let is_on =
             |window, output: &str| matches!((window, output), (1, "A") | (2, "B") | (3, "C"));
-        let places = places(docks, windows_of, is_on);
+        let places = Told::default().places(docks, windows_of, is_on);
         let mut places: Vec<_> = places
             .iter()
             .map(|(key, area)| (key.0, key.1, area.x))
@@ -146,7 +161,7 @@ mod tests {
             // Nobody knows where this one is.
             dock(30, "", &[(a, 9)]),
         ];
-        let places = places(&docks, |_, _| vec![1], |_, _| true);
+        let places = Told::default().places(&docks, |_, _| vec![1], |_, _| true);
         let expected = HashMap::from([((1, 10), area(0)), ((1, 20), area(7))]);
         assert_eq!(places, expected);
     }
@@ -166,11 +181,32 @@ mod tests {
             Some("A") => vec![1],
             _ => vec![2],
         };
-        let places = places(&docks, windows_of, |_, _| false);
+        let places = Told::default().places(&docks, windows_of, |_, _| false);
         assert_eq!(
             places,
             HashMap::from([((1, 10), area(0)), ((2, 20), area(7))])
         );
+    }
+
+    #[test]
+    fn a_dock_that_changes_keeps_its_places_and_stops_no_other() {
+        let a = &Key::from("a");
+        // Window 1 is on `A`, 2 and 4 on `B`, 3 on `A` and not told of yet.
+        let is_on = |window, output: &str| (window % 2 == 1) == (output == "A");
+        let mut told = Told::default();
+        told.update(HashMap::from([((1, 10), area(0)), ((2, 20), area(7))]));
+        let changing = Teller {
+            icons: None,
+            ..dock(10, "A", &[])
+        };
+        let docks = [changing, dock(20, "B", &[(a, 9)])];
+        let places = told.places(&docks, |_, _| vec![1, 2, 3, 4], is_on);
+        let expected = [((1, 10), area(0)), ((2, 20), area(9)), ((4, 20), area(9))];
+        assert_eq!(places, HashMap::from(expected));
+        // Window 1 goes to `B` meanwhile.
+        let places = told.places(&docks, |_, _| vec![1], |_, output| output == "B");
+        assert_eq!(places.get(&(1, 20)), Some(&area(9)));
+        assert_eq!(places.get(&(1, 10)), None);
     }
 
     #[test]
