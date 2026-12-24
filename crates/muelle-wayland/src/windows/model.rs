@@ -2,7 +2,10 @@
 //! is complete and belongs in a dock is told on, all changes of one round of
 //! events at once.
 
-use std::{collections::BTreeMap, num::NonZeroU64};
+use std::{
+    collections::{BTreeMap, HashSet},
+    num::NonZeroU64,
+};
 
 use wayland_client::backend::ObjectId;
 
@@ -257,7 +260,8 @@ impl Model {
     }
 
     pub fn set_order(&mut self, mut order: Vec<WindowId>) {
-        order.retain(|id| self.entries.contains_key(id));
+        let mut seen = HashSet::new();
+        order.retain(|&id| self.entries.contains_key(&id) && seen.insert(id));
         if self.order != order {
             self.order = order;
             self.news.reordered = true;
@@ -583,7 +587,8 @@ mod tests {
         assert_eq!(model.take_news(nowhere), None, "already in front");
         model.remove(b);
         model.take_news(nowhere);
-        model.set_order(vec![a, b]);
+        // Each window once, whatever the compositor says.
+        model.set_order(vec![a, b, a]);
         assert_eq!(model.take_news(nowhere), None);
         assert_eq!(model.order().collect::<Vec<_>>(), [a]);
     }

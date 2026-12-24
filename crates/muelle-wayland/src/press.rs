@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use muelle_core::frame::{DockEdge, Frame};
+use muelle_core::frame::Frame;
 use wayland_client::protocol::wl_seat::WlSeat;
 
 use crate::{
@@ -55,23 +55,19 @@ impl Targets {
         let (_, thickness) = oriented(edge, bar.width, bar.height);
         let frame = Frame::new(edge, (bar.x as f32, bar.y as f32), thickness as f32);
         let (along, across) = frame.to_dock(x as f32, y as f32);
-        let (_, far) = oriented(edge, bar.x, bar.y);
-        let (_, depth) = oriented(edge, self.size.0, self.size.1);
-        // While the button is down, places beyond the screen are told too.
-        let outward = match edge {
-            DockEdge::Left => far + thickness,
-            DockEdge::Bottom | DockEdge::Right => depth.saturating_sub(far),
-        };
         let (index, icon) = geometry.icon_under(pose, along)?;
-        let inward = icon.y.min(0.0);
-        let within = across >= inward && across < outward as f32;
+        // While the button is down, places beyond the surface are told too.
+        let (width, height) = self.size;
+        let within = (0.0..f64::from(width)).contains(&x)
+            && (0.0..f64::from(height)).contains(&y)
+            && across >= icon.y.min(0.0);
         within.then(|| self.keys.get(index)?.as_ref()).flatten()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use muelle_core::layout::Metrics;
+    use muelle_core::{frame::DockEdge, layout::Metrics};
 
     use super::*;
     use crate::{canvas::Item, geometry::Placement, scale::Scale};
@@ -115,7 +111,9 @@ mod tests {
             let hit = |along, across| at(&targets, Pose::REST, along, across);
             assert_eq!(hit(33.0, 30.0), Some("a"), "{edge:?}");
             assert_eq!(hit(33.0, 1.0), Some("a"), "the padding, {edge:?}");
-            assert_eq!(hit(33.0, 73.0), Some("a"), "at the edge, {edge:?}");
+            // The pixel at the edge: the pointer stops at its left or top.
+            let last = if edge == DockEdge::Left { 74.0 } else { 73.0 };
+            assert_eq!(hit(33.0, last), Some("a"), "at the edge, {edge:?}");
             assert_eq!(hit(33.0, 75.0), None, "beyond it, {edge:?}");
             assert_eq!(hit(33.0, -2.0), None, "above the bar, {edge:?}");
             assert_eq!(hit(-30.0, 30.0), None, "beside it, {edge:?}");

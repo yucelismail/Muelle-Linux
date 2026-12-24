@@ -166,7 +166,10 @@ impl Windows {
                 if self.get(id).is_some_and(|window| window.state.minimized) {
                     window.unset_minimized();
                 }
-                window.activate(seat);
+                // It may have been unplugged since the click.
+                if seat.is_alive() {
+                    window.activate(seat);
+                }
             }
             None => {}
         }

@@ -301,15 +301,16 @@ impl Live {
         let mut ids: Vec<_> = all.filter(|id| !placed.contains(id)).collect();
         ids.extend(placed);
         ids.retain(|id| numbers.contains(&id.number()));
-        let list = ids.iter().filter_map(|&id| {
-            let window = windows.get(id)?;
+        let open = ids.iter().filter_map(|&id| Some((id, windows.get(id)?)));
+        let open: Vec<_> = open.collect();
+        let list = open.iter().map(|&(id, window)| {
             let parent = windows.parent(id);
-            Some(click::Window {
-                parent: parent.and_then(|parent| ids.iter().position(|&id| id == parent)),
+            click::Window {
+                parent: parent.and_then(|parent| open.iter().position(|&(id, _)| id == parent)),
                 active: windows.has_focus(id),
                 minimized: window.state.minimized,
                 here: windows.is_here(window),
-            })
+            }
         });
         let abilities = windows.abilities();
         let able = Able {
@@ -319,12 +320,12 @@ impl Live {
         match click::action(&list.collect::<Vec<_>>(), able) {
             Action::Activate(which) => {
                 for index in which {
-                    windows.activate(ids[index], &click.seat);
+                    windows.activate(open[index].0, &click.seat);
                 }
             }
             Action::Minimize(which) => {
                 for index in which {
-                    windows.minimize(ids[index]);
+                    windows.minimize(open[index].0);
                 }
             }
             Action::Nothing => return,

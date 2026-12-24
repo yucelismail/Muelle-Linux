@@ -29,7 +29,6 @@ source "$(dirname "${BASH_SOURCE[0]}")/live.sh"
 # or blue comes after them and a line. These two are then 36 further to the
 # left, for which X is set.
 W=1280 H=720 X=0
-size_of_output() { W=$1 H=$2; }
 place_of() { # app
   case $1 in
     red) echo $((X + W / 2 - 30)) $((H - 41)) ;;
@@ -177,8 +176,7 @@ else
   set_window() { # name, property, value
     script "workspace.windowList().find((w) => w.caption == '$1').$2 = $3;"
   }
-  size_of_output "$(python3 -c "print(int(1280 / $KWIN_SCALE), int(720 / $KWIN_SCALE))" | cut -d' ' -f1)" \
-    "$(python3 -c "print(int(720 / $KWIN_SCALE))")"
+  read -r W H < <(python3 -c "print(int(1280 / $KWIN_SCALE), int(720 / $KWIN_SCALE))")
   start_pointer "$WORK" "$W" "$H"
   opens open red
   opens open red r2
@@ -234,7 +232,6 @@ else
   click red
   both_back() { [[ $(open_ones) =~ ^yellow\ (red\ r2|r2\ red)\*$ ]]; }
   eventually both_back || fail "got $(state)"
-  set_window red minimized false
   click yellow
   expect 1 eval 'state | grep -c "yellow\*$"'
 
