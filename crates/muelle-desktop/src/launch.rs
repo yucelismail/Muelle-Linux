@@ -2,6 +2,7 @@
 //! the theme (D-05).
 
 use std::{
+    cell::Cell,
     collections::HashMap,
     ffi::OsString,
     fmt,
@@ -90,6 +91,8 @@ pub enum Kind {
     BusGone,
     /// It may still start.
     Unanswered,
+    /// The folders that it needs do not answer. It does not start.
+    FilesUnanswered,
     /// The system could not run the program.
     Failed(io::ErrorKind),
     /// systemd could not run the program.
@@ -108,6 +111,7 @@ impl fmt::Display for Kind {
             Self::NoBus => "there is no session bus",
             Self::BusGone => "the session bus is gone",
             Self::Unanswered => "no answer in time",
+            Self::FilesUnanswered => "its files do not answer",
             Self::Failed(kind) => return write!(formatter, "it does not run: {kind}"),
             Self::ServiceFailed => "its service failed",
             Self::NotActivated => "it was not activated",
@@ -218,7 +222,7 @@ pub fn serve(
         } else {
             drop(on_theme);
         }
-        future::block_on(launches.start_all(None, &log));
+        future::block_on(launches.start_all(None, &Cell::new(false), &log));
     };
     thread::Builder::new()
         .name("muelle-dbus".into())
@@ -227,12 +231,19 @@ pub fn serve(
 }
 
 impl Launches {
-    /// Ends when every [`Launcher`] is gone and nothing is under way.
-    pub(crate) async fn start_all(&self, connection: Option<&Connection>, log: &dyn Fn(&str)) {
+    /// Ends when nothing is under way, and the bus has ended or every
+    /// [`Launcher`] is gone. What comes after the end of the bus does without.
+    pub(crate) async fn start_all(
+        &self,
+        connection: Option<&Connection>,
+        bus_ended: &Cell<bool>,
+        log: &dyn Fn(&str),
+    ) {
         let mut waiting = pin!(self.receiver.clone());
         let mut running: Vec<Pin<Box<dyn Future<Output = ()> + '_>>> = Vec::new();
         poll_fn(|context| {
             running.retain_mut(|work| work.as_mut().poll(context).is_pending());
+            let connection = connection.filter(|_| !bus_ended.get());
             while running.len() < MOST {
                 match waiting.as_mut().poll_next(context) {
                     Poll::Ready(Some((launch, answer))) => {
@@ -250,6 +261,9 @@ impl Launches {
                     Poll::Ready(None) if running.is_empty() => return Poll::Ready(()),
                     Poll::Ready(None) | Poll::Pending => break,
                 }
+            }
+            if running.is_empty() && bus_ended.get() {
+                return Poll::Ready(());
             }
             Poll::Pending
         })
@@ -283,7 +297,11 @@ impl Launches {
         let prepared = self
             .aside
             .run(move || prepare(&environment, program, args, folder, terminal))
-            .await??;
+            .await
+            .map_err(|problem| match problem.kind {
+                Kind::Unanswered => Kind::FilesUnanswered.into(),
+                _ => problem,
+            })??;
         if let Some(connection) = connection {
             let title = plain(&launch.title);
             let environment = &self.environment;
@@ -323,13 +341,14 @@ impl Launch {
 }
 
 /// systemd writes the title into a file as it is, where a new line would be
-/// one more setting.
+/// one more setting, and a backslash at the end would take the next one in.
 fn plain(title: &str) -> String {
-    title
+    let title: String = title
         .chars()
         .map(|char| if char.is_control() { ' ' } else { char })
         .take(LONGEST_TITLE)
-        .collect()
+        .collect();
+    title.trim_end_matches('\\').to_owned()
 }
 
 /// Looks for the program before anything is started: systemd only says that a
@@ -423,6 +442,7 @@ async fn activate(connection: &Connection, app: &str, token: Option<&str>) -> Ou
     match patient(call).await {
         // It has the message, and may only be slow to start.
         Err(zbus::Error::InputOutput(error)) if error.kind() == io::ErrorKind::TimedOut => Ok(()),
+        Err(error @ zbus::Error::InputOutput(_)) => Err(Problem::new(Kind::BusGone, error)),
         result => result.map(drop).map_err(refused),
     }
 }
@@ -435,6 +455,7 @@ mod tests {
 
     #[test]
     fn a_title_is_one_short_line() {
+        assert_eq!(plain(r"a\b\\"), r"a\b");
         assert_eq!(plain("one\nX=two\r\0\u{85}é"), "one X=two   é");
         assert_eq!(plain(&"é".repeat(500)).chars().count(), LONGEST_TITLE);
     }

@@ -119,6 +119,8 @@ enum Behavior {
     LosesTheAnswer,
     /// Nor does this one.
     NeverAnswers,
+    /// Already leaves the first call without an answer.
+    Hangs,
     /// Takes the job and never tells of its end.
     IsSilent,
 }
@@ -135,7 +137,13 @@ struct Systemd {
 
 #[interface(name = "org.freedesktop.systemd1.Manager")]
 impl Systemd {
-    fn subscribe(&mut self) -> Result<(), Refusal> {
+    async fn subscribe(&mut self) -> Result<(), Refusal> {
+        if self.behavior == Behavior::Hangs {
+            if let Ok(mut units) = self.units.lock() {
+                units.push((String::new(), Properties::new()));
+            }
+            return std::future::pending().await;
+        }
         if self.subscribed {
             return Err(Refusal::AlreadySubscribed("twice".to_owned()));
         }
@@ -183,7 +191,7 @@ impl Systemd {
             }
             Behavior::Refuses => return Err(fdo::Error::AccessDenied("no".to_owned())),
             Behavior::LosesTheAnswer => return Err(fdo::Error::NoReply("lost".to_owned())),
-            Behavior::NeverAnswers => std::future::pending().await,
+            Behavior::Hangs | Behavior::NeverAnswers => std::future::pending().await,
             Behavior::IsSilent => {}
         }
         Ok(job)
@@ -539,9 +547,8 @@ fn launches_go_on_after_the_bus() -> TestResult {
     thread::sleep(SHORT);
     drop(systemd);
     bus.end();
-    // systemd had taken it. Which end is seen first is open.
-    let told = outcomes.recv_timeout(LONG)?;
-    assert!(told.is_ok() || told.is_err_and(|problem| problem.kind == Kind::BusGone));
+    // systemd had taken it.
+    assert_eq!(outcomes.recv_timeout(LONG)?, Ok(()));
     while !lines.recv_timeout(LONG)?.contains("no more use") {}
     let file = bus.folder.join("report");
     assert_eq!(outcome(&launcher, report(&file, &[]))?, Ok(()));
@@ -551,6 +558,107 @@ fn launches_go_on_after_the_bus() -> TestResult {
     while lines.recv_timeout(LONG).is_ok() {}
     assert_eq!(lines.try_recv(), Err(mpsc::TryRecvError::Disconnected));
     Ok(())
+}
+
+#[test]
+fn launches_under_way_when_the_bus_ends_go_on() -> TestResult {
+    let mut bus = TestBus::start("under-way")?;
+    let (_systemd, units) = systemd(&bus, Behavior::Hangs)?;
+    let (launcher, _lines) = launcher(Some(&bus))?;
+    let (sender, outcomes) = mpsc::channel();
+    let files = [0, 1, 2].map(|number| bus.folder.join(format!("report-{number}")));
+    for file in &files {
+        let sender = sender.clone();
+        launcher.start(report(file, &[]), move |outcome| {
+            let _ = sender.send(outcome);
+        });
+    }
+    let end = Instant::now() + LONG;
+    while units.lock().map_err(|error| error.to_string())?.is_empty() {
+        assert!(Instant::now() < end);
+        thread::sleep(Duration::from_millis(5));
+    }
+    bus.end();
+    for file in &files {
+        assert_eq!(outcomes.recv_timeout(LONG)?, Ok(()));
+        wait_for(file)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_script_that_does_not_name_its_shell_gets_one() -> TestResult {
+    let bus = TestBus::start("bare")?;
+    let (_systemd, units) = systemd(&bus, Behavior::Ends("done"))?;
+    let (launcher, _lines) = launcher(Some(&bus))?;
+    let script = program_with(&bus.folder, "exit 0\n")?;
+    let script = script.to_str().ok_or("not UTF-8")?;
+    let launch = run(script, vec!["one".into()]);
+    assert_eq!(outcome(&launcher, launch)?, Ok(()));
+    let units = units.lock().map_err(|error| error.to_string())?;
+    let (_, properties) = units.first().ok_or("no unit")?;
+    let commands = properties.get("ExecStartEx").ok_or("no command")?;
+    let commands: Vec<(String, Vec<String>, Vec<String>)> =
+        Value::from(commands.try_clone()?).try_into()?;
+    let (program, arguments, _) = commands.first().ok_or("no command")?;
+    assert_eq!(program, "/bin/sh");
+    assert_eq!(arguments, &["sh", script, "one"]);
+    Ok(())
+}
+
+/// Open files are those of the whole process, so this has one of its own.
+#[test]
+fn nothing_stays_open() -> TestResult {
+    const ALONE: &str = "MUELLE_TEST_ALONE";
+    if env::var_os(ALONE).is_none() {
+        let output = Command::new(env::current_exe()?)
+            .args(["--exact", "nothing_stays_open"])
+            .env(ALONE, "")
+            .output()?;
+        let text = String::from_utf8_lossy(&output.stdout).into_owned();
+        assert!(output.status.success(), "{text}");
+        return Ok(());
+    }
+    let open = || fs::read_dir("/proc/self/fd").map(Iterator::count);
+    let settles_at = |wanted: usize| -> TestResult {
+        let end = Instant::now() + Duration::from_secs(10);
+        while open()? != wanted {
+            if Instant::now() > end {
+                return Err(format!("{} open, not {wanted}", open()?).into());
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        Ok(())
+    };
+    let bus = TestBus::start("open")?;
+    let (_systemd, _units) = systemd(&bus, Behavior::Ends("done"))?;
+    let (used, _lines) = launcher(Some(&bus))?;
+    assert_eq!(outcome(&used, run("sh", Vec::new()))?, Ok(()));
+    thread::sleep(SHORT);
+    let before = open()?;
+    for _ in 0..50 {
+        assert_eq!(outcome(&used, run("sh", Vec::new()))?, Ok(()));
+    }
+    settles_at(before)?;
+
+    // The connection goes with its bus, also with a launch under way.
+    let mut other = TestBus::start("open-other")?;
+    let (_silent, units) = systemd(&other, Behavior::IsSilent)?;
+    thread::sleep(SHORT);
+    let before = open()?;
+    let (launcher, lines) = launcher(Some(&other))?;
+    let (sender, outcomes) = mpsc::channel();
+    launcher.start(run("sh", Vec::new()), move |outcome| {
+        let _ = sender.send(outcome);
+    });
+    while units.lock().map_err(|error| error.to_string())?.is_empty() {
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert!(open()? > before);
+    other.end();
+    assert_eq!(outcomes.recv_timeout(LONG)?, Ok(()));
+    while !lines.recv_timeout(LONG)?.contains("no more use") {}
+    settles_at(before)
 }
 
 struct Application(mpsc::Sender<HashMap<String, OwnedValue>>);
@@ -909,7 +1017,7 @@ impl Slow {
 
 #[test]
 fn an_application_that_is_slow_to_answer_is_no_failure() -> TestResult {
-    let bus = TestBus::start("slow")?;
+    let mut bus = TestBus::start("slow")?;
     let (sender, calls) = mpsc::channel();
     let _application = block_on(
         Builder::address(bus.address.as_str())?
@@ -921,8 +1029,18 @@ fn an_application_that_is_slow_to_answer_is_no_failure() -> TestResult {
     let mut launch = run("sh", Vec::new());
     launch.app = "org.example.Slow".to_owned();
     launch.how = How::Activate;
-    assert_eq!(outcome(&launcher, launch)?, Ok(()));
+    assert_eq!(outcome(&launcher, launch.clone())?, Ok(()));
     assert_eq!(calls.try_iter().count(), 1);
+
+    // It has the call, so it may start although the bus ends.
+    let (sender, outcomes) = mpsc::channel();
+    launcher.start(launch, move |outcome| {
+        let _ = sender.send(outcome);
+    });
+    calls.recv_timeout(LONG)?;
+    bus.end();
+    let told = outcomes.recv_timeout(LONG)?;
+    assert_eq!(told.map_err(|problem| problem.kind), Err(Kind::BusGone));
     Ok(())
 }
 
@@ -939,7 +1057,8 @@ fn inner_dock() -> TestResult {
     if let How::Run { args, .. } = &mut launch.how {
         let script = args.get_mut(1).ok_or("no script")?;
         let mut waiting = OsString::from(format!(
-            "until [ -e '{}/go' ]; do sleep 0.01; done; ",
+            // Not for ever, should the test end before.
+            "n=0; until [ -e '{}/go' ]; do n=$((n+1)); [ $n -lt 1000 ] || exit; sleep 0.01; done; ",
             folder.display()
         ));
         waiting.push(&script);
@@ -968,10 +1087,10 @@ fn a_program_outlives_the_dock_and_gets_nothing_of_its_own() -> TestResult {
         .envs(gone.map(|name| (name, "of-the-dock")))
         .env("KEPT", "of-the-user")
         .env(INNER, &folder)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()?
-        .status;
+        // Files, as a program that keeps a pipe open would be waited for.
+        .stdout(fs::File::create(folder.join("out"))?)
+        .stderr(fs::File::create(folder.join("err"))?)
+        .status()?;
     assert_eq!(status.signal(), Some(libc::SIGKILL));
     fs::write(folder.join("go"), "")?;
     let text = wait_for(&folder.join("report"))?;

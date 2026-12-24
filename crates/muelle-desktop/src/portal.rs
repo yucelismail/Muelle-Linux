@@ -9,8 +9,11 @@
 //! So the signal that KDE's own programs use for it is heard too.
 
 use std::{
+    cell::Cell,
     future::Future,
-    io, thread,
+    io,
+    pin::pin,
+    thread,
     time::{Duration, Instant},
 };
 
@@ -88,17 +91,22 @@ pub(crate) async fn follow(
     let connection = patient(connection.build()).await?;
     let executor = connection.executor().clone();
     // The connection's own work, which would otherwise get one more thread.
-    let drive = async {
+    let drive = || async {
         loop {
             executor.tick().await;
         }
     };
-    let launching = async {
-        match launches {
-            Some(launches) => launches.start_all(Some(&connection), log).await,
-            None => future::pending().await,
+    let bus_ended = Cell::new(false);
+    let mut launching = pin!(async {
+        if let Some(launches) = launches {
+            launches.start_all(Some(&connection), &bus_ended, log).await;
         }
-        // Without launches there is still the theme.
+    });
+    let mut launched = false;
+    // Without launches there is still the theme.
+    let launching_meanwhile = async {
+        launching.as_mut().await;
+        launched = true;
         future::pending().await
     };
     let following = async {
@@ -120,7 +128,17 @@ pub(crate) async fn follow(
         }
         Err(closed())
     };
-    let end = or(or(following, drive), launching).await;
+    let end = or(or(following, drive()), launching_meanwhile).await;
+    if !launched {
+        // Those under way may be past the bus, or go on without it. Each has
+        // its own limit of time.
+        bus_ended.set(true);
+        let rest = async {
+            launching.await;
+            Ok(())
+        };
+        let _ = or(rest, drive()).await;
+    }
     // What launches left to the executor holds the connection, and the
     // connection holds the executor. Without this neither would ever go.
     let rest = async {

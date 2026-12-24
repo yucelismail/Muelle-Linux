@@ -23,7 +23,8 @@ const PASSED_ON: [&str; 7] = [
 ];
 
 /// Those that belong to one session. When the dock has none, one that systemd
-/// still has is of another session.
+/// still has is of another session. A compositor has to set them for the dock
+/// before it starts it: what it tells systemd alone, and later, is not used.
 const OF_SESSION: [&str; 5] = [
     "WAYLAND_DISPLAY",
     "DISPLAY",
