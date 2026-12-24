@@ -11,6 +11,7 @@
 //!   motion every 2 ms, as from a fast mouse;
 //! - `bounce X Y X2 Y2 TIMES MS`: between two places, this long at each;
 //! - `press` and `release`: the left button, where the pointer is;
+//! - `middle-press` and `middle-release`;
 //! - `gone`: takes the device away; the next motion brings a new one.
 
 #[cfg(target_os = "linux")]
@@ -46,8 +47,9 @@ mod linux {
         zwlr_virtual_pointer_v1::{self, ZwlrVirtualPointerV1},
     };
 
-    /// `BTN_LEFT` of `linux/input-event-codes.h`.
+    /// `BTN_LEFT` and `BTN_MIDDLE` of `linux/input-event-codes.h`.
     const LEFT: u32 = 0x110;
+    const MIDDLE: u32 = 0x112;
 
     struct State;
 
@@ -91,12 +93,12 @@ mod linux {
             Ok(())
         }
 
-        fn button(&self, state: ButtonState) -> Result<(), Box<dyn Error>> {
+        fn button(&self, button: u32, state: ButtonState) -> Result<(), Box<dyn Error>> {
             match (&self.manager, &self.device) {
-                (Manager::Plasma(input), _) => input.button(LEFT, state.into()),
+                (Manager::Plasma(input), _) => input.button(button, state.into()),
                 (Manager::Wlr(_), Some(device)) => {
                     let time = self.started.elapsed().as_millis() as u32;
-                    device.button(time, LEFT, state);
+                    device.button(time, button, state);
                     device.frame();
                 }
                 (Manager::Wlr(_), None) => return Err("the pointer is nowhere yet".into()),
@@ -128,8 +130,10 @@ mod linux {
                         }
                     }
                 }
-                ("press", []) => self.button(ButtonState::Pressed)?,
-                ("release", []) => self.button(ButtonState::Released)?,
+                ("press", []) => self.button(LEFT, ButtonState::Pressed)?,
+                ("release", []) => self.button(LEFT, ButtonState::Released)?,
+                ("middle-press", []) => self.button(MIDDLE, ButtonState::Pressed)?,
+                ("middle-release", []) => self.button(MIDDLE, ButtonState::Released)?,
                 ("gone", []) => {
                     if let Some(device) = self.device.take() {
                         device.destroy();

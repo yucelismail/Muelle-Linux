@@ -63,12 +63,12 @@ rests() { # limit, command that the dock must not notice
   fi || fail "runs and ns before: $before, after: $after"
 }
 
-begin "no bus: dark, no thread for it"
+begin "no bus: dark, and the thread is only there to start apps"
 start_dock '{}'
 expect 1 shown
 expect "$PLACE" colored "$DARK"
 grep -q "no session bus" "$LOG" || fail "not in the log"
-[[ $(threads) == muelle-linux,muelle-log ]] || fail "threads: $(threads)"
+[[ $(threads) == muelle-dbus,muelle-linux,muelle-log ]] || fail "threads: $(threads)"
 stop_dock
 
 start_bus "$WORK"
@@ -197,9 +197,9 @@ expect "$PLACE" colored "$DARK"
 
 begin "the bus ends: the dock stays, at rest, and ends with exit code 0"
 kill "$BUS_PID"
-gone() { grep -q "no more news of the desktop's theme" "$LOG"; }
+gone() { grep -q "no more use of the session bus" "$LOG"; }
 eventually gone || fail "not in the log"
-expect async-io,muelle-linux,muelle-log threads
+expect async-io,muelle-dbus,muelle-linux,muelle-log threads
 rests 1 true
 expect "$PLACE" colored "$DARK"
 stop_dock

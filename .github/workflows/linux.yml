@@ -51,6 +51,7 @@ jobs:
       - run: scripts/linux/test-live.sh
       - run: scripts/linux/test-filters.sh
       - run: scripts/linux/test-click.sh
+      - run: scripts/linux/test-launch.sh
       - run: scripts/linux/test-apps.sh
       - run: scripts/linux/test-geometry.sh
       - run: scripts/linux/test-theme.sh

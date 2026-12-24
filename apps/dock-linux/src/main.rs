@@ -1,5 +1,5 @@
 //! Muelle for Linux. For now a dock with the icons of the pinned and the open
-//! apps, which does not start them yet (plan-linux.md §11, Phase 3).
+//! apps, which starts and switches between them (plan-linux.md §11, Phase 3).
 
 #[cfg(target_os = "linux")]
 mod app;
@@ -15,6 +15,8 @@ mod helper;
 mod icon;
 #[cfg(target_os = "linux")]
 mod label;
+#[cfg(target_os = "linux")]
+mod launch;
 #[cfg(target_os = "linux")]
 mod log;
 #[cfg(target_os = "linux")]

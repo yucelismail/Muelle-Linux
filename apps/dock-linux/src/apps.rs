@@ -12,7 +12,7 @@ use muelle_config::{Config, DockApps, DockGroup};
 use muelle_core::roster::{Group, MAX_RECENT, Roster, is_group_id, is_separator_id};
 use muelle_xdg::{AppMatcher, DesktopEntry, matcher};
 
-use crate::{label::name, proc::Process};
+use crate::{label::name, launch::Command, proc::Process};
 
 /// Before the app ID of windows that belong to no installed app. They have a
 /// place all the same (plan-linux.md D-16), but cannot be started again.
@@ -48,6 +48,8 @@ struct App {
     installed: bool,
     /// Not a mere helper of another one, as the menu does not show it either.
     lasting: bool,
+    /// `None` if nobody knows how to start it.
+    command: Option<Command>,
 }
 
 impl App {
@@ -57,6 +59,7 @@ impl App {
             name: name::shown(&entry.name, id).into(),
             installed: entry.is_installed(path),
             lasting: !entry.no_display,
+            command: Command::of(entry),
         }
     }
 }
@@ -447,6 +450,25 @@ impl Apps {
             .iter()
             .filter(counts)
             .map(|window| (window.app.as_str(), window.number))
+    }
+
+    /// Whether it is known which windows are whose.
+    pub const fn knows_windows(&self) -> bool {
+        self.catalog.matcher.is_some()
+    }
+
+    /// The highest number of a window of this app, wherever that is; 0 if
+    /// there is none.
+    pub fn newest_window_of(&self, app: &str) -> u64 {
+        let own = self.windows.iter().filter(|window| window.app == app);
+        own.map(|window| window.number).max().unwrap_or(0)
+    }
+
+    /// The name of an app and how it is started; `None` for what stands for a
+    /// window of no app.
+    pub fn to_start(&self, app: &str) -> Option<(Arc<str>, Option<Command>)> {
+        let app = self.catalog.apps.get(app)?;
+        Some((Arc::clone(&app.name), app.command.clone()))
     }
 
     /// The icons of all apps that are or may soon be in a dock, each once.

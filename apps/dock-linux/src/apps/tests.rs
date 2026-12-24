@@ -501,3 +501,36 @@ fn a_dock_with_nothing_but_windows_elsewhere_has_the_room_of_one_icon() {
     assert_eq!(shown_on(&apps, Some("one")), "A.");
     assert_eq!(shown_on(&apps, Some("two")), "g");
 }
+
+#[test]
+fn an_app_can_be_started_and_a_window_of_no_app_cannot() {
+    let mut apps = start(&config("A", ""));
+    let name = |apps: &Apps, id: &str| {
+        let (name, command) = apps.to_start(id)?;
+        Some((name.to_string(), command.is_some()))
+    };
+    assert_eq!(name(&apps, "A"), Some(("The A".into(), true)));
+    assert_eq!(name(&apps, "B"), None, "not read yet");
+    assert!(!apps.knows_windows());
+    apps.set_catalog(all());
+    assert!(apps.knows_windows());
+    assert_eq!(name(&apps, "B"), Some(("The B".into(), true)));
+    // Its entry says neither a program nor D-Bus.
+    assert_eq!(name(&apps, "a"), Some(("The a".into(), false)));
+    open(&mut apps, &["nobody"]);
+    assert_eq!(name(&apps, "muelle:unmatched:nobody"), None);
+}
+
+#[test]
+fn the_newest_window_counts_wherever_it_is() {
+    let mut apps = apps("A", "");
+    assert_eq!(apps.newest_window_of("A"), 0);
+    open_at(
+        &mut apps,
+        &[("A", true, &[]), ("B", true, &[]), ("A", false, &["DP-9"])],
+    );
+    assert_eq!(apps.newest_window_of("A"), 3);
+    assert_eq!(apps.newest_window_of("B"), 2);
+    open_at(&mut apps, &[("A", true, &[])]);
+    assert_eq!(apps.newest_window_of("A"), 1);
+}

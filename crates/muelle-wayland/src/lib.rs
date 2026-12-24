@@ -4,6 +4,7 @@
 
 #![cfg(target_os = "linux")]
 
+mod activation;
 mod blur;
 mod canvas;
 mod frames;
@@ -20,9 +21,10 @@ mod scale;
 mod shell;
 mod windows;
 
+pub use activation::WithToken;
 pub use canvas::{Area, Canvas, Draw, Item, PixelOrder};
 pub use geometry::Placement;
 pub use label::{LabelCanvas, Labels};
-pub use press::{Click, Key};
+pub use press::{Button, Click, Key};
 pub use shell::{Error, FollowWindows, OnClick, Options, PlacementFor, Shell, WindowsIn};
 pub use windows::{Abilities, News, State, Window, WindowId, Windows};

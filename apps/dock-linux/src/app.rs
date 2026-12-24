@@ -20,8 +20,8 @@ use calloop::{
 use muelle_config::{Appearance, Config, DockPosition, Look};
 use muelle_core::{frame::DockEdge, layout::Metrics};
 use muelle_wayland::{
-    Canvas, Click, Draw, Item, Key, LabelCanvas, Labels, Options, PixelOrder, Placement, Shell,
-    WindowId, Windows,
+    Button, Canvas, Click, Draw, Item, Key, LabelCanvas, Labels, Options, PixelOrder, Placement,
+    Shell, WindowId, Windows, WithToken,
 };
 use muelle_xdg::{BaseDirs, IconDirs, Locale};
 
@@ -34,6 +34,7 @@ use crate::{
         pill::{self, Pill},
         store::Store,
     },
+    launch::{Launches, Starter},
     log, memory,
     palette::{self, Palette},
     picture::{Picture, Place, Target},
@@ -42,7 +43,7 @@ use crate::{
 };
 
 #[cfg(feature = "dbus")]
-use calloop::channel::{Event, sync_channel};
+use calloop::channel::{Event, channel, sync_channel};
 
 /// How long the first drawing waits for the desktop's theme. Longer would
 /// show as a late dock, shorter would often show the wrong colors first.
@@ -105,6 +106,19 @@ fn show(event_loop: &mut EventLoop<'static, Shell>, signals: Signals) -> Result<
     let icon_dirs = IconDirs::new(&dirs, env::home_dir().as_deref());
     let gallery = Gallery::new(apps.icons(), icon_dirs, ping, process::request, log::line);
     let gallery = Rc::new(RefCell::new(gallery));
+    let launches = Rc::new(RefCell::new(Launches::default()));
+    // Before the compositor is asked: the answer may then be there for the
+    // first drawing, which waits only a moment for it.
+    #[cfg(feature = "dbus")]
+    let (follows, starter) = use_bus(
+        event_loop,
+        appearance,
+        Rc::clone(&desktop),
+        &gallery,
+        &launches,
+    )?;
+    #[cfg(not(feature = "dbus"))]
+    let (follows, starter) = (false, Starter::default());
     let live = Rc::new(Live {
         apps: RefCell::new(apps),
         gallery: Rc::clone(&gallery),
@@ -114,14 +128,10 @@ fn show(event_loop: &mut EventLoop<'static, Shell>, signals: Signals) -> Result<
         tidying: Cell::new(None),
         settling: Cell::new(None),
         clicked: RefCell::new(None),
+        launches,
+        starter,
     });
     show_icons(event_loop, pinged, Rc::clone(&live))?;
-    // Before the compositor is asked: the answer may then be there for the
-    // first drawing, which waits only a moment for it.
-    #[cfg(feature = "dbus")]
-    let follows = follow_theme(event_loop, appearance, Rc::clone(&desktop), &gallery)?;
-    #[cfg(not(feature = "dbus"))]
-    let follows = false;
     // Last of all that can fail: from here on the worker is ended below.
     follow_apps(event_loop, worked, &live)?;
     let worker = Rc::clone(&live);
@@ -183,6 +193,8 @@ struct Live {
     settling: Cell<Option<RegistrationToken>>,
     /// The app whose click was last followed, and when.
     clicked: RefCell<Option<(Key, Instant)>>,
+    launches: Rc<RefCell<Launches>>,
+    starter: Starter,
 }
 
 impl Live {
@@ -265,6 +277,10 @@ impl Live {
             outputs: &window.outputs,
         });
         let changed = self.apps.borrow_mut().follow(open);
+        let apps = self.apps.borrow();
+        let newest = |app: &str| apps.newest_window_of(app);
+        self.launches.borrow_mut().follow(newest);
+        drop(apps);
         let asks = self.apps.borrow_mut().take_asks();
         let mut worker = self.worker.borrow_mut();
         worker.ask(asks);
@@ -297,19 +313,32 @@ impl Live {
         }
     }
 
-    /// Does what a click on an app is for. An app without a window here is to
-    /// be started, which comes later (plan-linux.md §11).
-    fn click(&self, windows: &Windows, click: &Click) {
+    /// Does what a click on an app is for. What it returns starts the app.
+    fn click(self: &Rc<Self>, windows: &Windows, click: &Click) -> Option<WithToken> {
         let now = Instant::now();
+        if click.button == Button::Middle {
+            return self.start(&click.key, now);
+        }
         let again = |(key, at): &(Key, Instant)| {
             *key == click.key && now.duration_since(*at) < DOUBLE_CLICK
         };
         if self.clicked.borrow().as_ref().is_some_and(again) {
-            return;
+            return None;
         }
         let apps = self.apps.borrow();
         let numbers = apps.windows_of(&click.key, click.output.as_deref());
         let numbers: Vec<u64> = numbers.collect();
+        if numbers.is_empty() {
+            // It may be open: then a second one is not what the user wants.
+            // Nor is it when the first one is still to show its window.
+            let wait = !apps.knows_windows() || self.launches.borrow_mut().has(&click.key, now);
+            drop(apps);
+            return if wait {
+                None
+            } else {
+                self.start(&click.key, now)
+            };
+        }
         // Those of which no place is known have not been active: they are
         // behind the others.
         let placed: Vec<_> = windows.order().collect();
@@ -344,9 +373,32 @@ impl Live {
                     windows.minimize(open[index].0);
                 }
             }
-            Action::Nothing => return,
+            Action::Nothing => return None,
         }
         self.clicked.replace(Some((Arc::clone(&click.key), now)));
+        None
+    }
+
+    /// Starts an app as soon as there is a token, or none in time.
+    fn start(self: &Rc<Self>, key: &Key, now: Instant) -> Option<WithToken> {
+        let apps = self.apps.borrow();
+        let (name, command) = apps.to_start(key)?;
+        let Some(command) = command else {
+            log::line("cannot start an application: its entry does not say how");
+            return None;
+        };
+        let window = apps.newest_window_of(key);
+        let number = self.launches.borrow_mut().begin(key, window, now);
+        // The second click of two might minimize the window that has just come.
+        self.clicked.replace(Some((Arc::clone(key), now)));
+        let (live, key) = (Rc::clone(self), Arc::clone(key));
+        Some(Box::new(move |token| {
+            let with = if token.is_some() { "with" } else { "without" };
+            log::line(&format!("starting an application {with} a token"));
+            if !live.starter.start(number, &key, &name, command, token) {
+                live.launches.borrow_mut().failed(number);
+            }
+        }))
     }
 }
 
@@ -656,20 +708,23 @@ fn draw_plain(canvas: Canvas<'_>, light: bool) -> Option<f32> {
     None
 }
 
-/// Keeps the docks in the desktop's colors. Without a session bus there is
-/// nothing to follow, and no thread for it. Returns whether an answer is to
-/// be expected; whatever comes first then releases the first drawing.
+/// Keeps the docks in the desktop's colors, and starts apps. Without a session
+/// bus there is nothing to follow, but the thread is there for the apps.
+/// Returns whether an answer is to be expected; whatever comes first then
+/// releases the first drawing.
 #[cfg(feature = "dbus")]
-fn follow_theme(
+fn use_bus(
     event_loop: &EventLoop<'static, Shell>,
     appearance: Appearance,
     desktop: Rc<Desktop>,
     gallery: &Rc<RefCell<Gallery>>,
-) -> Result<bool> {
-    let Some(bus) = muelle_desktop::Bus::session() else {
+    launches: &Rc<RefCell<Launches>>,
+) -> Result<(bool, Starter)> {
+    let bus = muelle_desktop::Bus::session();
+    let follows = bus.is_some();
+    if !follows {
         log::line("no session bus: default theme");
-        return Ok(false);
-    };
+    }
     let gallery = Rc::clone(gallery);
     let (sender, themes) = sync_channel(1);
     event_loop
@@ -690,11 +745,25 @@ fn follow_theme(
         // An error means that the dock is about to end.
         let _ = sender.send(theme);
     };
-    if let Err(error) = muelle_desktop::watch(bus, send, log::line) {
-        log::line(&format!("default theme used: {error}"));
-        return Ok(false);
-    }
-    Ok(true)
+    let environment = muelle_desktop::Environment::of_session();
+    let launcher = match muelle_desktop::serve(bus, environment, send, log::line) {
+        Ok(launcher) => launcher,
+        Err(error) => {
+            log::line(&format!("default theme used, and no apps start: {error}"));
+            return Ok((false, Starter::default()));
+        }
+    };
+    let launches = Rc::clone(launches);
+    let (failed, failures) = channel();
+    event_loop
+        .handle()
+        .insert_source(failures, move |event, (), _| {
+            if let Event::Msg(number) = event {
+                launches.borrow_mut().failed(number);
+            }
+        })
+        .map_err(|error| anyhow!("cannot watch for apps that do not start: {error}"))?;
+    Ok((follows, Starter::new(launcher, failed)))
 }
 
 #[cfg(feature = "dbus")]
@@ -813,6 +882,8 @@ mod tests {
             tidying: Cell::new(None),
             settling: Cell::new(None),
             clicked: RefCell::new(None),
+            launches: Rc::default(),
+            starter: Starter::default(),
             worker: RefCell::new(Worker::new(
                 BaseDirs::new(|_| None, None),
                 "/nonexistent".into(),

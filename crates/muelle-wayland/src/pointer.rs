@@ -16,7 +16,7 @@ use wayland_client::{
 };
 
 use crate::{
-    press::{Key, LEFT},
+    press::{Button, Click, Key},
     shell::Shell,
 };
 
@@ -25,8 +25,8 @@ struct Pointer {
     /// The docks know it by this; never used again for another one.
     number: u32,
     themed: ThemedPointer,
-    /// Where the left button went down, while it is.
-    pressed: Option<(WlSurface, Key)>,
+    /// Where each button went down, while it is.
+    pressed: [Option<(WlSurface, Key)>; Button::COUNT],
 }
 
 pub(crate) struct Pointers {
@@ -75,7 +75,7 @@ impl Pointers {
             seat,
             number: self.count,
             themed,
-            pressed: None,
+            pressed: Default::default(),
         });
         Ok(())
     }
@@ -88,15 +88,17 @@ impl Pointers {
 }
 
 impl Shell {
-    /// Takes what this pointer is pressed on now. Returns what it was.
+    /// Takes what this button of a pointer is pressed on now. Returns what it
+    /// was.
     fn press(
         &mut self,
         number: u32,
+        button: Button,
         on: Option<(WlSurface, Key)>,
     ) -> Option<(WlSeat, (WlSurface, Key))> {
         let mut known = self.pointers.known.iter_mut();
         let pointer = known.find(|pointer| pointer.number == number)?;
-        let before = std::mem::replace(&mut pointer.pressed, on)?;
+        let before = std::mem::replace(&mut pointer.pressed[button as usize], on)?;
         Some((pointer.seat.clone(), before))
     }
 }
@@ -136,15 +138,22 @@ impl PointerHandler for Shell {
                     self.pointer_at(&event.surface, number, false, event.position);
                 }
                 PointerEventKind::Leave { .. } => {
-                    self.press(number, None);
+                    self.press(number, Button::Left, None);
+                    self.press(number, Button::Middle, None);
                     self.pointer_left(number);
                 }
-                PointerEventKind::Press { button: LEFT, .. } => {
+                PointerEventKind::Press { button, .. } => {
+                    let Some(button) = Button::from_code(button) else {
+                        continue;
+                    };
                     let key = self.key_at(&event.surface, event.position);
-                    self.press(number, key.map(|key| (event.surface.clone(), key)));
+                    self.press(number, button, key.map(|key| (event.surface.clone(), key)));
                 }
-                PointerEventKind::Release { button: LEFT, .. } => {
-                    let Some((seat, (surface, key))) = self.press(number, None) else {
+                PointerEventKind::Release { button, serial, .. } => {
+                    let Some(button) = Button::from_code(button) else {
+                        continue;
+                    };
+                    let Some((seat, (surface, key))) = self.press(number, button, None) else {
                         continue;
                     };
                     // As long as the button is down, all is told to the
@@ -152,7 +161,14 @@ impl PointerHandler for Shell {
                     if surface == event.surface
                         && self.key_at(&surface, event.position).as_ref() == Some(&key)
                     {
-                        self.clicked(&surface, key, seat);
+                        self.clicked(Click {
+                            key,
+                            button,
+                            output: None,
+                            seat,
+                            surface,
+                            serial,
+                        });
                     }
                 }
                 _ => {}
