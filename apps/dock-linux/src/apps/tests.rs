@@ -68,13 +68,28 @@ fn apps(pinned: &str, recent: &str) -> Apps {
 
 fn open(apps: &mut Apps, windows: &[&str]) -> bool {
     let windows = windows.iter().zip(1..);
-    apps.follow(windows.map(|(app_id, number)| (number, *app_id, None)))
+    apps.follow(windows.map(|(app_id, number)| window(number, app_id, None)))
+}
+
+/// On the desktop that is shown, and on no known output.
+fn window(number: u64, app_id: &str, pid: Option<u32>) -> Open<'_> {
+    Open {
+        number,
+        app_id,
+        pid,
+        here: true,
+        outputs: &[],
+    }
 }
 
 /// A letter for each app, with a `.` after what is open.
 fn shown(apps: &Apps) -> String {
+    shown_on(apps, None)
+}
+
+fn shown_on(apps: &Apps, output: Option<&str>) -> String {
     let mut shown = String::new();
-    for slot in apps.list() {
+    for slot in apps.list(output) {
         let (text, running) = match slot {
             Slot::Separator => ("|", false),
             Slot::Box { running } => ("g", *running),
@@ -263,7 +278,7 @@ fn a_process_tells_whose_window_it_is() {
     };
     let mut apps = start(&Config::default());
     apps.set_catalog(catalog());
-    let one = [(1, "odd", Some(7))];
+    let one = [window(1, "odd", Some(7))];
     assert!(apps.follow(one.into_iter()));
     assert_eq!(shown(&apps), "?.");
     assert_eq!(apps.take_asks(), [(1, 7)]);
@@ -281,10 +296,10 @@ fn a_process_tells_whose_window_it_is() {
     assert!(!apps.follow(one.into_iter()));
     assert!(apps.take_asks().is_empty());
     // Another process, then none that is any app's.
-    assert!(apps.follow([(1, "odd", Some(9))].into_iter()));
+    assert!(apps.follow([window(1, "odd", Some(9))].into_iter()));
     assert_eq!(apps.take_asks(), [(1, 9)]);
     assert!(apps.set_process(1, 9, process("/bin/other")));
-    assert!(!apps.follow([(1, "odd", Some(9))].into_iter()));
+    assert!(!apps.follow([window(1, "odd", Some(9))].into_iter()));
     assert_eq!(shown(&apps), "?.");
     // What closes is forgotten.
     apps.follow([].into_iter());
@@ -294,7 +309,7 @@ fn a_process_tells_whose_window_it_is() {
 #[test]
 fn a_process_is_not_asked_for_when_the_app_id_is_enough() {
     let mut apps = apps("A", "");
-    apps.follow([(1, "A", Some(7)), (2, "odd", None)].into_iter());
+    apps.follow([window(1, "A", Some(7)), window(2, "odd", None)].into_iter());
     assert!(apps.take_asks().is_empty());
 }
 
@@ -341,4 +356,144 @@ fn a_group_has_the_dot_of_its_apps() {
     assert!(open(&mut apps, &["Z"]));
     assert_eq!(shown(&apps), "Ag.");
     assert!(!open(&mut apps, &["Z", "Y"]));
+}
+
+/// Each with its app ID, whether it is on the desktop that is shown, and its
+/// outputs.
+fn open_at(apps: &mut Apps, windows: &[(&str, bool, &[&str])]) -> bool {
+    let named = |outputs: &[&str]| -> Vec<String> {
+        outputs.iter().map(|&output| output.to_owned()).collect()
+    };
+    let outputs: Vec<_> = windows.iter().map(|window| named(window.2)).collect();
+    let windows = windows.iter().zip(&outputs).zip(1..);
+    apps.follow(windows.map(|((&(app_id, here, _), outputs), number)| Open {
+        here,
+        outputs,
+        ..window(number, app_id, None)
+    }))
+}
+
+fn with(config: Config) -> Apps {
+    let mut apps = start(&config);
+    apps.set_catalog(all());
+    apps
+}
+
+#[test]
+fn windows_on_other_desktops_are_left_out_but_not_closed() {
+    let mut apps = apps("Ag", "E");
+    let at = |here| [("A", here, &[][..]), ("C", here, &[]), ("Y", here, &[])];
+    assert!(open_at(&mut apps, &at(true)));
+    assert_eq!(shown(&apps), "A.g.|C.|E");
+    let (lists, icons, names) = (apps.lists(), apps.icons(), apps.names());
+    assert!(open_at(&mut apps, &at(false)));
+    assert_eq!(shown(&apps), "Ag|E");
+    // Nothing to save, and nothing to draw when the user comes back.
+    assert_eq!(apps.lists(), lists);
+    assert_eq!((apps.icons(), apps.names()), (icons, names));
+    assert!(!open_at(&mut apps, &at(false)));
+    // What closes there is closed.
+    assert!(open_at(&mut apps, &at(false)[..1]));
+    assert_eq!(shown(&apps), "Ag|CE");
+    assert_eq!(apps.lists().recent, ["C", "E"]);
+}
+
+#[test]
+fn one_window_here_is_enough() {
+    let mut apps = apps("Ag", "");
+    let windows: [(&str, bool, &[&str]); 5] = [
+        ("C", false, &[]),
+        ("Z", false, &[]),
+        ("C", true, &[]),
+        ("Y", true, &[]),
+        ("D", false, &[]),
+    ];
+    open_at(&mut apps, &windows);
+    assert_eq!(shown(&apps), "Ag.|C.");
+}
+
+#[test]
+fn the_settings_bring_in_the_windows_on_other_desktops() {
+    let mut apps = with(Config {
+        show_other_workspaces: true,
+        ..config("A", "")
+    });
+    open_at(&mut apps, &[("A", false, &[]), ("C", false, &[])]);
+    assert_eq!(shown(&apps), "A.|C.");
+}
+
+#[test]
+fn a_pinned_app_without_its_program_is_only_there_for_a_window_that_is_shown() {
+    let mut apps = apps("Aa", "");
+    open_at(&mut apps, &[("a", false, &[])]);
+    assert_eq!(shown(&apps), "A");
+    open_at(&mut apps, &[("a", true, &[])]);
+    assert_eq!(shown(&apps), "Aa.");
+}
+
+#[test]
+fn every_output_has_its_own_windows_if_the_settings_say_so() {
+    let windows: [(&str, bool, &[&str]); 6] = [
+        ("A", true, &["one"]),
+        ("C", true, &["two"]),
+        ("Z", true, &["two"]),
+        ("D", true, &["one", "two"]),
+        ("E", true, &[]),
+        ("B", false, &["one"]),
+    ];
+    let mut apps = with(config("Ag", "B"));
+    open_at(&mut apps, &windows);
+    for output in [None, Some("one"), Some("two"), Some("three")] {
+        assert_eq!(shown_on(&apps, output), "A.g.|C.D.E.");
+    }
+    let mut apps = with(Config {
+        dock_apps: DockApps::Display,
+        ..config("Ag", "B")
+    });
+    assert_eq!(shown_on(&apps, Some("one")), "Ag|B");
+    assert!(open_at(&mut apps, &windows));
+    // Nobody knows where the dock is.
+    assert_eq!(shown_on(&apps, None), "A.g.|C.D.E.");
+    assert_eq!(shown_on(&apps, Some("one")), "A.g|D.E.");
+    assert_eq!(shown_on(&apps, Some("two")), "Ag.|C.D.E.");
+    assert_eq!(shown_on(&apps, Some("three")), "Ag|E.");
+    assert!(!open_at(&mut apps, &windows));
+    // A window on another output is news, and closes nothing.
+    let lists = apps.lists();
+    let mut moved = windows;
+    moved[1].2 = &["one"];
+    assert!(open_at(&mut apps, &moved));
+    assert_eq!(shown_on(&apps, Some("one")), "A.g|C.D.E.");
+    assert_eq!(shown_on(&apps, Some("two")), "Ag.|D.E.");
+    assert_eq!(apps.lists(), lists);
+}
+
+#[test]
+fn a_window_that_no_dock_shows_changes_nothing_when_it_moves() {
+    let mut apps = with(Config {
+        dock_apps: DockApps::Display,
+        ..config("A", "")
+    });
+    // On another desktop, and one of an app that is on every output anyway.
+    let at = |output| {
+        [
+            ("C", false, output),
+            ("D", true, &[][..]),
+            ("D", true, output),
+        ]
+    };
+    assert!(open_at(&mut apps, &at(&["one"])));
+    assert!(!open_at(&mut apps, &at(&["two"])));
+    assert_eq!(shown_on(&apps, Some("two")), "A|D.");
+}
+
+#[test]
+fn a_dock_with_nothing_but_windows_elsewhere_has_the_room_of_one_icon() {
+    let mut apps = with(Config {
+        dock_apps: DockApps::Display,
+        ..Config::default()
+    });
+    open_at(&mut apps, &[("A", true, &["one"])]);
+    assert_eq!(shown_on(&apps, Some("one")), "A.");
+    assert_eq!(shown_on(&apps, Some("two")), "g");
 }

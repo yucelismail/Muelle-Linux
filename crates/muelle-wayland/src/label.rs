@@ -45,6 +45,8 @@ const MOST_BUFFERS: usize = 3;
 /// A buffer to fill, every pixel of it. All in pixels.
 #[derive(Debug)]
 pub struct LabelCanvas<'a> {
+    /// As in `Canvas`.
+    pub output: Option<&'a str>,
     pub pixels: &'a mut [u8],
     pub width: u32,
     pub height: u32,
@@ -63,9 +65,10 @@ pub struct LabelCanvas<'a> {
 
 /// Whoever knows the names and draws them.
 pub trait Labels {
-    /// How large the plate is, in pixels, at a scale in 120ths. `None` while
-    /// there is nothing to show; `Shell::relabel` tells when that changes.
-    fn plate(&mut self, item: usize, scale: u32) -> Option<(u32, u32)>;
+    /// How large the plate is, in pixels, at a scale in 120ths, for an item of
+    /// the dock on this output (as in `Canvas`). `None` while there is nothing
+    /// to show; `Shell::relabel` tells when that changes.
+    fn plate(&mut self, output: Option<&str>, item: usize, scale: u32) -> Option<(u32, u32)>;
 
     fn draw(&mut self, canvas: LabelCanvas<'_>);
 }
@@ -186,6 +189,7 @@ impl Shown {
 
 /// What a label is drawn with.
 pub(crate) struct Tools<'a> {
+    pub output: Option<&'a str>,
     pub shm: &'a Shm,
     pub format: PixelFormat,
     pub labels: &'a mut dyn Labels,
@@ -301,6 +305,7 @@ impl Label {
             .create_buffer(columns, rows, columns * 4, tools.format.shm())
             .map_err(|error| error.to_string())?;
         tools.labels.draw(LabelCanvas {
+            output: tools.output,
             pixels,
             width,
             height,

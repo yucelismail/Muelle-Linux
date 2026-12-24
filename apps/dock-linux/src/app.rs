@@ -25,7 +25,7 @@ use muelle_wayland::{
 use muelle_xdg::{BaseDirs, IconDirs, Locale};
 
 use crate::{
-    apps::{Apps, Slot},
+    apps::{Apps, Open, Slot},
     icon::{gallery::Gallery, process},
     label::{
         self, Text,
@@ -123,12 +123,15 @@ fn show(event_loop: &mut EventLoop<'static, Shell>, signals: Signals) -> Result<
         appearance,
         desktop: Rc::clone(&desktop),
     };
+    let other_desktops = config.show_other_workspaces;
+    let items_by_output = live.apps.borrow().differ_by_output();
     let options = Options {
         every_output: config.dock_all_displays,
         placement: {
             let live = Rc::clone(&live);
-            Box::new(move |output| placement(&config, live.apps.borrow().list(), output))
+            Box::new(move |output| placement(&config, live.apps.borrow().list(output), output))
         },
+        items_by_output,
         draw: if plain() {
             Box::new(move |canvas| draw_plain(canvas, desktop.look(appearance).light))
         } else {
@@ -141,7 +144,8 @@ fn show(event_loop: &mut EventLoop<'static, Shell>, signals: Signals) -> Result<
             }
             // Nothing else about them is shown yet.
             let shown = [&news.opened, &news.closed, &news.changed];
-            shown.iter().any(|ids| !ids.is_empty()) && live.follow(windows)
+            let shown = shown.iter().any(|ids| !ids.is_empty());
+            (shown || (news.desktop && !other_desktops)) && live.follow(windows)
         }),
         hold: follows.then_some(THEME_WAIT),
         log: log::line,
@@ -240,9 +244,14 @@ impl Live {
     /// Takes the open windows. Returns whether the docks have other items
     /// now; they are then to be arranged anew before anything is drawn.
     fn follow(self: &Rc<Self>, windows: &Windows) -> bool {
-        let windows = windows.iter();
-        let windows = windows.map(|(id, window)| (id.number(), window.app_id.as_str(), window.pid));
-        let changed = self.apps.borrow_mut().follow(windows);
+        let open = windows.iter().map(|(id, window)| Open {
+            number: id.number(),
+            app_id: &window.app_id,
+            pid: window.pid,
+            here: windows.is_here(window),
+            outputs: &window.outputs,
+        });
+        let changed = self.apps.borrow_mut().follow(open);
         let asks = self.apps.borrow_mut().take_asks();
         let mut worker = self.worker.borrow_mut();
         worker.ask(asks);
@@ -363,9 +372,15 @@ struct Names {
 }
 
 impl Names {
-    fn with<T>(&self, item: usize, scale: u32, use_it: impl FnOnce(&Text) -> T) -> Option<T> {
+    fn with<T>(
+        &self,
+        output: Option<&str>,
+        item: usize,
+        scale: u32,
+        use_it: impl FnOnce(&Text) -> T,
+    ) -> Option<T> {
         let apps = self.live.apps.borrow();
-        let Slot::App { name, .. } = apps.list().get(item)? else {
+        let Slot::App { name, .. } = apps.list(output).get(item)? else {
             return None;
         };
         self.live.store.borrow().text(name, scale).map(use_it)
@@ -373,9 +388,9 @@ impl Names {
 }
 
 impl Labels for Names {
-    fn plate(&mut self, item: usize, scale: u32) -> Option<(u32, u32)> {
-        let (width, height) =
-            self.with(item, scale, |text| pill::plate(text, scale as f32 / 120.0))?;
+    fn plate(&mut self, output: Option<&str>, item: usize, scale: u32) -> Option<(u32, u32)> {
+        let plate = |text: &Text| pill::plate(text, scale as f32 / 120.0);
+        let (width, height) = self.with(output, item, scale, plate)?;
         Some((u32::try_from(width).ok()?, u32::try_from(height).ok()?))
     }
 
@@ -390,7 +405,7 @@ impl Labels for Names {
             scale: canvas.scale as f32 / 120.0,
             order: order(canvas.order),
         };
-        self.with(canvas.item, canvas.scale, |text| {
+        self.with(canvas.output, canvas.item, canvas.scale, |text| {
             pill.draw(canvas.pixels, text, colors);
         });
     }
@@ -476,7 +491,8 @@ fn drawing(appearance: Appearance, desktop: Rc<Desktop>, live: Rc<Live>) -> Draw
             store.start_next();
         }
         let apps = live.apps.borrow();
-        for (index, (&(_, place), slot)) in canvas.items.iter().zip(apps.list()).enumerate() {
+        let slots = apps.list(canvas.output);
+        for (index, (&(_, place), slot)) in canvas.items.iter().zip(slots).enumerate() {
             if *slot != Slot::Separator {
                 let place = Place {
                     x: place.x,
@@ -728,6 +744,7 @@ mod tests {
         };
         let mut pixels = vec![0xA5; 200 * 170 * 4];
         let radius = draw(Canvas {
+            output: None,
             pixels: &mut pixels,
             width: 200,
             height: 170,

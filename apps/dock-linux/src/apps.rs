@@ -3,12 +3,12 @@
 //! made here, so that a place and its picture cannot drift apart.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     ffi::OsStr,
     sync::Arc,
 };
 
-use muelle_config::{Config, DockGroup};
+use muelle_config::{Config, DockApps, DockGroup};
 use muelle_core::roster::{Group, MAX_RECENT, Roster, is_group_id, is_separator_id};
 use muelle_xdg::{AppMatcher, DesktopEntry, matcher};
 
@@ -190,8 +190,49 @@ struct Origin {
     process: Option<Process>,
 }
 
-/// An open window: its number, app ID and process.
-pub type Open<'a> = (u64, &'a str, Option<u32>);
+/// An open window.
+#[derive(Clone, Copy, Debug)]
+pub struct Open<'a> {
+    pub number: u64,
+    pub app_id: &'a str,
+    pub pid: Option<u32>,
+    /// On the virtual desktop that is shown, as far as that is known.
+    pub here: bool,
+    /// The names of the outputs it is on; none if that is not known.
+    pub outputs: &'a [String],
+}
+
+/// An open window whose app has been found.
+struct Owned<'a> {
+    app: String,
+    here: bool,
+    outputs: &'a [String],
+}
+
+impl Owned<'_> {
+    /// `None` is an output whose name no window tells. A window that is on no
+    /// known output is on every one, or it would be in no dock.
+    fn is_on(&self, output: Option<&str>) -> bool {
+        self.outputs.is_empty()
+            || output.is_some_and(|output| self.outputs.iter().any(|on| on == output))
+    }
+}
+
+/// The lists for the docks. None is ever empty.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Shown {
+    /// With the windows that the settings leave out. No dock has this one, but
+    /// the pictures for it are kept: whoever goes to another desktop and back
+    /// does not wait for them.
+    whole: Vec<Slot>,
+    /// For a dock of which nobody knows the output, and for all docks if they
+    /// are not to differ.
+    anywhere: Vec<Slot>,
+    /// For the outputs whose windows make a difference, and for the others.
+    /// Only if the docks are to differ.
+    outputs: BTreeMap<String, Vec<Slot>>,
+    others: Option<Vec<Slot>>,
+}
 
 pub struct Apps {
     roster: Roster,
@@ -202,7 +243,11 @@ pub struct Apps {
     asks: Vec<(u64, u32)>,
     show_recents: bool,
     separate_pinned: bool,
-    list: Vec<Slot>,
+    /// Also the windows on virtual desktops that are not shown.
+    other_desktops: bool,
+    /// Each dock has only the windows on its output.
+    by_output: bool,
+    shown: Shown,
 }
 
 impl Apps {
@@ -218,9 +263,11 @@ impl Apps {
             asks: Vec::new(),
             show_recents: config.show_recents,
             separate_pinned: config.separate_pinned,
-            list: Vec::new(),
+            other_desktops: config.show_other_workspaces,
+            by_output: config.dock_apps == DockApps::Display,
+            shown: Shown::default(),
         };
-        apps.list = apps.listed();
+        apps.shown = apps.arranged(&[]);
         apps
     }
 
@@ -275,14 +322,25 @@ impl Apps {
     }
 
     /// Takes every open window, in the order in which they opened. Returns
-    /// whether the list is another one.
+    /// whether any list is another one.
+    ///
+    /// An app is open and does not become a last used one as long as it has a
+    /// window anywhere: going to another desktop closes nothing, and is not to
+    /// be saved. Only then the settings leave windows out. (On Windows an app
+    /// whose windows are all on other desktops counts as closed.)
     pub fn follow<'a>(&mut self, windows: impl Iterator<Item = Open<'a>>) -> bool {
         let Some(matcher) = &self.catalog.matcher else {
             return false;
         };
         let mut before = std::mem::take(&mut self.origins);
-        let mut owners: Vec<String> = Vec::new();
-        for (number, app_id, pid) in windows {
+        let mut owners: Vec<Owned<'a>> = Vec::new();
+        for open in windows {
+            let Open {
+                number,
+                app_id,
+                pid,
+                ..
+            } = open;
             let window = matcher::Window {
                 app_id,
                 ..matcher::Window::default()
@@ -303,27 +361,31 @@ impl Apps {
                 });
                 self.origins.insert(number, origin);
             }
-            owners.push(found.map_or_else(
-                || Catalog::made_up(number, app_id),
-                |found| found.id.to_owned(),
-            ));
+            owners.push(Owned {
+                app: found.map_or_else(
+                    || Catalog::made_up(number, app_id),
+                    |found| found.id.to_owned(),
+                ),
+                here: open.here || self.other_desktops,
+                outputs: open.outputs,
+            });
         }
         self.make_room(&owners);
         let catalog = &self.catalog;
         self.roster
-            .sync_with_recent(owners.iter().map(String::as_str), |id| {
+            .sync_with_recent(owners.iter().map(|owner| owner.app.as_str()), |id| {
                 catalog.remembers(id)
             });
-        let list = self.listed();
-        let changed = self.list != list;
-        self.list = list;
+        let shown = self.arranged(&owners);
+        let changed = self.shown != shown;
+        self.shown = shown;
         changed
     }
 
     /// Forgets last used apps that are no longer installed, but only as many
     /// as those that close now push out: they go before any that is shown.
-    fn make_room(&mut self, owners: &[String]) {
-        let is_open = |id: &str| owners.iter().any(|owner| owner == id);
+    fn make_room(&mut self, owners: &[Owned<'_>]) {
+        let is_open = |id: &str| owners.iter().any(|owner| owner.app == id);
         let closed = self.roster.apps().into_iter().filter(|app| {
             app.running
                 && !self.roster.is_pinned(&app.id)
@@ -340,22 +402,29 @@ impl Apps {
         }
     }
 
-    /// Never empty.
-    pub fn list(&self) -> &[Slot] {
-        &self.list
+    /// Whether the docks on two outputs may have different lists.
+    pub const fn differ_by_output(&self) -> bool {
+        self.by_output
     }
 
-    /// The icons in the list, each once.
+    /// What the dock on this output has. Never empty.
+    pub fn list(&self, output: Option<&str>) -> &[Slot] {
+        let shown = &self.shown;
+        let own = |output| shown.outputs.get(output).or(shown.others.as_ref());
+        output.and_then(own).unwrap_or(&shown.anywhere)
+    }
+
+    /// The icons of all apps that are or may soon be in a dock, each once.
     pub fn icons(&self) -> Vec<Arc<str>> {
-        once(self.list.iter().filter_map(|slot| match slot {
+        once(self.shown.whole.iter().filter_map(|slot| match slot {
             Slot::App { icon, .. } => icon.as_ref(),
             _ => None,
         }))
     }
 
-    /// The names in the list, each once.
+    /// Their names, each once.
     pub fn names(&self) -> Vec<Arc<str>> {
-        once(self.list.iter().filter_map(|slot| match slot {
+        once(self.shown.whole.iter().filter_map(|slot| match slot {
             Slot::App { name, .. } if !name.is_empty() => Some(name),
             _ => None,
         }))
@@ -374,9 +443,33 @@ impl Apps {
         hidden
     }
 
+    fn arranged(&self, windows: &[Owned<'_>]) -> Shown {
+        let here = || windows.iter().filter(|window| window.here);
+        let on = |output| self.listed(here().filter(|window| window.is_on(output)));
+        let others = self.by_output.then(|| on(None));
+        let mut outputs = BTreeMap::new();
+        if self.by_output {
+            for output in here().flat_map(|window| window.outputs) {
+                if !outputs.contains_key(output) {
+                    outputs.insert(output.clone(), on(Some(output)));
+                }
+            }
+            // What makes no difference to a dock is not to have it drawn.
+            outputs.retain(|_, list| Some(&*list) != others.as_ref());
+        }
+        Shown {
+            whole: self.listed(windows.iter()),
+            anywhere: self.listed(here()),
+            outputs,
+            others,
+        }
+    }
+
     /// The order of `current_entries` in `apps/dock/src/app/rendering.rs`:
-    /// what is pinned, what else is open, what was open last.
-    fn listed(&self) -> Vec<Slot> {
+    /// what is pinned, what else is open, what was open last. Only these
+    /// windows count, as in `filter_entries` of `apps/dock/src/app/display_apps.rs`.
+    fn listed<'a>(&self, windows: impl Iterator<Item = &'a Owned<'a>>) -> Vec<Slot> {
+        let open: HashSet<&str> = windows.map(|window| window.app.as_str()).collect();
         let mut list = Vec::new();
         let pinned = self.roster.pinned().len();
         for (index, app) in self.roster.apps().iter().enumerate() {
@@ -385,12 +478,16 @@ impl Apps {
             }
             let slot = if is_separator_id(&app.id) {
                 Some(Slot::Separator)
-            } else if self.roster.is_group(&app.id) {
-                Some(Slot::Box {
-                    running: app.running,
-                })
+            } else if let Some(group) = self.roster.group(&app.id) {
+                let running = group.apps.iter().any(|app| open.contains(app.as_str()));
+                Some(Slot::Box { running })
             } else {
-                self.catalog.slot(&app.id, app.running)
+                let running = open.contains(app.id.as_str());
+                // One that is not pinned is only there for its windows.
+                let has_place = running || index < pinned;
+                has_place
+                    .then(|| self.catalog.slot(&app.id, running))
+                    .flatten()
             };
             list.extend(slot);
         }
