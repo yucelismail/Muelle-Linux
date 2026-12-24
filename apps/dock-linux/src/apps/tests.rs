@@ -290,9 +290,9 @@ fn a_process_tells_whose_window_it_is() {
     assert!(!apps.follow(one.into_iter()));
     assert!(apps.take_asks().is_empty());
     // Of another process, or of a window that is not there.
-    assert!(!apps.set_process(1, 8, process("/bin/program")));
-    assert!(!apps.set_process(2, 7, process("/bin/program")));
-    assert!(apps.set_process(1, 7, process("/bin/program")));
+    assert!(!apps.set_process(1, 8, Some(process("/bin/program"))));
+    assert!(!apps.set_process(2, 7, Some(process("/bin/program"))));
+    assert!(apps.set_process(1, 7, Some(process("/bin/program"))));
     assert!(apps.follow(one.into_iter()));
     assert_eq!(shown(&apps), "P.");
     // It is still known when the installed apps are read again.
@@ -302,12 +302,12 @@ fn a_process_tells_whose_window_it_is() {
     // Another process, then none that is any app's.
     assert!(apps.follow([window(1, "odd", Some(9))].into_iter()));
     assert_eq!(apps.take_asks(), [(1, 9)]);
-    assert!(apps.set_process(1, 9, process("/bin/other")));
+    assert!(apps.set_process(1, 9, Some(process("/bin/other"))));
     assert!(!apps.follow([window(1, "odd", Some(9))].into_iter()));
     assert_eq!(shown(&apps), "?.");
     // What closes is forgotten.
     apps.follow([].into_iter());
-    assert!(!apps.set_process(1, 9, process("/bin/program")));
+    assert!(!apps.set_process(1, 9, Some(process("/bin/program"))));
 }
 
 #[test]
@@ -522,17 +522,17 @@ fn an_app_can_be_started_and_a_window_of_no_app_cannot() {
 }
 
 #[test]
-fn the_newest_window_counts_wherever_it_is() {
+fn new_windows_are_told_wherever_they_are() {
     let mut apps = apps("A", "");
-    assert_eq!(apps.newest_window_of("A"), 0);
+    assert_eq!(apps.window_after("A", 0), None);
     open_at(
         &mut apps,
         &[("A", true, &[]), ("B", true, &[]), ("A", false, &["DP-9"])],
     );
-    assert_eq!(apps.newest_window_of("A"), 3);
-    assert_eq!(apps.newest_window_of("B"), 2);
-    open_at(&mut apps, &[("A", true, &[])]);
-    assert_eq!(apps.newest_window_of("A"), 1);
+    assert_eq!(apps.window_after("A", 0), Some(1));
+    assert_eq!(apps.window_after("A", 1), Some(3));
+    assert_eq!(apps.window_after("A", 3), None);
+    assert_eq!(apps.window_after("B", 0), Some(2));
 }
 
 #[test]
@@ -541,12 +541,12 @@ fn while_a_process_is_looked_up_any_app_may_be_open() {
     let start = Instant::now();
     apps.follow([window(1, "nobody", Some(7))].into_iter());
     assert!(!apps.knows_windows(Instant::now()));
-    // One that cannot be read does not keep the clicks away for good.
+    // The answer may take long.
     assert!(apps.knows_windows(start + ANSWERED_WITHIN * 2));
-    let nothing = Process {
-        exe: "/nowhere".into(),
-        args: Vec::new(),
-    };
-    apps.set_process(1, 7, nothing);
+    // One that cannot be read is an answer too, and is not asked for again.
+    assert!(!apps.set_process(1, 7, None));
     assert!(apps.knows_windows(Instant::now()));
+    apps.take_asks();
+    apps.follow([window(1, "nobody", Some(7))].into_iter());
+    assert!(apps.knows_windows(Instant::now()) && apps.take_asks().is_empty());
 }

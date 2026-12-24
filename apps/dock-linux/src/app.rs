@@ -278,8 +278,8 @@ impl Live {
         });
         let changed = self.apps.borrow_mut().follow(open);
         let apps = self.apps.borrow();
-        let newest = |app: &str| apps.newest_window_of(app);
-        self.launches.borrow_mut().follow(newest, Instant::now());
+        let next = |app: &str, after| apps.window_after(app, after);
+        self.launches.borrow_mut().follow(next, Instant::now());
         drop(apps);
         let asks = self.apps.borrow_mut().take_asks();
         let mut worker = self.worker.borrow_mut();

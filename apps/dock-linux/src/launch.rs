@@ -51,8 +51,11 @@ struct Launch {
     app: Key,
     since: Instant,
     /// The newest window of all at that time. An older one may turn out to be
-    /// the app's only later, and is not the one that it opens.
+    /// the app's only later, and is not the one that it opens. Nor is one that
+    /// an earlier launch has opened, which then stands here.
     window: u64,
+    /// An earlier launch of the app has opened its window meanwhile.
+    is_another: bool,
 }
 
 /// The apps that are being started and have no new window yet.
@@ -75,14 +78,16 @@ impl Launches {
             app: Key::clone(app),
             since: now,
             window,
+            is_another: false,
         });
         self.count
     }
 
-    /// Whether the app is on its way.
+    /// Whether the app is on its way, and not only one more window of it.
     pub fn has(&mut self, app: &str, now: Instant) -> bool {
         self.forget_old(now);
-        self.under_way.iter().any(|launch| &*launch.app == app)
+        let mut launches = self.under_way.iter();
+        launches.any(|launch| &*launch.app == app && !launch.is_another)
     }
 
     /// It does not start: the next click tries again.
@@ -96,13 +101,25 @@ impl Launches {
         self.come.iter().any(|(come, _)| &**come == app)
     }
 
-    /// Those with a new window are there. `newest` tells the number of an
-    /// app's newest window.
-    pub fn follow(&mut self, newest: impl Fn(&str) -> u64, now: Instant) {
+    /// Those with a new window are there: each window ends one launch, the
+    /// oldest first. `next` tells the number of an app's first window after the
+    /// one with this number.
+    pub fn follow(&mut self, next: impl Fn(&str, u64) -> Option<u64>, now: Instant) {
         self.forget_old(now);
-        let there = |launch: &mut Launch| newest(&launch.app) > launch.window;
-        for launch in self.under_way.extract_if(.., there) {
-            self.come.push((launch.app, now));
+        let mut index = 0;
+        while let Some(launch) = self.under_way.get(index) {
+            let Some(window) = next(&launch.app, launch.window) else {
+                index += 1;
+                continue;
+            };
+            let app = self.under_way.remove(index).app;
+            for later in &mut self.under_way[index..] {
+                if later.app == app {
+                    later.window = later.window.max(window);
+                    later.is_another = true;
+                }
+            }
+            self.come.push((app, now));
         }
     }
 
@@ -258,6 +275,16 @@ mod tests {
         assert_eq!(command(""), None);
     }
 
+    /// For `follow`: the open windows with their apps.
+    fn windows(all: &[(&str, u64)]) -> impl Fn(&str, u64) -> Option<u64> {
+        move |app, after| {
+            let own = all.iter().filter(|(owner, _)| *owner == app);
+            own.map(|&(_, window)| window)
+                .filter(|&window| window > after)
+                .min()
+        }
+    }
+
     #[test]
     fn a_launch_ends_with_a_new_window_or_a_failure_or_after_a_while() {
         let start = Instant::now();
@@ -271,14 +298,14 @@ mod tests {
         // An older window of the app is not the new one, nor is another's.
         launches.begin(&a, 3, start);
         launches.begin(&b, 0, start);
-        launches.follow(|app| if app == "a" { 3 } else { 0 }, start);
+        launches.follow(windows(&[("a", 3)]), start);
         assert!(launches.has("a", start) && launches.has("b", start));
-        launches.follow(|app| if app == "a" { 4 } else { 0 }, start);
+        launches.follow(windows(&[("a", 3), ("a", 4)]), start);
         assert!(!launches.has("a", start) && launches.has("b", start));
 
         // The failure of one that is over does not end the next one.
         let old = launches.begin(&a, 4, start);
-        launches.follow(|_| 5, start);
+        launches.follow(windows(&[("a", 5)]), start);
         launches.begin(&a, 5, start);
         launches.failed(old);
         assert!(launches.has("a", start));
@@ -297,14 +324,39 @@ mod tests {
         assert!(!launches.has_just_come("a", start));
         // However long the app took.
         let come = start + Duration::from_secs(4);
-        launches.follow(|_| 1, come);
+        launches.follow(windows(&[("a", 1)]), come);
         let soon = come + Duration::from_millis(499);
         assert!(launches.has_just_come("a", soon) && !launches.has_just_come("b", soon));
         // More news of windows does not make it any newer.
-        launches.follow(|_| 1, soon);
+        launches.follow(windows(&[("a", 1)]), soon);
         assert!(!launches.has_just_come("a", come + NEW_FOR));
         // Windows that nobody asked the dock for are ordinary ones.
-        launches.follow(|_| 2, soon);
+        launches.follow(windows(&[("a", 1), ("a", 2)]), soon);
         assert!(!launches.has_just_come("a", come + NEW_FOR));
+    }
+
+    #[test]
+    fn each_new_window_is_that_of_one_launch() {
+        let start = Instant::now();
+        let app = Key::from("a");
+        let mut launches = Launches::default();
+        launches.begin(&app, 0, start);
+        launches.begin(&app, 0, start);
+        launches.follow(windows(&[("a", 1)]), start);
+        // The second one is still to come, but the app is there: once its
+        // window is closed, a click starts it again.
+        assert!(launches.has_just_come("a", start) && !launches.has("a", start));
+        let later = start + Duration::from_secs(2);
+        launches.follow(windows(&[("a", 1)]), later);
+        assert!(!launches.has_just_come("a", later), "the same window");
+        launches.follow(windows(&[("a", 1), ("a", 2)]), later);
+        assert!(launches.has_just_come("a", later));
+
+        // Both at once.
+        let end = later + NEW_FOR;
+        launches.begin(&app, 2, end);
+        launches.begin(&app, 2, end);
+        launches.follow(windows(&[("a", 3), ("a", 4)]), end);
+        assert!(launches.under_way.is_empty());
     }
 }

@@ -30,7 +30,7 @@ W=1280 H=720
 
 # The app that is started. It writes down how, waits as long as `delay` says,
 # and then opens a window whose name is its app ID and the count of starts.
-STARTS=$WORK/starts PROGRAM="$WORK/a program"
+STARTS=$WORK/starts.log PROGRAM="$WORK/a program"
 : >"$STARTS"
 echo 0 >"$WORK/delay"
 cat >"$PROGRAM" <<APP

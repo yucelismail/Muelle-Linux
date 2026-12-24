@@ -331,10 +331,13 @@ fn apps_that_come_and_processes_are_told() -> TestResult {
     });
     assert_eq!(apps, Some(2));
     let windows = all.iter().filter_map(|news| match news {
-        News::Process(window, pid, process) => Some((*window, *pid, process.exe.is_absolute())),
+        News::Process(window, pid, process) => {
+            let exe = process.as_ref().map(|process| process.exe.is_absolute());
+            Some((*window, *pid, exe))
+        }
         _ => None,
     });
-    let expected = [(5, std::process::id(), true)];
+    let expected = [(5, std::process::id(), Some(true)), (6, u32::MAX, None)];
     assert_eq!(windows.collect::<Vec<_>>(), expected);
     Ok(())
 }
