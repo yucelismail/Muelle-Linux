@@ -271,6 +271,28 @@ fn a_thread_that_hangs_does_not_hold_the_end() -> TestResult {
     Ok(())
 }
 
+/// It may have been left behind, with older lists than the end has saved.
+#[test]
+fn a_thread_that_is_told_to_end_saves_nothing() -> TestResult {
+    let scratch = Scratch::new("late")?;
+    scratch.write("{}")?;
+    let worker = scratch.worker()?;
+    let work = |stopped| Work {
+        context: worker.context.clone(),
+        asks: Vec::new(),
+        save: Some(recent("old")),
+        scan: None,
+        stop: Arc::new(AtomicBool::new(stopped)),
+        sender: worker.sender.clone(),
+        ping: worker.ping.clone(),
+    };
+    work(true).run();
+    assert_eq!(fs::read_to_string(scratch.settings())?, "{}");
+    work(false).run();
+    assert_eq!(scratch.saved()?.ok_or("no file")?.recent, ["old"]);
+    Ok(())
+}
+
 #[test]
 fn a_window_is_asked_about_once() -> TestResult {
     let mut worker = Scratch::new("asks")?.worker()?;

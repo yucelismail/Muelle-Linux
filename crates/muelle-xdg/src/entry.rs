@@ -8,7 +8,7 @@ use std::{
     collections::{HashMap, HashSet},
     env,
     ffi::{OsStr, OsString},
-    fs::{self, File},
+    fs,
     io::{self, Read},
     path::{Path, PathBuf},
 };
@@ -17,6 +17,7 @@ use thiserror::Error;
 
 use crate::{
     exec::{self, CommandLine, ExecError, Fields, Target},
+    files::open_regular,
     locale::{Locale, without_encoding},
 };
 
@@ -90,7 +91,7 @@ pub struct DesktopAction {
 impl DesktopEntry {
     pub fn read(path: &Path, locale: &Locale) -> Result<Self, EntryError> {
         let mut bytes = Vec::new();
-        File::open(path)?
+        open_regular(path)?
             .take(MAX_BYTES + 1)
             .read_to_end(&mut bytes)?;
         if bytes.len() as u64 > MAX_BYTES {

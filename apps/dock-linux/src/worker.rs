@@ -270,7 +270,7 @@ impl Worker {
             } else {
                 // It ends with the program. The lock of the settings keeps
                 // the two apart.
-                (self.context.log)("the installed apps are still being read");
+                (self.context.log)("the worker does not end; it is left behind");
             }
         }
         for message in self.messages.try_iter() {
@@ -296,7 +296,7 @@ struct Work {
     asks: Vec<(u64, u32)>,
     save: Option<Lists>,
     scan: Option<Scan>,
-    /// Ends all but the saving.
+    /// Nothing new is begun, not even a save.
     stop: Arc<AtomicBool>,
     sender: Sender<Message>,
     ping: Ping,
@@ -315,7 +315,9 @@ impl Work {
                 self.send(Message::News(News::Process(window, pid, process)));
             }
         }
+        // The end of the dock saves by itself, and may have newer ones.
         if let Some(lists) = self.save.take()
+            && !self.is_stopped()
             && self.context.save(&lists)
         {
             self.send(Message::Saved(lists));
@@ -358,6 +360,9 @@ impl Work {
         }
         let first = if scan.first {
             let pins = first::pins(dirs, &entries, path, current_desktop);
+            if self.is_stopped() {
+                return;
+            }
             self.context.start(pins)
         } else {
             None
