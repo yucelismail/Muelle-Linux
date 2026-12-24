@@ -181,8 +181,11 @@ expect_idle
 [[ $before == "$(requests)" ]] || fail "it tells more"
 
 begin "an app that closes stays as the last used one, and moves no icon"
+drawn=$(drawings)
 tell "close blue"
 expect false print "String(!!$(window blue))"
+# Its dot goes: the dock has heard of it.
+eventually grows || fail "the dock was not drawn without the dot"
 sleep 0.4
 is_at red $((RED - 44)) $ROW || fail "it is at $(icon red)"
 [[ $(requests) == "$before" ]] || fail "$(($(requests) - before)) requests for nothing"

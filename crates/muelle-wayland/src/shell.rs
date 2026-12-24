@@ -1010,6 +1010,11 @@ impl Shell {
                 self.rearrange();
             }
         }
+        if self.icons_due && !self.clicks.is_empty() {
+            // One may minimize a window that has just gone to another output.
+            self.name_docks();
+            self.tell_icons();
+        }
         for click in std::mem::take(&mut self.clicks) {
             (self.options.click)(&self.windows, &click);
         }
