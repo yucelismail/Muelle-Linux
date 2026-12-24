@@ -53,6 +53,8 @@ press_and_release() {
 click() { # app
   sleep 0.35
   over "$1"
+  # A click is for what is drawn: here the frame before may have a gap.
+  sleep 0.15
   press_and_release
 }
 # Slow enough for the first click to show, and far from 0.3 s.

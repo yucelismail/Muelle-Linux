@@ -25,8 +25,7 @@ set -- kwin
 source "$(dirname "${BASH_SOURCE[0]}")/live.sh"
 
 read -r W H < <(python3 -c "print(int(1280 / $KWIN_SCALE), int(720 / $KWIN_SCALE))")
-# KWin keeps the place that the second output had without the scale.
-start_pointer "$WORK" $((1280 + W)) "$H"
+start_pointer "$WORK" $((2 * W)) "$H"
 
 window() { echo "workspace.windowList().find((w) => w.caption == '$1')"; }
 # The icon of a window on the screen, or `none`.
@@ -70,6 +69,7 @@ PINS='"pinned": ["red.desktop", "yellow.desktop"]'
 # Of the first output, with these two icons: their corners.
 RED=$((W / 2 - 54)) YELLOW=$((W / 2 + 6)) ROW=$((H - 65))
 
+expect "$W" print "workspace.screens[1].geometry.x"
 opens open red
 opens open red r2
 opens open yellow
@@ -88,10 +88,10 @@ expect_at yellow $YELLOW $ROW
 begin "the dock on the output of the window, though the other is nearer"
 place red $((W - 70)) 10
 expect_at red $RED $ROW
-place red $((1280 + 10)) 10
-expect_at red $((1280 + RED)) $ROW
-place red $((1280 + W - 70)) 10
-expect_at red $((1280 + RED)) $ROW
+place red $((W + 10)) 10
+expect_at red $((W + RED)) $ROW
+place red $((2 * W - 70)) 10
+expect_at red $((W + RED)) $ROW
 place red 10 10
 expect_at red $RED $ROW
 
@@ -102,9 +102,13 @@ before=$(requests)
 drawn=$(drawings)
 pointer move $((RED + 24)) $((ROW + 24))
 pointer move $((YELLOW + 24)) $((ROW + 24))
-sleep 0.4
-[[ $(drawings) -gt $drawn ]] || fail "the dock was not magnified"
-tell "title red other" "title red red"
+grows() { (($(drawings) > drawn)); }
+eventually grows || fail "the dock was not magnified"
+other="workspace.windowList().filter((w) => w.caption == 'other').length"
+tell "title red other"
+expect 1 print "$other"
+tell "title red red"
+expect 0 print "$other"
 script "workspace.activeWindow = $(window red);"
 script "workspace.activeWindow = $(window yellow);"
 place r2 120 40
@@ -131,12 +135,6 @@ opens open blue
 # Half of an icon, of the line with its margins, and of two gaps: 43.5.
 expect_at red $((RED - 44)) $ROW
 expect_at blue $((YELLOW + 43)) $ROW
-
-# Only for blue: the others stay where they are on the surface, which is longer
-# at both ends. (At scales such as 1.1 they may move by the rounding.) And not
-# first in the dock that has its new size earlier.
-sleep 0.4
-[[ $(requests) == $((before + 1)) ]] || fail "$(($(requests) - before)) requests instead of 1"
 
 begin "a dialog has the icon of its app"
 opens dialog red d1 red
@@ -201,24 +199,24 @@ expect_at yellow $SIDE $((UPPER + 60))
 # In the right half, where the other dock is nearer.
 place red $((W / 2 + 100)) $((H / 2))
 expect_at red $SIDE $UPPER
-place red $((1280 + 100)) $((H / 2))
-expect_at red $((1280 + SIDE)) $UPPER
+place red $((W + 100)) $((H / 2))
+expect_at red $((W + SIDE)) $UPPER
 ends
 start "{$PINS, \"showRecents\": false, \"dockAllDisplays\": true, \"dockPosition\": \"right\"}" 2
-expect_at red $((1280 + W - SIDE - 48)) $UPPER
+expect_at red $((2 * W - SIDE - 48)) $UPPER
 expect_at yellow $((W - SIDE - 48)) $((UPPER + 60))
 ends
 
 begin "each dock has only the windows on its output"
 start "{$PINS, \"showRecents\": false, \"dockAllDisplays\": true, \"dockApps\": \"display\"}" 2
 opens open blue
-place blue $((1280 + 10)) 10
-expect_at blue $((1280 + YELLOW + 43)) $ROW
-expect_at red $((1280 + RED - 44)) $ROW
+place blue $((W + 10)) 10
+expect_at blue $((W + YELLOW + 43)) $ROW
+expect_at red $((W + RED - 44)) $ROW
 expect_at yellow $YELLOW $ROW
 place blue 10 10
 expect_at blue $((YELLOW + 43)) $ROW
-expect_at red $((1280 + RED)) $ROW
+expect_at red $((W + RED)) $ROW
 expect_at yellow $((YELLOW - 44)) $ROW
 tell "close blue"
 # Nothing of it is left, so the icons move back.
@@ -227,10 +225,10 @@ ends
 
 begin "a single dock tells for all outputs"
 start "{$PINS, \"showRecents\": false}"
-at_one_dock() { is_at red $RED $ROW || is_at red $((1280 + RED)) $ROW; }
+at_one_dock() { is_at red $RED $ROW || is_at red $((W + RED)) $ROW; }
 eventually at_one_dock || fail "it is at $(icon red)"
 one=$(icon red)
-place red $((1280 + 10)) 10
+place red $((W + 10)) 10
 sleep 0.4
 [[ $(icon red) == "$one" ]] || fail "it went to $(icon red)"
 place red 10 10

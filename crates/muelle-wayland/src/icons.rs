@@ -14,7 +14,8 @@ pub(crate) struct Teller<'a, S> {
     /// The connector name of its output, if known.
     pub output: Option<String>,
     /// Its items and where they are on the surface at rest. `None` while they
-    /// are about to change: then it keeps what it has told.
+    /// are about to change: then it keeps what it has told of the windows that
+    /// it still has.
     pub icons: Option<Vec<(&'a Key, Area)>>,
 }
 
@@ -48,24 +49,23 @@ impl<W: Copy + Eq + Hash, S: Clone + Eq + Hash> Told<W, S> {
                 let place = (dock.surface.clone(), is_near(window, dock), area);
                 all.entry(window).or_default().push(place);
             };
-            if let Some(icons) = &dock.icons {
-                let icons: HashMap<&str, Area> =
-                    icons.iter().map(|&(key, area)| (&**key, area)).collect();
-                windows_in(dock.output.as_deref(), &mut |key, window| {
-                    if let Some(&area) = icons.get(key) {
-                        add(window, area);
-                    }
-                });
-            } else {
-                let told = self.0.iter().filter(|((_, on), _)| *on == dock.surface);
-                told.for_each(|(&(window, _), &area)| add(window, area));
-            }
+            let icons = dock.icons.as_ref().map(|icons| {
+                let icons = icons.iter().map(|&(key, area)| (&**key, area));
+                icons.collect::<HashMap<&str, Area>>()
+            });
+            windows_in(dock.output.as_deref(), &mut |key, window| {
+                let area = match &icons {
+                    Some(icons) => icons.get(key),
+                    None => self.0.get(&(window, dock.surface.clone())),
+                };
+                if let Some(&area) = area {
+                    add(window, area);
+                }
+            });
         }
         let mut chosen = HashMap::new();
         for (window, places) in all {
-            // One that is about to change will tell: no other does meanwhile.
-            let waits = |dock: &Teller<'_, S>| dock.icons.is_none() && is_near(window, dock);
-            let any_near = places.iter().any(|(_, near, _)| *near) || docks.iter().any(waits);
+            let any_near = places.iter().any(|(_, near, _)| *near);
             for (surface, near, area) in places {
                 if near || !any_near {
                     chosen.insert((window, surface), area);
@@ -191,7 +191,7 @@ mod tests {
     }
 
     #[test]
-    fn a_dock_that_changes_keeps_its_places_and_stops_no_other() {
+    fn a_dock_that_changes_keeps_its_places_and_silences_no_other() {
         let a = &Key::from("a");
         // Window 1 is on `A`, 2 and 4 on `B`, 3 on `A` and not told of yet.
         let is_on = |window, output: &str| (window % 2 == 1) == (output == "A");
@@ -206,12 +206,20 @@ mod tests {
             (1..=4).for_each(|window| tell("a", window));
         };
         let places = told.places(&docks, all, is_on);
-        let expected = [((1, 10), area(0)), ((2, 20), area(9)), ((4, 20), area(9))];
+        let expected = [
+            ((1, 10), area(0)),
+            ((2, 20), area(9)),
+            ((3, 20), area(9)),
+            ((4, 20), area(9)),
+        ];
         assert_eq!(places, HashMap::from(expected));
         // Window 1 goes to `B` meanwhile.
         let places = told.places(&docks, |_, tell| tell("a", 1), |_, output| output == "B");
         assert_eq!(places.get(&(1, 20)), Some(&area(9)));
         assert_eq!(places.get(&(1, 10)), None);
+        // Or it closes, or goes to another desktop.
+        let places = told.places(&docks, |_, tell| tell("a", 2), is_on);
+        assert_eq!(places, HashMap::from([((2, 20), area(9))]));
     }
 
     #[test]

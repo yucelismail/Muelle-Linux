@@ -185,7 +185,9 @@ if [[ $KIND == kwin ]]; then
     kill "$ISO_LAST"
     wait "$ISO_LAST" || true
     rm -f "$ISO_RUNTIME"/muelle-kwin*
-    sed -i -E "s/\"scale\": [0-9.]+/\"scale\": $KWIN_SCALE/" "$WORK/home/kwinoutputconfig.json"
+    sed -i -E "s/\"scale\": [0-9.]+/\"scale\": $KWIN_SCALE/
+      # Next to the first output, which is now smaller.
+      s/\"x\": 1280/\"x\": $(python3 -c "print(int(1280 / $KWIN_SCALE))")/" "$WORK/home/kwinoutputconfig.json"
     start_kwin
   fi
   DISPLAY_SOCKET=$ISO_RUNTIME/muelle-kwin
