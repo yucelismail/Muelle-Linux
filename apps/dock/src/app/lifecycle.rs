@@ -67,7 +67,7 @@ use super::{
     events::{on_win_event, wndproc},
     feedback::query_bin_in_background,
     millis,
-    preferences::{load_config, roster_from, save_settings},
+    preferences::{load_config, roster_from},
     with_app, with_app_then,
 };
 
@@ -329,6 +329,7 @@ pub fn run() -> Result<()> {
             attention: Attention::default(),
             attention_enabled: status::taskbar_badges_enabled(),
             app_badges: None,
+            quiet: None,
             badge_counts: HashMap::new(),
             assets: HashMap::new(),
             assets_for: None,
@@ -420,16 +421,6 @@ pub fn run() -> Result<()> {
         // Replace any broken `shell:AppsFolder\Microsoft.Windows.Explorer` pin
         // imported before File Explorer was excluded from targetless shortcuts.
         app.migrate_legacy_explorer_pin();
-        // Apps uninstalled while Muelle was closed leave the dock.
-        muelle_shell::log::line("inicio: aplicaciones y anclajes");
-        if app.prune_missing_apps() {
-            save_settings(&app.roster, &app.config);
-        }
-        // Pins and unpins made on the Windows taskbar while Muelle was closed.
-        // Already pruned just above: resolving every pin again is slow at sign-in.
-        if let Err(error) = app.apply_taskbar_pins(false) {
-            eprintln!("muelle: apps fijadas de la barra de Windows: {error:#}");
-        }
         muelle_shell::log::line("inicio: composición inicial del Dock");
         app.sync().context("inicio: componer el Dock")?;
         // `sync` recomposes only when the list changes; run it unconditionally at startup.
@@ -543,6 +534,9 @@ pub fn run() -> Result<()> {
         // The day's greeting, or a new version's celebration; and again
         // after an unlock (see `on_session_change`).
         app.arm_welcome();
+        // Pins and unpins made on the Windows taskbar, and apps uninstalled,
+        // while Muelle was closed.
+        app.read_pins();
         let _ = WTSRegisterSessionNotification(input, NOTIFY_FOR_THIS_SESSION);
         APP.set(Some(app));
     }
