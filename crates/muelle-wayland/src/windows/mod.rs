@@ -146,6 +146,17 @@ impl Windows {
         self.model.is_here(window)
     }
 
+    /// The window whose dialog this one is.
+    pub fn parent(&self, id: WindowId) -> Option<WindowId> {
+        self.model.parent(id)
+    }
+
+    /// Whether the window has the keyboard, or a dialog of it that is not
+    /// among the windows here.
+    pub fn has_focus(&self, id: WindowId) -> bool {
+        self.model.has_focus(id)
+    }
+
     /// Brings the window to the front, also a minimized one.
     pub fn activate(&self, id: WindowId, seat: &WlSeat) {
         match self.handles.get(&id) {
@@ -155,7 +166,10 @@ impl Windows {
                 if self.get(id).is_some_and(|window| window.state.minimized) {
                     window.unset_minimized();
                 }
-                window.activate(seat);
+                // It may have been unplugged since the click.
+                if seat.is_alive() {
+                    window.activate(seat);
+                }
             }
             None => {}
         }

@@ -120,6 +120,10 @@ impl Dispatch2<ZwlrForeignToplevelHandleV1, Shell> for Which {
                     }
                 });
             }
+            Event::Parent { parent } => {
+                let which = parent.as_ref().and_then(|parent| parent.data::<Self>());
+                model.set_parent(id, which.and_then(|which| which.0.get().copied()));
+            }
             Event::Done => model.set_ready(id),
             Event::Closed => shell.windows.remove(id),
             _ => {}

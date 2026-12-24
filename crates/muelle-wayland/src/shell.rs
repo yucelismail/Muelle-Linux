@@ -61,6 +61,7 @@ use crate::{
     label::{self, Change, Label, Labels, Shown, Tools},
     pixels::PixelFormat,
     pointer::Pointers,
+    press::{Click, Key, Targets},
     retry::Retry,
     ring::Ring,
     scale::{Fractional, Scale},
@@ -115,12 +116,17 @@ pub struct Options {
     pub draw: Draw,
     pub labels: Box<dyn Labels>,
     pub windows: FollowWindows,
+    pub click: OnClick,
     /// The first drawing waits until [`Shell::release`], but no longer than
     /// this; everything else goes on meanwhile.
     pub hold: Option<Duration>,
     /// Receives one line of text per event worth keeping.
     pub log: fn(&str),
 }
+
+/// Told of a click once everything else that came with it is known: the list
+/// of windows is the newest one.
+pub type OnClick = Box<dyn FnMut(&Windows, &Click)>;
 
 /// The protocols for fractional scales, when the compositor has both.
 struct FractionalScales {
@@ -292,6 +298,8 @@ struct Dock {
     due: bool,
     /// What is on the surface; nothing before the first drawing.
     drawn: Option<Drawn>,
+    /// The items of that drawing.
+    targets: Option<Targets>,
     /// The part of the buffer that this one filled.
     painted: Area,
     /// The buffer of the dock at rest.
@@ -462,6 +470,8 @@ pub struct Shell {
     arrangement: u64,
     /// Counts the calls of `relabel`.
     label_version: u64,
+    /// For `settle`.
+    clicks: Vec<Click>,
     hold: Hold,
     stopping: bool,
     failure: Option<Error>,
@@ -489,6 +499,7 @@ impl Shell {
             version: 0,
             arrangement: 0,
             label_version: 0,
+            clicks: Vec::new(),
             hold: options.hold.map_or(Hold::Released, Hold::Held),
             options,
             capabilities: Capabilities::bind(&globals, &registry_state, &compositor, &qh),
@@ -696,6 +707,20 @@ impl Shell {
         }
     }
 
+    /// The item under a pointer at this place of a surface.
+    pub(crate) fn key_at(&self, surface: &WlSurface, at: (f64, f64)) -> Option<Key> {
+        let dock = &self.docks[self.index_of(surface)?];
+        let pose = dock.drawn.as_ref()?.pose;
+        dock.targets.as_ref()?.at(pose, at).cloned()
+    }
+
+    pub(crate) fn clicked(&mut self, surface: &WlSurface, key: Key, seat: WlSeat) {
+        if let Some(index) = self.index_of(surface) {
+            let output = self.docks[index].name.clone();
+            self.clicks.push(Click { key, output, seat });
+        }
+    }
+
     /// How long a frame takes on the output of this dock, in seconds.
     fn period(&self, index: usize) -> f32 {
         let output = self.docks[index].shown_on.as_ref();
@@ -869,6 +894,7 @@ impl Shell {
             size: (0, 0),
             due: false,
             drawn: None,
+            targets: None,
             painted: Area::default(),
             buffer: None,
             ring: None,
@@ -953,6 +979,9 @@ impl Shell {
             && (self.options.windows)(&self.windows, &news)
         {
             self.rearrange();
+        }
+        for click in std::mem::take(&mut self.clicks) {
+            (self.options.click)(&self.windows, &click);
         }
         self.name_docks();
         for index in 0..self.docks.len() {
@@ -1294,6 +1323,10 @@ impl Shell {
             damage.height.cast_signed(),
         );
         let first = dock.drawn.is_none();
+        if !matches!(&dock.drawn, Some(last) if last.is_like(&drawn)) {
+            let keys = &dock.placement.keys;
+            dock.targets = Some(Targets::new(&dock.geometry, keys, drawn.size));
+        }
         dock.drawn = Some(drawn);
         dock.painted = painted;
         // With the dock as it now is, and in the same frame.

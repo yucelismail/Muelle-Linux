@@ -6,8 +6,9 @@
 #
 # Needs what harness.sh needs, and the examples client and pointer.
 #
-# A script may set KWIN_OUTPUTS (1), and KWIN_BUS=1 for a bus of KWin's own
-# through which it can be told what to do (BUS); this needs dbus-daemon.
+# A script may set KWIN_OUTPUTS (1), KWIN_SCALE (1), and KWIN_BUS=1 for a bus of KWin's own
+# through which it can be told what to do (`script`); this needs dbus-daemon
+# and gdbus.
 
 # shellcheck source=scripts/linux/harness.sh
 source "$(dirname "${BASH_SOURCE[0]}")/harness.sh"
@@ -164,15 +165,49 @@ if [[ $KIND == kwin ]]; then
   KWIN_ENV=(KWIN_WAYLAND_NO_PERMISSION_CHECKS=1)
   if [[ -n ${KWIN_BUS:-} ]]; then
     start_bus "$WORK"
-    KWIN_ENV+=(DBUS_SESSION_BUS_ADDRESS="$BUS")
+    # What a script prints is to be in the log of KWin.
+    KWIN_ENV+=(DBUS_SESSION_BUS_ADDRESS="$BUS" QT_FORCE_STDERR_LOGGING=1
+      QT_LOGGING_RULES="js*=true;kwin_scripting*=true")
   fi
-  isolated_bg "${OWN_HOME[@]}" "${KWIN_ENV[@]}" kwin_wayland --virtual --no-lockscreen \
-    --output-count "${KWIN_OUTPUTS:-1}" --socket muelle-kwin --width 1280 --height 720 --xwayland "$WORK/tell-display" >"$WORK/sway.log" 2>&1
-  eventually test -S "$ISO_RUNTIME/muelle-kwin" || {
-    echo "KWin did not start" >&2
-    exit 1
+  start_kwin() {
+    isolated_bg "${OWN_HOME[@]}" "${KWIN_ENV[@]}" kwin_wayland --virtual --no-lockscreen \
+      --output-count "${KWIN_OUTPUTS:-1}" --socket muelle-kwin --width 1280 --height 720 --xwayland "$WORK/tell-display" >"$WORK/sway.log" 2>&1
+    eventually test -S "$ISO_RUNTIME/muelle-kwin" || {
+      echo "KWin did not start" >&2
+      exit 1
+    }
   }
+  start_kwin
+  if [[ ${KWIN_SCALE:-1} != 1 ]]; then
+    # It writes down a new output with a scale of 1, whatever `--scale` says.
+    # The next one reads that.
+    eventually test -s "$WORK/home/kwinoutputconfig.json"
+    kill "$ISO_LAST"
+    wait "$ISO_LAST" || true
+    rm -f "$ISO_RUNTIME"/muelle-kwin*
+    sed -i -E "s/\"scale\": [0-9.]+/\"scale\": $KWIN_SCALE/" "$WORK/home/kwinoutputconfig.json"
+    start_kwin
+  fi
   DISPLAY_SOCKET=$ISO_RUNTIME/muelle-kwin
+  if [[ -n ${KWIN_BUS:-} ]]; then
+    call() { # path, method, arguments
+      isolated env DBUS_SESSION_BUS_ADDRESS="$BUS" gdbus call --session --dest org.kde.KWin \
+        --object-path "$1" --method "$2" "${@:3}"
+    }
+    # Runs JavaScript in KWin. `find` there is the window with an app ID.
+    script() {
+      local number file
+      # KWin takes each name once.
+      file=$(mktemp "$WORK/script.XXXXXX")
+      printf '%s\n' 'const find = (id) => workspace.windowList().find((w) => w.resourceClass == id);' "$1" \
+        >"$file"
+      number=$(call /Scripting org.kde.kwin.Scripting.loadScript "$file" "$file" | tr -dc 0-9-)
+      [[ $number =~ ^[0-9]+$ ]] || fail "KWin does not take the script: $1"
+      call "/Scripting/Script$number" org.kde.kwin.Script.run >/dev/null
+    }
+    bus_works() { call /Scripting org.freedesktop.DBus.Peer.Ping >/dev/null 2>&1; }
+    eventually bus_works || fail "KWin is not on the bus"
+  fi
 else
   invisible_cursor "$DATA/icons"
   XWAYLAND=enable

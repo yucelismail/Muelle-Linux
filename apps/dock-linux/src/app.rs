@@ -6,7 +6,7 @@ use std::{
     os::fd::OwnedFd,
     rc::Rc,
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, anyhow};
@@ -20,12 +20,14 @@ use calloop::{
 use muelle_config::{Appearance, Config, DockPosition, Look};
 use muelle_core::{frame::DockEdge, layout::Metrics};
 use muelle_wayland::{
-    Canvas, Draw, Item, LabelCanvas, Labels, Options, PixelOrder, Placement, Shell, Windows,
+    Canvas, Click, Draw, Item, Key, LabelCanvas, Labels, Options, PixelOrder, Placement, Shell,
+    Windows,
 };
 use muelle_xdg::{BaseDirs, IconDirs, Locale};
 
 use crate::{
     apps::{Apps, Open, Slot},
+    click::{self, Able, Action},
     icon::{gallery::Gallery, process},
     label::{
         self, Text,
@@ -56,6 +58,10 @@ const UNUSED_AFTER: Duration = Duration::from_secs(1);
 /// How long nothing may happen in the folders of the apps before they are
 /// read again: a package brings many files.
 const SETTLED_AFTER: Duration = Duration::from_millis(300);
+
+/// Within this time a second click on the same app is part of a double click,
+/// which would undo what the first one did.
+const DOUBLE_CLICK: Duration = Duration::from_millis(300);
 
 /// Sizes whose picture is kept, one for each scale in use.
 const KEPT_BOXES: usize = 4;
@@ -107,6 +113,7 @@ fn show(event_loop: &mut EventLoop<'static, Shell>, signals: Signals) -> Result<
         handle: event_loop.handle(),
         tidying: Cell::new(None),
         settling: Cell::new(None),
+        clicked: RefCell::new(None),
     });
     show_icons(event_loop, pinged, Rc::clone(&live))?;
     // Before the compositor is asked: the answer may then be there for the
@@ -125,6 +132,7 @@ fn show(event_loop: &mut EventLoop<'static, Shell>, signals: Signals) -> Result<
     };
     let other_desktops = config.show_other_workspaces;
     let items_by_output = live.apps.borrow().differ_by_output();
+    let clicks = Rc::clone(&live);
     let options = Options {
         every_output: config.dock_all_displays,
         placement: {
@@ -147,6 +155,7 @@ fn show(event_loop: &mut EventLoop<'static, Shell>, signals: Signals) -> Result<
             let shown = shown.iter().any(|ids| !ids.is_empty());
             (shown || (news.desktop && !other_desktops)) && live.follow(windows)
         }),
+        click: Box::new(move |windows, click| clicks.click(windows, click)),
         hold: follows.then_some(THEME_WAIT),
         log: log::line,
     };
@@ -170,6 +179,8 @@ struct Live {
     tidying: Cell<Option<RegistrationToken>>,
     /// The timer of `scan_later`.
     settling: Cell<Option<RegistrationToken>>,
+    /// The app whose click was last followed, and when.
+    clicked: RefCell<Option<(Key, Instant)>>,
 }
 
 impl Live {
@@ -268,6 +279,58 @@ impl Live {
             self.tidy_later();
         }
         changed
+    }
+
+    /// Does what a click on an app is for. An app without a window here is to
+    /// be started, which comes later (plan-linux.md §11).
+    fn click(&self, windows: &Windows, click: &Click) {
+        let now = Instant::now();
+        let again = |(key, at): &(Key, Instant)| {
+            *key == click.key && now.duration_since(*at) < DOUBLE_CLICK
+        };
+        if self.clicked.borrow().as_ref().is_some_and(again) {
+            return;
+        }
+        let apps = self.apps.borrow();
+        let numbers = apps.windows_of(&click.key, click.output.as_deref());
+        let numbers: Vec<u64> = numbers.collect();
+        // Those of which no place is known have not been active: they are
+        // behind the others.
+        let placed: Vec<_> = windows.order().collect();
+        let all = windows.iter().map(|(id, _)| id);
+        let mut ids: Vec<_> = all.filter(|id| !placed.contains(id)).collect();
+        ids.extend(placed);
+        ids.retain(|id| numbers.contains(&id.number()));
+        let open = ids.iter().filter_map(|&id| Some((id, windows.get(id)?)));
+        let open: Vec<_> = open.collect();
+        let list = open.iter().map(|&(id, window)| {
+            let parent = windows.parent(id);
+            click::Window {
+                parent: parent.and_then(|parent| open.iter().position(|&(id, _)| id == parent)),
+                active: windows.has_focus(id),
+                minimized: window.state.minimized,
+                here: windows.is_here(window),
+            }
+        });
+        let abilities = windows.abilities();
+        let able = Able {
+            minimize: abilities.minimize,
+            desktops: abilities.desktops,
+        };
+        match click::action(&list.collect::<Vec<_>>(), able) {
+            Action::Activate(which) => {
+                for index in which {
+                    windows.activate(open[index].0, &click.seat);
+                }
+            }
+            Action::Minimize(which) => {
+                for index in which {
+                    windows.minimize(open[index].0);
+                }
+            }
+            Action::Nothing => return,
+        }
+        self.clicked.replace(Some((Arc::clone(&click.key), now)));
     }
 }
 
@@ -642,6 +705,11 @@ fn placement(config: &Config, slots: &[Slot], output: Option<&str>) -> Placement
             running: *running && config.show_indicators,
         },
     });
+    let keys = slots.iter().map(|slot| match slot {
+        Slot::App { id, .. } => Some(Arc::clone(id)),
+        // A group opens later (plan-linux.md §11).
+        Slot::Separator | Slot::Box { .. } => None,
+    });
     Placement {
         edge: match config.dock_position_for(output) {
             DockPosition::Bottom => DockEdge::Bottom,
@@ -649,6 +717,7 @@ fn placement(config: &Config, slots: &[Slot], output: Option<&str>) -> Placement
             DockPosition::Right => DockEdge::Right,
         },
         items: items.collect(),
+        keys: keys.collect(),
         metrics: Metrics {
             icon: config.effective_icon_size() as f32,
             gap,
@@ -723,6 +792,7 @@ mod tests {
                 .handle(),
             tidying: Cell::new(None),
             settling: Cell::new(None),
+            clicked: RefCell::new(None),
             worker: RefCell::new(Worker::new(
                 BaseDirs::new(|_| None, None),
                 "/nonexistent".into(),
@@ -809,6 +879,7 @@ mod tests {
     fn the_dock_has_a_place_for_every_slot() {
         let config = Config::default();
         let app = Slot::App {
+            id: "a.desktop".into(),
             icon: None,
             name: "A".into(),
             running: true,
@@ -822,6 +893,7 @@ mod tests {
         let icon = |running| Item::Icon { running };
         let expected = [icon(true), Item::Separator, icon(false)];
         assert_eq!(placement.items, expected);
+        assert_eq!(placement.keys, [Some(Key::from("a.desktop")), None, None]);
         assert_eq!(placement.metrics, metrics);
         assert_eq!((placement.edge_gap, placement.window_gap), (8, 8));
         assert_eq!(placement.max_scale, 77.0 / 48.0);

@@ -41,7 +41,7 @@ When two parts disagree, the decision log (section 19) wins, then the phase resu
 
 | Question | Answer | Decision |
 |---|---|---|
-| Can I use it as my dock? | Not yet. It shows your pinned and open apps, with a dot for the open ones, and magnifies them, but a click does nothing yet. No package and no release date. | Section 20 |
+| Can I use it as my dock? | Not yet. It shows your pinned and open apps, with a dot for the open ones, magnifies them, and a click brings an open app to the front or minimizes it, but it cannot start one yet. No package and no release date. | Section 20 |
 | X11? | No. Wayland only for the beta. | D-01 |
 | Which desktops? | KDE Plasma 6 first. Then Hyprland, Sway, niri, COSMIC and similar. | D-02 |
 | GNOME? | After the beta, through a Shell extension. A community extension may come earlier: the maintainers accepted one that was offered in [#232](https://github.com/crafter-station/Muelle/issues/232), and its pull request has not arrived yet. | D-02, D-19 |
@@ -603,6 +603,7 @@ windock/
 │  ├─ test-theme.sh                  # the same for the desktop's light and dark
 │  ├─ test-glass.sh · test-icons.sh · test-hover.sh · test-labels.sh   # what is on the screen
 │  ├─ test-windows.sh · test-live.sh # the window list, and what the dock shows of it
+│  ├─ test-filters.sh · test-click.sh # which windows a dock leaves out, and what a click does
 │  └─ test-apps.sh                   # apps that are installed or removed, and what is saved
 ├─ spikes/linux/                     # Phase 0 prototypes, a crate of their own
 └─ .github/workflows/
@@ -778,7 +779,7 @@ Relative sizes are rough, for one developer: **S** ≈ up to 1 week, **M** ≈ 1
 |---|---|
 | 0 Groundwork, 1 Foundations | Done |
 | 2 The dock surface | Done, except for the comparison with pictures of the Windows dock |
-| 3 Live apps | In progress. Done: the window list, open apps with their dots, noticing apps that are installed or removed, saving. Next: what a click does (launch, activate, minimize). Then close, attention, and changing pins and groups in the dock |
+| 3 Live apps | In progress. Done: the window list, open apps with their dots, noticing apps that are installed or removed, saving, a click on an open app (activate, minimize). Next: where a window minimizes to, and starting apps. Then close, attention, and changing pins and groups in the dock |
 | 4 and 5, then the beta | Planned |
 | 6 to 11 | Planned, after the beta |
 | GNOME extension | A community extension was accepted in #232; its pull request has not arrived yet (D-19) |
@@ -1854,7 +1855,7 @@ Open: a settings file that is a symbolic link is replaced by a file, as `muelle-
 
 #### Which windows a dock leaves out (2026-12-24)
 
-Two settings that Windows has leave windows out: `show_other_workspaces`, off by default, and `dock_apps`, where `Display` gives each dock only the windows on its output. Both also decide about the dots; which windows a click is for comes with the click.
+Two settings that Windows has leave windows out: `show_other_workspaces`, off by default, and `dock_apps`, where `Display` gives each dock only the windows on its output. Both also decide about the dots, and about which windows a click is for.
 
 - **Open is open:** `Roster` knows every window, and the settings only apply when the lists for the docks are made (`Apps::arranged`). Going to another virtual desktop closes nothing, makes no app one that was used last and writes nothing to the disk. This differs from Windows on purpose: there the window tracker leaves the windows out, so an app that is only open on other desktops counts as closed.
 - **Virtual desktops** are only told by KWin. `zwlr_foreign_toplevel_manager_v1` does not tell workspaces, so in Sway and Hyprland the windows of all of them are shown.
@@ -1868,6 +1869,31 @@ Two settings that Windows has leave windows out: `show_other_workspaces`, off by
 Measured with `measure.sh`, 6 icons, no bus, 20 s of rest, before and after: with 30 windows 4.78 and 4.57 MiB of private memory (1.28 and 1.26 without the program's own file), 36 and 35 ms to the first frame. No CPU time and no wake-ups with 0, 10 and 30 windows, nor with 30 and `Display`. The program grows from 6.63 to 6.65 MiB.
 
 Not tried: Hyprland and a real Plasma session with several desktops or displays.
+
+#### What a click does (2026-12-24)
+
+A click on an app with open windows does what it does on Windows with `click_shows_windows` off. The decision is one function without a compositor (`apps/dock-linux/src/click.rs`).
+
+| Windows of the app that count | Click |
+|---|---|
+| None | Nothing yet; this will start the app |
+| All minimized | They come back |
+| None of the open ones is active | The open ones come to the front; minimized ones stay so |
+| One is active, and it is the only open one | It is minimized. Nothing in Sway and Hyprland, which cannot |
+| One is active, others are open | The one at the very back comes to the front, so that they take turns |
+
+- **Which windows count:** those for which the app has its dot in this dock. A click never touches a window that the settings leave out.
+- **A click** is the left button, pressed and released on the same app, whatever has moved in between. What is under the pointer is looked up in the last picture, and the windows are those of the newest list. A group does nothing yet.
+- **A double click** is one click: for 300 ms after a click was followed, another one on the same app is ignored. No timer runs for this.
+- **A window and its dialogs** are one, as far as they are of the same app. A dialog that wants to be in no list still counts as its window being active, whatever program it belongs to.
+- **Sway and Hyprland** do not tell on which workspace a window is, and activating a window goes there. So only the window that was used last comes to the front, not all of them.
+- **KWin with `show_other_workspaces`:** the windows on this desktop come to the front; if there is none, the one that was used last, wherever it is.
+
+`scripts/linux/test-click.sh` passes in headless Sway 1.11 (19 cases, at scales 1, 1.25 and 2, with two outputs) and in virtual KWin 6.6.7 (17 cases, at each of these scales); what does not depend on the compositor is tried in both. KWin takes the pointer through `org_kde_kwin_fake_input` there. After the clicks the dock takes no CPU time and does not wake up.
+
+Measured with `measure.sh`, 6 icons and 30 windows, no bus, 20 s of rest: 5.33 MiB of private memory (0.89 without the program's own file), 14 ms to the first frame, no CPU time and no wake-ups. The program grows from 6.65 to 6.70 MiB.
+
+Not tried: Hyprland, and a real Plasma session.
 
 ## 21. Glossary
 

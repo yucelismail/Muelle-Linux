@@ -10,6 +10,7 @@ use muelle_core::{
 use crate::{
     canvas::{Area, Item},
     hover::{ENTER_HALO, LEAVE_HALO, Pose, Reach},
+    press::Key,
     scale::Scale,
 };
 
@@ -27,6 +28,8 @@ const BOUNCE_HEIGHT: f32 = 0.5;
 pub struct Placement {
     pub edge: DockEdge,
     pub items: Vec<Item>,
+    /// For each item what `Click` calls it; `None` if a click is not for it.
+    pub keys: Vec<Option<Key>>,
     /// Sizes at rest; smaller ones are used where the bar would not fit, but
     /// for `edge_padding`: the dots in it keep their size.
     pub metrics: Metrics,
@@ -117,7 +120,14 @@ impl Geometry {
 
     /// The item whose icon is under a pointer at this place along the bar.
     pub fn icon_at(&self, pose: Pose, along: f32) -> Option<usize> {
-        self.magnified(pose).icon_at(&self.layout, along, self.gap)
+        self.icon_under(pose, along).map(|(index, _)| index)
+    }
+
+    /// The same, and where that icon is on the bar.
+    pub fn icon_under(&self, pose: Pose, along: f32) -> Option<(usize, Rect)> {
+        let magnified = self.magnified(pose);
+        let index = magnified.icon_at(&self.layout, along, self.gap)?;
+        Some((index, *magnified.rects.get(index)?))
     }
 
     /// How much longer the bar is at each end than at rest.
@@ -309,6 +319,7 @@ mod tests {
         Placement {
             edge,
             items: vec![Item::Icon { running: false }; icons],
+            keys: Vec::new(),
             metrics: Metrics::DEFAULT,
             max_scale: 77.0 / 48.0,
             edge_gap: 8,

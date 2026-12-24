@@ -93,7 +93,11 @@ fn shown_on(apps: &Apps, output: Option<&str>) -> String {
         let (text, running) = match slot {
             Slot::Separator => ("|", false),
             Slot::Box { running } => ("g", *running),
-            Slot::App { icon, running, .. } => {
+            Slot::App {
+                id, icon, running, ..
+            } => {
+                // A click finds what the dot is for.
+                assert_eq!(apps.windows_of(id, output).next().is_some(), *running);
                 let icon = icon.as_deref().unwrap_or("?");
                 let letter = icon.strip_prefix("icon-");
                 (letter.unwrap_or("?"), *running)
