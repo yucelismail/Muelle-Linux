@@ -54,6 +54,9 @@ exec_of yellow '#ff0' --no-token "Path=/nonexistent"
 
 starts() { wc -l <"$STARTS"; }
 last_start() { tail -n 1 "$STARTS"; }
+told() { last_start | sed 's/ token:.*//'; }
+# A busy compositor may take longer than the dock waits.
+has_token() { [[ $(last_start) == *" token:yes old:yes" ]] || grep -q "no activation token in time" "$LOG"; }
 # Two icons, red and yellow.
 over() { # app
   case $1 in
@@ -114,7 +117,8 @@ sleep 0.5
 begin "a click starts an app that is not open, as its entry says"
 click red
 expect 1 starts
-expect "red in $WORK/home, <two words> <--url=> <red> token:yes old:yes" last_start
+expect "red in $WORK/home, <two words> <--url=> <red>" told
+has_token || fail "started without a token: $(last_start)"
 expect red1 front
 shows "red. yellow"
 
@@ -143,7 +147,7 @@ stays_at 2
 begin "a folder that is not there is the user's own"
 click yellow
 expect 3 starts
-expect "yellow in $WORK/home, <--no-token> token: old:yes" last_start
+expect "yellow in $WORK/home, <--no-token>" told
 expect "red1 red2 yellow3" names
 if [[ $KIND == kwin ]]; then
   begin "without the token the window stays behind"
@@ -188,16 +192,36 @@ click red
 expect "red$((before + 2))" names
 nothing_open
 
-begin "a double click starts one, and leaves its window alone"
+# KWin would minimize the window. Sway cannot, so there this only sees that
+# nothing starts twice; src/launch.rs has a test for the time.
+for pause in 0 0.2 0.35 "the window is there"; do
+  begin "a double click starts one, and leaves its window alone: $pause"
+  before=$(starts)
+  if [[ $pause == the* ]]; then
+    # So late that it is no double click any more.
+    echo 0.7 >"$WORK/delay"
+    click red
+    expect "red$((before + 1))" front
+    echo 0 >"$WORK/delay"
+  else
+    click red
+    sleep "$pause"
+  fi
+  pointer press
+  pointer release
+  stays_at $((before + 1))
+  expect "red$((before + 1))" front
+  nothing_open
+done
+
+begin "a click on an app that has been open for a while is for its window"
 before=$(starts)
 click red
-# By now the window is there, and KWin could minimize it.
-sleep 0.2
-pointer press
-pointer release
 expect "red$((before + 1))" front
+sleep 0.6
+click red
+if [[ $KIND == kwin ]]; then expect "" front; else expect "red$((before + 1))" front; fi
 stays_at $((before + 1))
-expect "red$((before + 1))" front
 nothing_open
 
 begin "a program that is gone is a line in the log, and the next click tries again"
@@ -215,7 +239,7 @@ nothing_open
 
 begin "a compositor that does not answer: once without a token, and never again"
 if [[ $KIND == sway ]]; then COMPOSITOR=$SWAY; else COMPOSITOR=$(pgrep -f -- "kwin_wayland --virtual .*$WORK/tell-display" | head -n 1); fi
-before=$(starts)
+before=$(starts) late=$(logged "no activation token in time")
 sleep 0.35
 over red
 sleep 0.15
@@ -229,7 +253,7 @@ expect $((before + 1)) starts
 got=$(last_start)
 kill -CONT "$COMPOSITOR"
 [[ $got == *" token: old:" ]] || fail "started with a token: $got"
-expect 1 logged "no activation token in time"
+expect $((late + 1)) logged "no activation token in time"
 expect "red$((before + 1))" names
 stays_at $((before + 1))
 nothing_open

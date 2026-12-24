@@ -279,7 +279,7 @@ impl Live {
         let changed = self.apps.borrow_mut().follow(open);
         let apps = self.apps.borrow();
         let newest = |app: &str| apps.newest_window_of(app);
-        self.launches.borrow_mut().follow(newest);
+        self.launches.borrow_mut().follow(newest, Instant::now());
         drop(apps);
         let asks = self.apps.borrow_mut().take_asks();
         let mut worker = self.worker.borrow_mut();
@@ -317,7 +317,10 @@ impl Live {
     fn click(self: &Rc<Self>, windows: &Windows, click: &Click) -> Option<WithToken> {
         let now = Instant::now();
         if click.button == Button::Middle {
-            return self.start(&click.key, now);
+            return self.start(windows, &click.key, now);
+        }
+        if self.launches.borrow_mut().has_just_come(&click.key, now) {
+            return None;
         }
         let again = |(key, at): &(Key, Instant)| {
             *key == click.key && now.duration_since(*at) < DOUBLE_CLICK
@@ -331,12 +334,12 @@ impl Live {
         if numbers.is_empty() {
             // It may be open: then a second one is not what the user wants.
             // Nor is it when the first one is still to show its window.
-            let wait = !apps.knows_windows() || self.launches.borrow_mut().has(&click.key, now);
+            let wait = !apps.knows_windows(now) || self.launches.borrow_mut().has(&click.key, now);
             drop(apps);
             return if wait {
                 None
             } else {
-                self.start(&click.key, now)
+                self.start(windows, &click.key, now)
             };
         }
         // Those of which no place is known have not been active: they are
@@ -380,16 +383,19 @@ impl Live {
     }
 
     /// Starts an app as soon as there is a token, or none in time.
-    fn start(self: &Rc<Self>, key: &Key, now: Instant) -> Option<WithToken> {
+    fn start(self: &Rc<Self>, windows: &Windows, key: &Key, now: Instant) -> Option<WithToken> {
         let apps = self.apps.borrow();
         let (name, command) = apps.to_start(key)?;
         let Some(command) = command else {
             log::line("cannot start an application: its entry does not say how");
             return None;
         };
-        let window = apps.newest_window_of(key);
-        let number = self.launches.borrow_mut().begin(key, window, now);
-        // The second click of two might minimize the window that has just come.
+        let window = windows.iter().map(|(id, _)| id.number()).max();
+        let number = self
+            .launches
+            .borrow_mut()
+            .begin(key, window.unwrap_or(0), now);
+        // The second click of two does not try again what has failed at once.
         self.clicked.replace(Some((Arc::clone(key), now)));
         let (live, key) = (Rc::clone(self), Arc::clone(key));
         Some(Box::new(move |token| {

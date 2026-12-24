@@ -6,6 +6,7 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     ffi::OsStr,
     sync::Arc,
+    time::{Duration, Instant},
 };
 
 use muelle_config::{Config, DockApps, DockGroup};
@@ -21,6 +22,9 @@ const UNMATCHED: &str = "muelle:unmatched:";
 const NAMELESS: &str = "muelle:window:";
 /// What both have for an icon, from the freedesktop.org icon names.
 const PROGRAM_ICON: &str = "application-x-executable";
+
+/// Of a process that is not read by then nothing more is to be heard.
+const ANSWERED_WITHIN: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Slot {
@@ -194,6 +198,7 @@ struct Origin {
     pid: u32,
     /// `None` until it is known, and for good if it cannot be read.
     process: Option<Process>,
+    asked: Instant,
 }
 
 /// An open window.
@@ -360,7 +365,11 @@ impl Apps {
                 let known = before.remove(&number).filter(|origin| origin.pid == pid);
                 let origin = known.unwrap_or_else(|| {
                     self.asks.push((number, pid));
-                    Origin { pid, process: None }
+                    Origin {
+                        pid,
+                        process: None,
+                        asked: Instant::now(),
+                    }
                 });
                 found = origin.process.as_ref().and_then(|process| {
                     matcher.find(matcher::Window {
@@ -452,9 +461,13 @@ impl Apps {
             .map(|window| (window.app.as_str(), window.number))
     }
 
-    /// Whether it is known which windows are whose.
-    pub const fn knows_windows(&self) -> bool {
-        self.catalog.matcher.is_some()
+    /// Whether it is known which windows are whose, as far as that is soon to
+    /// be known.
+    pub fn knows_windows(&self, now: Instant) -> bool {
+        let is_asked = |origin: &Origin| {
+            origin.process.is_none() && now.duration_since(origin.asked) < ANSWERED_WITHIN
+        };
+        self.catalog.matcher.is_some() && !self.origins.values().any(is_asked)
     }
 
     /// The highest number of a window of this app, wherever that is; 0 if

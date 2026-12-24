@@ -13,6 +13,10 @@ use muelle_xdg::DesktopEntry;
 /// How long an app may take until its window is there. Until then another
 /// click on its icon is one of an impatient user. Some apps never have one.
 const LONGEST: Duration = Duration::from_secs(10);
+/// How long a new window of a started app is safe from a click on the icon,
+/// which was meant to start it: the second one of a double click, or one of a
+/// user who did not see the window yet. It would minimize the window.
+const NEW_FOR: Duration = Duration::from_millis(500);
 
 /// How an app is started.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,7 +50,8 @@ struct Launch {
     number: u64,
     app: Key,
     since: Instant,
-    /// The app's newest window at that time.
+    /// The newest window of all at that time. An older one may turn out to be
+    /// the app's only later, and is not the one that it opens.
     window: u64,
 }
 
@@ -54,11 +59,13 @@ struct Launch {
 #[derive(Default)]
 pub struct Launches {
     under_way: Vec<Launch>,
+    /// Those whose window has come, and when.
+    come: Vec<(Key, Instant)>,
     count: u64,
 }
 
 impl Launches {
-    /// `window` is the number of the app's newest window, 0 without one.
+    /// `window` is the number of the newest window of any app, 0 without one.
     /// Returns the number of the launch.
     pub fn begin(&mut self, app: &Key, window: u64, now: Instant) -> u64 {
         self.forget_old(now);
@@ -72,6 +79,7 @@ impl Launches {
         self.count
     }
 
+    /// Whether the app is on its way.
     pub fn has(&mut self, app: &str, now: Instant) -> bool {
         self.forget_old(now);
         self.under_way.iter().any(|launch| &*launch.app == app)
@@ -82,16 +90,27 @@ impl Launches {
         self.under_way.retain(|launch| launch.number != number);
     }
 
+    /// Whether the window for which the app was started has only just come.
+    pub fn has_just_come(&mut self, app: &str, now: Instant) -> bool {
+        self.forget_old(now);
+        self.come.iter().any(|(come, _)| &**come == app)
+    }
+
     /// Those with a new window are there. `newest` tells the number of an
     /// app's newest window.
-    pub fn follow(&mut self, newest: impl Fn(&str) -> u64) {
-        self.under_way
-            .retain(|launch| newest(&launch.app) <= launch.window);
+    pub fn follow(&mut self, newest: impl Fn(&str) -> u64, now: Instant) {
+        self.forget_old(now);
+        let there = |launch: &mut Launch| newest(&launch.app) > launch.window;
+        for launch in self.under_way.extract_if(.., there) {
+            self.come.push((launch.app, now));
+        }
     }
 
     fn forget_old(&mut self, now: Instant) {
         self.under_way
             .retain(|launch| now.duration_since(launch.since) < LONGEST);
+        self.come
+            .retain(|(_, since)| now.duration_since(*since) < NEW_FOR);
     }
 }
 
@@ -252,14 +271,14 @@ mod tests {
         // An older window of the app is not the new one, nor is another's.
         launches.begin(&a, 3, start);
         launches.begin(&b, 0, start);
-        launches.follow(|app| if app == "a" { 3 } else { 0 });
+        launches.follow(|app| if app == "a" { 3 } else { 0 }, start);
         assert!(launches.has("a", start) && launches.has("b", start));
-        launches.follow(|app| if app == "a" { 4 } else { 0 });
+        launches.follow(|app| if app == "a" { 4 } else { 0 }, start);
         assert!(!launches.has("a", start) && launches.has("b", start));
 
         // The failure of one that is over does not end the next one.
         let old = launches.begin(&a, 4, start);
-        launches.follow(|_| 5);
+        launches.follow(|_| 5, start);
         launches.begin(&a, 5, start);
         launches.failed(old);
         assert!(launches.has("a", start));
@@ -267,5 +286,25 @@ mod tests {
         let later = start + LONGEST;
         assert!(launches.has("a", later - Duration::from_millis(1)));
         assert!(!launches.has("a", later));
+    }
+
+    #[test]
+    fn a_window_that_has_just_come_is_left_alone_for_a_moment() {
+        let start = Instant::now();
+        let app = Key::from("a");
+        let mut launches = Launches::default();
+        launches.begin(&app, 0, start);
+        assert!(!launches.has_just_come("a", start));
+        // However long the app took.
+        let come = start + Duration::from_secs(4);
+        launches.follow(|_| 1, come);
+        let soon = come + Duration::from_millis(499);
+        assert!(launches.has_just_come("a", soon) && !launches.has_just_come("b", soon));
+        // More news of windows does not make it any newer.
+        launches.follow(|_| 1, soon);
+        assert!(!launches.has_just_come("a", come + NEW_FOR));
+        // Windows that nobody asked the dock for are ordinary ones.
+        launches.follow(|_| 2, soon);
+        assert!(!launches.has_just_come("a", come + NEW_FOR));
     }
 }

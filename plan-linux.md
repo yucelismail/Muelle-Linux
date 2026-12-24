@@ -1918,14 +1918,15 @@ Not tried: how the animation looks, in a real Plasma session.
 
 #### A click starts an app (2026-12-25)
 
-A click on an app without a window in this dock starts it, also if it has one that the settings leave out, as on Windows. The middle button always opens another window; Windows has Shift for that, but the dock hears no keyboard yet.
+A click on an app without a window in this dock starts it, also if it has one that the settings leave out, as on Windows. The middle button always opens another window, as on Windows. Shift and a click do the same there, but the dock hears no keyboard yet.
 
 - **How:** what `Exec` says, without a shell, as a transient service of the user's systemd (`app-muelle-<id>@<n>.service`), or without systemd as a program of its own that outlives the dock. systemd recommends services over scopes, and a service tells whether its program could be run. D-Bus is only for apps without a usable `Exec`. This happens on the thread that follows the theme, which is therefore there without a session bus too.
 - **To the front:** the dock asks for an `xdg-activation` token with the serial of the button's release, its seat and the dock's surface. After 100 ms without an answer the app starts without one, and an answer that comes later is not heard: nothing starts twice. The dock does not name the app in the request, or KWin would show its own sign of a starting app at the pointer.
-- **While it starts** more left clicks on it do nothing, until it has a new window, it fails, or 10 s are over. The same holds for the time until all installed apps are known, a moment after the dock's start: the app may be open.
+- **While it starts** and has no window in this dock, more left clicks on it do nothing, until it has a new window, it fails, or 10 s are over. The window that then comes is safe from a left click for 500 ms: the second one of a double click would minimize it.
+- **An app that may be open** is not started by a left click: that is so until all installed apps are known, a moment after the dock's start, and while the process of a window is looked up whose app ID says nothing, for 1 s at most.
 - **A program that is gone** is a line in the log, which never says which app was started. The next click tries again.
 
-`scripts/linux/test-launch.sh` passes in headless Sway 1.11 (13 cases) and in virtual KWin 6.6.7 (15 cases). KWin runs there with its strictest protection against windows that take the focus (level 4): the started window comes to the front, and one that throws its token away stays behind.
+`scripts/linux/test-launch.sh` passes in headless Sway 1.11 (17 cases) and in virtual KWin 6.6.7 (19 cases). KWin runs there with its strictest protection against windows that take the focus (level 4): the started window comes to the front, and one that throws its token away stays behind.
 
 Tried by hand with the user's real systemd, from the dock in a headless Sway: the app ran as its own service in `app.slice` and stayed when the dock ended.
 

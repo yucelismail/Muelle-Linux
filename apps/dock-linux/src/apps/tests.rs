@@ -511,9 +511,9 @@ fn an_app_can_be_started_and_a_window_of_no_app_cannot() {
     };
     assert_eq!(name(&apps, "A"), Some(("The A".into(), true)));
     assert_eq!(name(&apps, "B"), None, "not read yet");
-    assert!(!apps.knows_windows());
+    assert!(!apps.knows_windows(Instant::now()));
     apps.set_catalog(all());
-    assert!(apps.knows_windows());
+    assert!(apps.knows_windows(Instant::now()));
     assert_eq!(name(&apps, "B"), Some(("The B".into(), true)));
     // Its entry says neither a program nor D-Bus.
     assert_eq!(name(&apps, "a"), Some(("The a".into(), false)));
@@ -533,4 +533,20 @@ fn the_newest_window_counts_wherever_it_is() {
     assert_eq!(apps.newest_window_of("B"), 2);
     open_at(&mut apps, &[("A", true, &[])]);
     assert_eq!(apps.newest_window_of("A"), 1);
+}
+
+#[test]
+fn while_a_process_is_looked_up_any_app_may_be_open() {
+    let mut apps = apps("A", "");
+    let start = Instant::now();
+    apps.follow([window(1, "nobody", Some(7))].into_iter());
+    assert!(!apps.knows_windows(Instant::now()));
+    // One that cannot be read does not keep the clicks away for good.
+    assert!(apps.knows_windows(start + ANSWERED_WITHIN * 2));
+    let nothing = Process {
+        exe: "/nowhere".into(),
+        args: Vec::new(),
+    };
+    apps.set_process(1, 7, nothing);
+    assert!(apps.knows_windows(Instant::now()));
 }
