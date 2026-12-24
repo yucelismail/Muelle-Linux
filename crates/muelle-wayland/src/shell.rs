@@ -118,7 +118,7 @@ pub struct Options {
     pub labels: Box<dyn Labels>,
     pub windows: FollowWindows,
     pub click: OnClick,
-    pub windows_of: WindowsOf,
+    pub windows_in: WindowsIn,
     /// The first drawing waits until [`Shell::release`], but no longer than
     /// this; everything else goes on meanwhile.
     pub hold: Option<Duration>,
@@ -130,10 +130,10 @@ pub struct Options {
 /// of windows is the newest one.
 pub type OnClick = Box<dyn FnMut(&Windows, &Click)>;
 
-/// The windows for which an item stands in the dock on this output, as in
-/// `Click`. Asked again after news of windows, and when a dock has other items
-/// or another place; `Shell::windows_moved` is for anything else.
-pub type WindowsOf = Box<dyn Fn(&Windows, &Key, Option<&str>) -> Vec<WindowId>>;
+/// Names each window that has an item in the dock on this output, with the key
+/// of that item. Asked again after news of windows, and when a dock is drawn
+/// anew; `Shell::windows_moved` is for anything else.
+pub type WindowsIn = Box<dyn Fn(&Windows, Option<&str>, &mut dyn FnMut(&str, WindowId))>;
 
 /// The protocols for fractional scales, when the compositor has both.
 struct FractionalScales {
@@ -330,6 +330,8 @@ struct Dock {
     postponed: bool,
     created: Instant,
     shown: bool,
+    /// What `changes` was when `settle` last ended.
+    changed: bool,
 }
 
 impl Dock {
@@ -624,7 +626,7 @@ impl Shell {
         self.label_version += 1;
     }
 
-    /// `Options::windows_of` may now have another answer.
+    /// `Options::windows_in` may now have another answer.
     pub const fn windows_moved(&mut self) {
         self.icons_due = true;
     }
@@ -932,6 +934,7 @@ impl Shell {
             postponed: false,
             created: Instant::now(),
             shown: false,
+            changed: true,
         });
     }
 
@@ -1061,9 +1064,12 @@ impl Shell {
                 self.docks[index].motion.forget();
             }
         }
-        // The end of a change is an event, after which this comes again.
-        let changes = self.docks.iter().any(Dock::changes);
-        if std::mem::replace(&mut self.icons_due, changes) {
+        for dock in &mut self.docks {
+            // Once at the end of a change, however long that takes.
+            let changes = dock.changes();
+            self.icons_due |= std::mem::replace(&mut dock.changed, changes) && !changes;
+        }
+        if std::mem::take(&mut self.icons_due) {
             self.tell_icons();
         }
     }
@@ -1086,7 +1092,7 @@ impl Shell {
         let docks: Vec<_> = docks.collect();
         let places = self.icons_told.places(
             &docks,
-            |key, output| (self.options.windows_of)(&self.windows, key, output),
+            |output, tell| (self.options.windows_in)(&self.windows, output, tell),
             |id, output| {
                 let window = self.windows.get(id);
                 window.is_some_and(|window| window.outputs.iter().any(|on| on == output))

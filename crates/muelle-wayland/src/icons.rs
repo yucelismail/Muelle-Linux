@@ -29,13 +29,13 @@ impl<W, S> Default for Told<W, S> {
 }
 
 impl<W: Copy + Eq + Hash, S: Clone + Eq + Hash> Told<W, S> {
-    /// The places to tell. `windows_of` are the windows for which an item
-    /// stands in the dock on an output, and `is_on` whether one is on an
-    /// output.
+    /// The places to tell. `windows_in` names each window that has an item in
+    /// the dock on an output, with the key of that item, and `is_on` is whether
+    /// a window is on an output.
     pub fn places(
         &self,
         docks: &[Teller<'_, S>],
-        windows_of: impl Fn(&Key, Option<&str>) -> Vec<W>,
+        windows_in: impl Fn(Option<&str>, &mut dyn FnMut(&str, W)),
         is_on: impl Fn(W, &str) -> bool,
     ) -> HashMap<(W, S), Area> {
         let is_near = |window, dock: &Teller<'_, S>| {
@@ -49,11 +49,13 @@ impl<W: Copy + Eq + Hash, S: Clone + Eq + Hash> Told<W, S> {
                 all.entry(window).or_default().push(place);
             };
             if let Some(icons) = &dock.icons {
-                for &(key, area) in icons {
-                    for window in windows_of(key, dock.output.as_deref()) {
+                let icons: HashMap<&str, Area> =
+                    icons.iter().map(|&(key, area)| (&**key, area)).collect();
+                windows_in(dock.output.as_deref(), &mut |key, window| {
+                    if let Some(&area) = icons.get(key) {
                         add(window, area);
                     }
-                }
+                });
             } else {
                 let told = self.0.iter().filter(|((_, on), _)| *on == dock.surface);
                 told.for_each(|(&(window, _), &area)| add(window, area));
@@ -114,13 +116,14 @@ mod tests {
     /// Windows 1 and 2 are of `a`, on the outputs `A` and `B`; 3 is of `b`, on
     /// `C`; 4 is of `b`, on none that is known.
     fn all(docks: &[Teller<'_, u32>]) -> Vec<(u32, u32, u32)> {
-        let windows_of = |key: &Key, _: Option<&str>| match &**key {
-            "a" => vec![1, 2],
-            _ => vec![3, 4],
+        let windows_in = |_: Option<&str>, tell: &mut dyn FnMut(&str, u32)| {
+            for (key, window) in [("a", 1), ("a", 2), ("b", 3), ("b", 4)] {
+                tell(key, window);
+            }
         };
         let is_on =
             |window, output: &str| matches!((window, output), (1, "A") | (2, "B") | (3, "C"));
-        let places = Told::default().places(docks, windows_of, is_on);
+        let places = Told::default().places(docks, windows_in, is_on);
         let mut places: Vec<_> = places
             .iter()
             .map(|(key, area)| (key.0, key.1, area.x))
@@ -161,7 +164,7 @@ mod tests {
             // Nobody knows where this one is.
             dock(30, "", &[(a, 9)]),
         ];
-        let places = Told::default().places(&docks, |_, _| vec![1], |_, _| true);
+        let places = Told::default().places(&docks, |_, tell| tell("a", 1), |_, _| true);
         let expected = HashMap::from([((1, 10), area(0)), ((1, 20), area(7))]);
         assert_eq!(places, expected);
     }
@@ -177,11 +180,10 @@ mod tests {
     fn each_dock_asks_for_the_windows_on_its_output() {
         let a = &Key::from("a");
         let docks = [dock(10, "A", &[(a, 0)]), dock(20, "", &[(a, 7)])];
-        let windows_of = |_: &Key, output: Option<&str>| match output {
-            Some("A") => vec![1],
-            _ => vec![2],
+        let windows_in = |output: Option<&str>, tell: &mut dyn FnMut(&str, u32)| {
+            tell("a", if output == Some("A") { 1 } else { 2 });
         };
-        let places = Told::default().places(&docks, windows_of, |_, _| false);
+        let places = Told::default().places(&docks, windows_in, |_, _| false);
         assert_eq!(
             places,
             HashMap::from([((1, 10), area(0)), ((2, 20), area(7))])
@@ -200,11 +202,14 @@ mod tests {
             ..dock(10, "A", &[])
         };
         let docks = [changing, dock(20, "B", &[(a, 9)])];
-        let places = told.places(&docks, |_, _| vec![1, 2, 3, 4], is_on);
+        let all = |_: Option<&str>, tell: &mut dyn FnMut(&str, u32)| {
+            (1..=4).for_each(|window| tell("a", window));
+        };
+        let places = told.places(&docks, all, is_on);
         let expected = [((1, 10), area(0)), ((2, 20), area(9)), ((4, 20), area(9))];
         assert_eq!(places, HashMap::from(expected));
         // Window 1 goes to `B` meanwhile.
-        let places = told.places(&docks, |_, _| vec![1], |_, output| output == "B");
+        let places = told.places(&docks, |_, tell| tell("a", 1), |_, output| output == "B");
         assert_eq!(places.get(&(1, 20)), Some(&area(9)));
         assert_eq!(places.get(&(1, 10)), None);
     }

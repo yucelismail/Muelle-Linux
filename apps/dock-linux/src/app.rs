@@ -157,7 +157,7 @@ fn show(event_loop: &mut EventLoop<'static, Shell>, signals: Signals) -> Result<
             (shown || (news.desktop && !other_desktops)) && live.follow(windows)
         }),
         click: Box::new(move |windows, click| clicks.click(windows, click)),
-        windows_of: Box::new(move |windows, key, output| owners.windows_of(windows, key, output)),
+        windows_in: Box::new(move |windows, output, tell| owners.windows_in(windows, output, tell)),
         hold: follows.then_some(THEME_WAIT),
         log: log::line,
     };
@@ -224,8 +224,8 @@ impl Live {
     }
 
     /// Takes what the worker has found out. Returns whether the docks have
-    /// other items now, as `follow`.
-    fn take_work(self: &Rc<Self>, windows: &Windows) -> bool {
+    /// other items now, as `follow`; `None` if nothing about the windows is new.
+    fn take_work(self: &Rc<Self>, windows: &Windows) -> Option<bool> {
         let all = self.worker.borrow_mut().take_news();
         let mut changed = false;
         for news in all {
@@ -251,7 +251,7 @@ impl Live {
                 News::Process(window, pid, process) => apps.set_process(window, pid, process),
             };
         }
-        changed && self.follow(windows)
+        changed.then(|| self.follow(windows))
     }
 
     /// Takes the open windows. Returns whether the docks have other items
@@ -283,13 +283,18 @@ impl Live {
         changed
     }
 
-    /// The windows for which this app has its dot in the dock on this output.
-    fn windows_of(&self, windows: &Windows, app: &str, output: Option<&str>) -> Vec<WindowId> {
-        let apps = self.apps.borrow();
-        let numbers = apps.windows_of(app, output);
-        numbers
-            .filter_map(|number| windows.numbered(number))
-            .collect()
+    /// Tells the windows that count in the dock on this output, with their apps.
+    fn windows_in(
+        &self,
+        windows: &Windows,
+        output: Option<&str>,
+        tell: &mut dyn FnMut(&str, WindowId),
+    ) {
+        for (app, number) in self.apps.borrow().windows_in(output) {
+            if let Some(id) = windows.numbered(number) {
+                tell(app, id);
+            }
+        }
     }
 
     /// Does what a click on an app is for. An app without a window here is to
@@ -369,11 +374,13 @@ fn follow_apps(
     event_loop
         .handle()
         .insert_source(worked, move |(), (), shell| {
-            if news.take_work(shell.windows()) {
-                shell.rearrange();
+            if let Some(other_items) = news.take_work(shell.windows()) {
+                if other_items {
+                    shell.rearrange();
+                }
+                // Also without them a window may belong to another one now.
+                shell.windows_moved();
             }
-            // Also without other items a window may belong to another one now.
-            shell.windows_moved();
         })
         .map_err(|error| anyhow!("cannot watch for the installed apps: {error}"))?;
     if let Some(inotify) = live.worker.borrow().inotify() {

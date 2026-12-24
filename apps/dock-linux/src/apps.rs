@@ -430,15 +430,23 @@ impl Apps {
         app: &'a str,
         output: Option<&'a str>,
     ) -> impl Iterator<Item = u64> + 'a {
+        let all = self.windows_in(output);
+        all.filter_map(move |(owner, number)| (owner == app).then_some(number))
+    }
+
+    /// The windows that count in the dock on this output: their apps and
+    /// numbers.
+    pub fn windows_in<'a>(
+        &'a self,
+        output: Option<&'a str>,
+    ) -> impl Iterator<Item = (&'a str, u64)> + 'a {
         // Without a name the dock has the list for `anywhere`.
         let anywhere = !self.by_output || output.is_none();
-        let counts = move |window: &&Owned| {
-            window.here && window.app == app && (anywhere || window.is_on(output))
-        };
+        let counts = move |window: &&Owned| window.here && (anywhere || window.is_on(output));
         self.windows
             .iter()
             .filter(counts)
-            .map(|window| window.number)
+            .map(|window| (window.app.as_str(), window.number))
     }
 
     /// The icons of all apps that are or may soon be in a dock, each once.

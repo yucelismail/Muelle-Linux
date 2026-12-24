@@ -48,16 +48,24 @@ impl Targets {
     }
 
     /// The items that have a key, and where their icons are on the surface at
-    /// rest, in logical pixels.
+    /// rest, in logical pixels. Only what is on it: the compositor may have made
+    /// it smaller than asked for.
     pub fn icons(&self) -> Vec<(&Key, Area)> {
         let placed = placed(&self.geometry, self.size, Scale::ONE, Pose::REST);
         let icons = self.keys.iter().zip(placed.items);
+        let within = |from: f32, length: f32, most: u32| {
+            let end = ((from + length).max(0.0) as u32).min(most);
+            let from = from.max(0.0) as u32;
+            Some((from, end.checked_sub(from).filter(|&length| length > 0)?))
+        };
         let icons = icons.filter_map(|(key, (_, rect))| {
+            let (x, width) = within(rect.x, rect.width, self.size.0)?;
+            let (y, height) = within(rect.y, rect.height, self.size.1)?;
             let area = Area {
-                x: rect.x as u32,
-                y: rect.y as u32,
-                width: rect.width as u32,
-                height: rect.height as u32,
+                x,
+                y,
+                width,
+                height,
             };
             Some((key.as_ref()?, area))
         });
@@ -152,6 +160,23 @@ mod tests {
                 assert_eq!(targets.at(Pose::REST, middle), Some(key), "{edge:?}");
                 let corner = (f64::from(icon.x) + 0.5, f64::from(icon.y) + 0.5);
                 assert_eq!(targets.at(Pose::REST, corner), Some(key), "{edge:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn icons_beyond_a_surface_that_is_too_small_are_cut_or_left_out() {
+        for edge in [DockEdge::Bottom, DockEdge::Left, DockEdge::Right] {
+            let whole = targets(edge);
+            for size in [(20, 400), (400, 20), (60, 60), (1, 1)] {
+                let targets = Targets::new(&whole.geometry, &whole.keys, size);
+                for (_, icon) in targets.icons() {
+                    assert!(icon.width > 0 && icon.x + icon.width <= size.0, "{icon:?}");
+                    assert!(
+                        icon.height > 0 && icon.y + icon.height <= size.1,
+                        "{icon:?}"
+                    );
+                }
             }
         }
     }

@@ -116,8 +116,14 @@ pointer move $((W / 2)) 100
 begin "minimized windows keep it, and come back"
 script "$(window red).minimized = true;"
 expect true print "String($(window red).minimized)"
-expect_at red $RED $ROW
+# Until the dock has heard of it.
+sleep 0.4
+is_at red $RED $ROW || fail "minimized, it is at $(icon red)"
 script "$(window red).minimized = false;"
+expect false print "String($(window red).minimized)"
+sleep 0.4
+is_at red $RED $ROW || fail "back again, it is at $(icon red)"
+[[ $(requests) == "$before" ]] || fail "$(($(requests) - before)) requests for nothing"
 
 begin "the icons move with a new app"
 before=$(requests)
@@ -127,7 +133,8 @@ expect_at red $((RED - 44)) $ROW
 expect_at blue $((YELLOW + 43)) $ROW
 
 # Only for blue: the others stay where they are on the surface, which is longer
-# at both ends. And not first in the dock that has its new size earlier.
+# at both ends. (At scales such as 1.1 they may move by the rounding.) And not
+# first in the dock that has its new size earlier.
 sleep 0.4
 [[ $(requests) == $((before + 1)) ]] || fail "$(($(requests) - before)) requests instead of 1"
 
@@ -175,10 +182,12 @@ before=$(requests)
 expect_idle
 [[ $before == "$(requests)" ]] || fail "it tells more"
 
-begin "the icons move back when the app closes"
+begin "an app that closes stays as the last used one, and moves no icon"
 tell "close blue"
-# It stays as the last used one, so the pins do not move; without it they do.
-expect_at red $((RED - 44)) $ROW
+expect false print "String(!!$(window blue))"
+sleep 0.4
+is_at red $((RED - 44)) $ROW || fail "it is at $(icon red)"
+[[ $(requests) == "$before" ]] || fail "$(($(requests) - before)) requests for nothing"
 ends
 
 begin "without the dock there is no icon"
@@ -212,7 +221,7 @@ expect_at blue $((YELLOW + 43)) $ROW
 expect_at red $((1280 + RED)) $ROW
 expect_at yellow $((YELLOW - 44)) $ROW
 tell "close blue"
-# Nothing of it is left.
+# Nothing of it is left, so the icons move back.
 expect_at yellow $YELLOW $ROW
 ends
 
