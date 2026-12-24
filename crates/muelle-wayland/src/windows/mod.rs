@@ -17,6 +17,7 @@ use wayland_client::{
         wl_callback::{self, WlCallback},
         wl_output::WlOutput,
         wl_seat::WlSeat,
+        wl_surface::WlSurface,
     },
 };
 use wayland_protocols_plasma::plasma_window_management::client::org_kde_plasma_window::OrgKdePlasmaWindow;
@@ -27,7 +28,7 @@ use self::{
     model::{Model, Place},
     plasma::Plasma,
 };
-use crate::shell::Shell;
+use crate::{canvas::Area, shell::Shell};
 
 /// What this compositor tells about windows and lets the dock do with them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -130,6 +131,12 @@ impl Windows {
         self.model.get(id)
     }
 
+    /// The window with this `WindowId::number`.
+    pub fn numbered(&self, number: u64) -> Option<WindowId> {
+        let id = WindowId::numbered(number)?;
+        self.get(id).map(|_| id)
+    }
+
     /// In the order in which they opened.
     pub fn iter(&self) -> impl Iterator<Item = (WindowId, &Window)> {
         self.model.iter()
@@ -181,6 +188,24 @@ impl Windows {
             Some(Handle::Plasma(window)) => plasma::minimize(window),
             Some(Handle::Wlr(window)) => window.set_minimized(),
             None => {}
+        }
+    }
+
+    /// Whether `set_icon` does anything.
+    pub(crate) const fn takes_icons(&self) -> bool {
+        matches!(self.backend, Some(Backend::Plasma(_)))
+    }
+
+    /// Tells where on a dock the icon of the window is, or that it is no longer
+    /// there. The others have a request for it too, but none that minimizes.
+    pub(crate) fn set_icon(&self, id: WindowId, dock: &WlSurface, area: Option<Area>) {
+        if let Some(Handle::Plasma(window)) = self.handles.get(&id) {
+            match area {
+                Some(area) => {
+                    window.set_minimized_geometry(dock, area.x, area.y, area.width, area.height);
+                }
+                None => window.unset_minimized_geometry(dock),
+            }
         }
     }
 

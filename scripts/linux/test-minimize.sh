@@ -1,0 +1,243 @@
+#!/usr/bin/env bash
+# Where KWin believes the icons of the windows to be, into which it minimizes
+# them: a KWin of its own without a screen, with two outputs side by side.
+#
+# Usage, after
+#   cargo build -p muelle-linux
+#   cargo build -p muelle-wayland --example client --example pointer
+#   scripts/linux/test-minimize.sh [SCALE]
+#
+# Needs KWin, dbus-daemon and gdbus. There is nothing to test in Sway, which
+# cannot minimize.
+#
+# Environment: IDLE (seconds in which nothing may happen, 3) and that of
+# harness.sh.
+set -euo pipefail
+
+command -v gdbus >/dev/null || {
+  echo "gdbus is not installed" >&2
+  exit 1
+}
+# shellcheck disable=SC2034 # for live.sh
+KWIN_BUS=1 KWIN_OUTPUTS=2 KWIN_SCALE=${1:-1}
+set -- kwin
+# shellcheck source=scripts/linux/live.sh
+source "$(dirname "${BASH_SOURCE[0]}")/live.sh"
+
+read -r W H < <(python3 -c "print(int(1280 / $KWIN_SCALE), int(720 / $KWIN_SCALE))")
+start_pointer "$WORK" $((2 * W)) "$H"
+
+window() { echo "workspace.windowList().find((w) => w.caption == '$1')"; }
+# The icon of a window on the screen, or `none`.
+icon() { # window
+  print "((r) => r.width ? [r.x, r.y, r.width, r.height].map(Math.round).join(' ') : 'none')($(window "$1").iconGeometry)"
+}
+# Half a pixel may be rounded either way.
+is_at() { # window, x, y of the corner
+  local x y width height
+  read -r x y width height < <(icon "$1") || true
+  [[ -n $height && $width == 48 && $height == 48 ]] || return
+  ((x - $2 <= 1 && $2 - x <= 1 && y - $3 <= 1 && $3 - y <= 1))
+}
+expect_at() { # window, x, y
+  eventually is_at "$@" || fail "the icon of $1 is not at $2 $3 but at $(icon "$1")"
+}
+place() { # window, x, y
+  local window
+  window=$(window "$1")
+  script "$window.frameGeometry = { x: $2, y: $3, width: 64, height: 64 };"
+  expect "$2 $3" print "$window.pos.x + ' ' + $window.pos.y"
+}
+opens() { # words of `open` or `dialog`
+  tell "$*"
+  expect true print "String(!!$(window "${3:-$2}"))"
+}
+requests() { grep -cE -- '-> org_kde_plasma_window[@#][0-9]+\.(un)?set_minimized_geometry\(' "$WORK/dock.log" || true; }
+# For `requests` and `drawings`.
+# shellcheck disable=SC2034 # for harness.sh
+DOCK_ENV=(WAYLAND_DEBUG=1)
+start() { # settings, number of docks
+  rm -f "$WORK/dock.log"
+  start_dock "$1"
+  expect "${2:-1}" shown
+}
+ends() {
+  alive || fail "the dock is gone"
+  stop_dock
+}
+PINS='"pinned": ["red.desktop", "yellow.desktop"]'
+# Of the first output, with these two icons: their corners.
+RED=$((W / 2 - 54)) YELLOW=$((W / 2 + 6)) ROW=$((H - 65))
+
+expect "$W" print "workspace.screens[1].geometry.x"
+opens open red
+opens open red r2
+opens open yellow
+place red 10 10
+place r2 100 10
+place yellow 200 10
+expect none icon red
+
+begin "each window has the icon of its app"
+start "{$PINS, \"dockAllDisplays\": true}" 2
+grep -q "at $KWIN_SCALE," "$LOG" || fail "the scale is not $KWIN_SCALE"
+expect_at red $RED $ROW
+expect_at r2 $RED $ROW
+expect_at yellow $YELLOW $ROW
+
+begin "the dock on the output of the window, though the other is nearer"
+place red $((W - 70)) 10
+expect_at red $RED $ROW
+place red $((W + 10)) 10
+expect_at red $((W + RED)) $ROW
+place red $((2 * W - 70)) 10
+expect_at red $((W + RED)) $ROW
+place red 10 10
+expect_at red $RED $ROW
+
+begin "magnification moves nothing, and nothing is told twice"
+rests
+before=$(requests)
+((before >= 3)) || fail "the requests are not in the log: $before"
+drawn=$(drawings)
+pointer move $((RED + 24)) $((ROW + 24))
+pointer move $((YELLOW + 24)) $((ROW + 24))
+grows() { (($(drawings) > drawn)); }
+eventually grows || fail "the dock was not magnified"
+other="workspace.windowList().filter((w) => w.caption == 'other').length"
+tell "title red other"
+expect 1 print "$other"
+tell "title red red"
+expect 0 print "$other"
+script "workspace.activeWindow = $(window red);"
+script "workspace.activeWindow = $(window yellow);"
+place r2 120 40
+sleep 0.4
+[[ $(requests) == "$before" ]] || fail "$(($(requests) - before)) requests for nothing"
+expect_at red $RED $ROW
+pointer move $((W / 2)) 100
+
+begin "minimized windows keep it, and come back"
+script "$(window red).minimized = true;"
+expect true print "String($(window red).minimized)"
+# Until the dock has heard of it.
+sleep 0.4
+is_at red $RED $ROW || fail "minimized, it is at $(icon red)"
+script "$(window red).minimized = false;"
+expect false print "String($(window red).minimized)"
+sleep 0.4
+is_at red $RED $ROW || fail "back again, it is at $(icon red)"
+[[ $(requests) == "$before" ]] || fail "$(($(requests) - before)) requests for nothing"
+
+begin "the icons move with a new app"
+before=$(requests)
+opens open blue
+# Half of an icon, of the line with its margins, and of two gaps: 43.5.
+expect_at red $((RED - 44)) $ROW
+expect_at blue $((YELLOW + 43)) $ROW
+
+begin "a dialog has the icon of its app"
+opens dialog red d1 red
+expect_at d1 $((RED - 44)) $ROW
+tell "close d1"
+
+begin "a window on another desktop is in no dock"
+script "workspace.createDesktop(1, 'two');"
+expect 2 print "workspace.desktops.length"
+script "$(window yellow).desktops = [workspace.desktops[1]];"
+expect none icon yellow
+script "$(window yellow).desktops = [workspace.desktops[0]];"
+expect_at yellow $((YELLOW - 44)) $ROW
+
+begin "the user goes to another desktop"
+script "workspace.currentDesktop = workspace.desktops[1];"
+expect none icon red
+expect none icon yellow
+script "workspace.currentDesktop = workspace.desktops[0];"
+expect_at red $((RED - 44)) $ROW
+expect_at yellow $((YELLOW - 44)) $ROW
+
+begin "a window that is to be in no list has no icon"
+script "$(window yellow).skipTaskbar = true;"
+expect none icon yellow
+script "$(window yellow).skipTaskbar = false;"
+expect_at yellow $((YELLOW - 44)) $ROW
+
+begin "a window goes from one app to another, and the dock stays as it is"
+opens open red r3
+place r3 100 100
+expect_at r3 $((RED - 44)) $ROW
+# From now on the client calls it by its app, KWin by its title.
+tell "rename r3 yellow"
+expect_at r3 $((YELLOW - 44)) $ROW
+expect_at red $((RED - 44)) $ROW
+script "$(window r3).closeWindow();"
+expect false print "String(!!$(window r3))"
+
+begin "at rest"
+rests
+before=$(requests)
+expect_idle
+[[ $before == "$(requests)" ]] || fail "it tells more"
+
+begin "an app that closes stays as the last used one, and moves no icon"
+drawn=$(drawings)
+tell "close blue"
+expect false print "String(!!$(window blue))"
+# Its dot goes: the dock has heard of it.
+eventually grows || fail "the dock was not drawn without the dot"
+sleep 0.4
+is_at red $((RED - 44)) $ROW || fail "it is at $(icon red)"
+[[ $(requests) == "$before" ]] || fail "$(($(requests) - before)) requests for nothing"
+ends
+
+begin "without the dock there is no icon"
+expect none icon red
+
+begin "docks on a side"
+start "{$PINS, \"showRecents\": false, \"dockAllDisplays\": true, \"dockPosition\": \"left\"}" 2
+# The dot is on the side of the edge.
+SIDE=17 UPPER=$((H / 2 - 54))
+expect_at yellow $SIDE $((UPPER + 60))
+# In the right half, where the other dock is nearer.
+place red $((W / 2 + 100)) $((H / 2))
+expect_at red $SIDE $UPPER
+place red $((W + 100)) $((H / 2))
+expect_at red $((W + SIDE)) $UPPER
+ends
+start "{$PINS, \"showRecents\": false, \"dockAllDisplays\": true, \"dockPosition\": \"right\"}" 2
+expect_at red $((2 * W - SIDE - 48)) $UPPER
+expect_at yellow $((W - SIDE - 48)) $((UPPER + 60))
+ends
+
+begin "each dock has only the windows on its output"
+start "{$PINS, \"showRecents\": false, \"dockAllDisplays\": true, \"dockApps\": \"display\"}" 2
+opens open blue
+place blue $((W + 10)) 10
+expect_at blue $((W + YELLOW + 43)) $ROW
+expect_at red $((W + RED - 44)) $ROW
+expect_at yellow $YELLOW $ROW
+place blue 10 10
+expect_at blue $((YELLOW + 43)) $ROW
+expect_at red $((W + RED)) $ROW
+expect_at yellow $((YELLOW - 44)) $ROW
+tell "close blue"
+# Nothing of it is left, so the icons move back.
+expect_at yellow $YELLOW $ROW
+ends
+
+begin "a single dock tells for all outputs"
+start "{$PINS, \"showRecents\": false}"
+at_one_dock() { is_at red $RED $ROW || is_at red $((W + RED)) $ROW; }
+eventually at_one_dock || fail "it is at $(icon red)"
+one=$(icon red)
+place red $((W + 10)) 10
+sleep 0.4
+[[ $(icon red) == "$one" ]] || fail "it went to $(icon red)"
+place red 10 10
+sleep 0.4
+[[ $(icon red) == "$one" ]] || fail "it went to $(icon red)"
+ends
+kill "$WINDOWS"
+
+echo "$CASES cases passed"

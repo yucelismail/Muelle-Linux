@@ -58,6 +58,7 @@ use crate::{
     frames::{Frames, Motion},
     geometry::{Geometry, Placement, SHADOW_ROOM, oriented},
     hover::{Hover, Pose},
+    icons::{Teller, Told as IconsTold},
     label::{self, Change, Label, Labels, Shown, Tools},
     pixels::PixelFormat,
     pointer::Pointers,
@@ -65,7 +66,7 @@ use crate::{
     retry::Retry,
     ring::Ring,
     scale::{Fractional, Scale},
-    windows::{News, Windows},
+    windows::{News, WindowId, Windows},
 };
 
 /// The name compositors show for the surface, for example in layer rules.
@@ -117,6 +118,7 @@ pub struct Options {
     pub labels: Box<dyn Labels>,
     pub windows: FollowWindows,
     pub click: OnClick,
+    pub windows_in: WindowsIn,
     /// The first drawing waits until [`Shell::release`], but no longer than
     /// this; everything else goes on meanwhile.
     pub hold: Option<Duration>,
@@ -127,6 +129,11 @@ pub struct Options {
 /// Told of a click once everything else that came with it is known: the list
 /// of windows is the newest one.
 pub type OnClick = Box<dyn FnMut(&Windows, &Click)>;
+
+/// Names each window that has an item in the dock on this output, with the key
+/// of that item. Asked again after news of windows, and when a dock is drawn
+/// anew; `Shell::windows_moved` is for anything else.
+pub type WindowsIn = Box<dyn Fn(&Windows, Option<&str>, &mut dyn FnMut(&str, WindowId))>;
 
 /// The protocols for fractional scales, when the compositor has both.
 struct FractionalScales {
@@ -323,6 +330,8 @@ struct Dock {
     postponed: bool,
     created: Instant,
     shown: bool,
+    /// What `changes` was when `settle` last ended.
+    changed: bool,
 }
 
 impl Dock {
@@ -341,6 +350,12 @@ impl Dock {
         }
         self.geometry = geometry;
         self.fitted = self.room;
+    }
+
+    /// Whether it goes from one size or output to another: what is on the
+    /// surface may no longer fit its items.
+    fn changes(&self) -> bool {
+        self.probe.is_some() || self.phase != Phase::Ready
     }
 
     /// Whether magnification has something to draw, and may.
@@ -472,6 +487,10 @@ pub struct Shell {
     label_version: u64,
     /// For `settle`.
     clicks: Vec<Click>,
+    /// The places of the icons that the compositor knows.
+    icons_told: IconsTold<WindowId, ObjectId>,
+    /// They may be other ones by now.
+    icons_due: bool,
     hold: Hold,
     stopping: bool,
     failure: Option<Error>,
@@ -500,6 +519,8 @@ impl Shell {
             arrangement: 0,
             label_version: 0,
             clicks: Vec::new(),
+            icons_told: IconsTold::default(),
+            icons_due: false,
             hold: options.hold.map_or(Hold::Released, Hold::Held),
             options,
             capabilities: Capabilities::bind(&globals, &registry_state, &compositor, &qh),
@@ -603,6 +624,11 @@ impl Shell {
     /// they are.
     pub const fn relabel(&mut self) {
         self.label_version += 1;
+    }
+
+    /// `Options::windows_in` may now have another answer.
+    pub const fn windows_moved(&mut self) {
+        self.icons_due = true;
     }
 
     pub const fn windows(&self) -> &Windows {
@@ -908,6 +934,7 @@ impl Shell {
             postponed: false,
             created: Instant::now(),
             shown: false,
+            changed: true,
         });
     }
 
@@ -975,10 +1002,18 @@ impl Shell {
     /// Called once all events at hand have been read: a change of the output's
     /// scale changes all of them, and is to be drawn once.
     fn settle(&mut self) {
-        if let Some(news) = self.windows.take_news(&self.output_state)
-            && (self.options.windows)(&self.windows, &news)
-        {
-            self.rearrange();
+        if let Some(news) = self.windows.take_news(&self.output_state) {
+            // Not for each new title.
+            let shown = [&news.opened, &news.closed, &news.changed];
+            self.icons_due |= news.desktop || shown.iter().any(|ids| !ids.is_empty());
+            if (self.options.windows)(&self.windows, &news) {
+                self.rearrange();
+            }
+        }
+        if self.icons_due && !self.clicks.is_empty() {
+            // One may minimize a window that has just gone to another output.
+            self.name_docks();
+            self.tell_icons();
         }
         for click in std::mem::take(&mut self.clicks) {
             (self.options.click)(&self.windows, &click);
@@ -1034,6 +1069,47 @@ impl Shell {
                 self.docks[index].motion.forget();
             }
         }
+        for dock in &mut self.docks {
+            // Once at the end of a change, however long that takes.
+            let changes = dock.changes();
+            self.icons_due |= std::mem::replace(&mut dock.changed, changes) && !changes;
+        }
+        if std::mem::take(&mut self.icons_due) {
+            self.tell_icons();
+        }
+    }
+
+    /// Tells the compositor where the icons of the windows are, as far as it
+    /// does not know. They are those on the surfaces: a dock that is still to
+    /// be drawn tells after that.
+    fn tell_icons(&mut self) {
+        if !self.windows.takes_icons() {
+            return;
+        }
+        let docks = self.docks.iter().map(|dock| Teller {
+            surface: dock.layer.wl_surface().id(),
+            output: dock.name.clone(),
+            icons: match &dock.targets {
+                Some(targets) if !dock.changes() => Some(targets.icons()),
+                _ => None,
+            },
+        });
+        let docks: Vec<_> = docks.collect();
+        let places = self.icons_told.places(
+            &docks,
+            |output, tell| (self.options.windows_in)(&self.windows, output, tell),
+            |id, output| {
+                let window = self.windows.get(id);
+                window.is_some_and(|window| window.outputs.iter().any(|on| on == output))
+            },
+        );
+        for (id, surface, area) in self.icons_told.update(places) {
+            // What was told of a surface that is gone went with it.
+            let mut surfaces = self.docks.iter().map(|dock| dock.layer.wl_surface());
+            if let Some(surface) = surfaces.find(|other| other.id() == surface) {
+                self.windows.set_icon(id, surface, area);
+            }
+        }
     }
 
     /// Takes the names of the outputs that the docks are on now. While a dock
@@ -1048,6 +1124,7 @@ impl Shell {
                 renamed = true;
             }
         }
+        self.icons_due |= renamed;
         if renamed && self.options.items_by_output {
             self.rearrange();
         }
@@ -1165,6 +1242,7 @@ impl Shell {
             frames,
             version,
             label_version,
+            icons_due,
             ..
         } = self;
         let dock = &mut docks[index];
@@ -1326,6 +1404,7 @@ impl Shell {
         if !matches!(&dock.drawn, Some(last) if last.is_like(&drawn)) {
             let keys = &dock.placement.keys;
             dock.targets = Some(Targets::new(&dock.geometry, keys, drawn.size));
+            *icons_due = true;
         }
         dock.drawn = Some(drawn);
         dock.painted = painted;
@@ -1520,6 +1599,8 @@ impl LayerShellHandler for Shell {
         // first, and `output_destroyed` then settles it.
         if let Some(index) = self.docks.iter().position(|dock| &dock.layer == layer) {
             let dock = self.docks.swap_remove(index);
+            // Another one may have to tell for it.
+            self.icons_due = true;
             self.log("the compositor closed the dock");
             self.put_back_later(&dock);
         } else if let Some(dock) = self.probing(layer) {
@@ -1634,6 +1715,7 @@ impl OutputHandler for Shell {
         self.windows.output_gone(&output);
         self.docks
             .retain(|dock| dock.output.as_ref() != Some(&output));
+        self.icons_due = true;
         self.outputs_changed(Some(&output));
     }
 }

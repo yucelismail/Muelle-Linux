@@ -8,8 +8,10 @@ use muelle_core::frame::Frame;
 use wayland_client::protocol::wl_seat::WlSeat;
 
 use crate::{
+    canvas::{Area, placed},
     geometry::{Geometry, oriented},
     hover::Pose,
+    scale::Scale,
 };
 
 /// `BTN_LEFT` of `linux/input-event-codes.h`.
@@ -45,6 +47,31 @@ impl Targets {
         }
     }
 
+    /// The items that have a key, and where their icons are on the surface at
+    /// rest, in logical pixels. Only what is on it: the compositor may have made
+    /// it smaller than asked for.
+    pub fn icons(&self) -> Vec<(&Key, Area)> {
+        let placed = placed(&self.geometry, self.size, Scale::ONE, Pose::REST);
+        let icons = self.keys.iter().zip(placed.items);
+        let within = |from: f32, length: f32, most: u32| {
+            let end = ((from + length).max(0.0) as u32).min(most);
+            let from = from.max(0.0) as u32;
+            Some((from, end.checked_sub(from).filter(|&length| length > 0)?))
+        };
+        let icons = icons.filter_map(|(key, (_, rect))| {
+            let (x, width) = within(rect.x, rect.width, self.size.0)?;
+            let (y, height) = within(rect.y, rect.height, self.size.1)?;
+            let area = Area {
+                x,
+                y,
+                width,
+                height,
+            };
+            Some((key.as_ref()?, area))
+        });
+        icons.collect()
+    }
+
     /// The item at a place of the surface: along the bar with half of the gap
     /// on either side, as for the labels; across it from the edge of the
     /// screen as far as the bar or the icon goes, whichever is larger.
@@ -70,7 +97,7 @@ mod tests {
     use muelle_core::{frame::DockEdge, layout::Metrics};
 
     use super::*;
-    use crate::{canvas::Item, geometry::Placement, scale::Scale};
+    use crate::{canvas::Item, geometry::Placement};
 
     /// Three icons of 48 px and a separator before the last. The bar is 66
     /// thick and 8 from the edge.
@@ -117,6 +144,40 @@ mod tests {
             assert_eq!(hit(33.0, 75.0), None, "beyond it, {edge:?}");
             assert_eq!(hit(33.0, -2.0), None, "above the bar, {edge:?}");
             assert_eq!(hit(-30.0, 30.0), None, "beside it, {edge:?}");
+        }
+    }
+
+    #[test]
+    fn icons_are_told_where_they_rest_on_the_surface() {
+        for edge in [DockEdge::Bottom, DockEdge::Left, DockEdge::Right] {
+            let targets = targets(edge);
+            let icons = targets.icons();
+            let keys: Vec<&str> = icons.iter().map(|(key, _)| &***key).collect();
+            assert_eq!(keys, ["a", "c"], "{edge:?}");
+            for (key, icon) in icons {
+                assert_eq!((icon.width, icon.height), (48, 48));
+                let middle = (f64::from(icon.x + 24), f64::from(icon.y + 24));
+                assert_eq!(targets.at(Pose::REST, middle), Some(key), "{edge:?}");
+                let corner = (f64::from(icon.x) + 0.5, f64::from(icon.y) + 0.5);
+                assert_eq!(targets.at(Pose::REST, corner), Some(key), "{edge:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn icons_beyond_a_surface_that_is_too_small_are_cut_or_left_out() {
+        for edge in [DockEdge::Bottom, DockEdge::Left, DockEdge::Right] {
+            let whole = targets(edge);
+            for size in [(20, 400), (400, 20), (60, 60), (1, 1)] {
+                let targets = Targets::new(&whole.geometry, &whole.keys, size);
+                for (_, icon) in targets.icons() {
+                    assert!(icon.width > 0 && icon.x + icon.width <= size.0, "{icon:?}");
+                    assert!(
+                        icon.height > 0 && icon.y + icon.height <= size.1,
+                        "{icon:?}"
+                    );
+                }
+            }
         }
     }
 

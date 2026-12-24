@@ -21,7 +21,7 @@ use muelle_config::{Appearance, Config, DockPosition, Look};
 use muelle_core::{frame::DockEdge, layout::Metrics};
 use muelle_wayland::{
     Canvas, Click, Draw, Item, Key, LabelCanvas, Labels, Options, PixelOrder, Placement, Shell,
-    Windows,
+    WindowId, Windows,
 };
 use muelle_xdg::{BaseDirs, IconDirs, Locale};
 
@@ -133,6 +133,7 @@ fn show(event_loop: &mut EventLoop<'static, Shell>, signals: Signals) -> Result<
     let other_desktops = config.show_other_workspaces;
     let items_by_output = live.apps.borrow().differ_by_output();
     let clicks = Rc::clone(&live);
+    let owners = Rc::clone(&live);
     let options = Options {
         every_output: config.dock_all_displays,
         placement: {
@@ -156,6 +157,7 @@ fn show(event_loop: &mut EventLoop<'static, Shell>, signals: Signals) -> Result<
             (shown || (news.desktop && !other_desktops)) && live.follow(windows)
         }),
         click: Box::new(move |windows, click| clicks.click(windows, click)),
+        windows_in: Box::new(move |windows, output, tell| owners.windows_in(windows, output, tell)),
         hold: follows.then_some(THEME_WAIT),
         log: log::line,
     };
@@ -222,8 +224,8 @@ impl Live {
     }
 
     /// Takes what the worker has found out. Returns whether the docks have
-    /// other items now, as `follow`.
-    fn take_work(self: &Rc<Self>, windows: &Windows) -> bool {
+    /// other items now, as `follow`; `None` if nothing about the windows is new.
+    fn take_work(self: &Rc<Self>, windows: &Windows) -> Option<bool> {
         let all = self.worker.borrow_mut().take_news();
         let mut changed = false;
         for news in all {
@@ -249,7 +251,7 @@ impl Live {
                 News::Process(window, pid, process) => apps.set_process(window, pid, process),
             };
         }
-        changed && self.follow(windows)
+        changed.then(|| self.follow(windows))
     }
 
     /// Takes the open windows. Returns whether the docks have other items
@@ -279,6 +281,20 @@ impl Live {
             self.tidy_later();
         }
         changed
+    }
+
+    /// Tells the windows that count in the dock on this output, with their apps.
+    fn windows_in(
+        &self,
+        windows: &Windows,
+        output: Option<&str>,
+        tell: &mut dyn FnMut(&str, WindowId),
+    ) {
+        for (app, number) in self.apps.borrow().windows_in(output) {
+            if let Some(id) = windows.numbered(number) {
+                tell(app, id);
+            }
+        }
     }
 
     /// Does what a click on an app is for. An app without a window here is to
@@ -358,8 +374,12 @@ fn follow_apps(
     event_loop
         .handle()
         .insert_source(worked, move |(), (), shell| {
-            if news.take_work(shell.windows()) {
-                shell.rearrange();
+            if let Some(other_items) = news.take_work(shell.windows()) {
+                if other_items {
+                    shell.rearrange();
+                }
+                // Also without them a window may belong to another one now.
+                shell.windows_moved();
             }
         })
         .map_err(|error| anyhow!("cannot watch for the installed apps: {error}"))?;

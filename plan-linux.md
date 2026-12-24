@@ -4,7 +4,7 @@
 |---|---|
 | **Document** | Plan for porting Muelle (the macOS-style dock and menu bar) to Linux |
 | **Owner** | Ismail |
-| **Plan version** | **0.3.0**, 2026-12-24 (section 0.2) |
+| **Plan version** | **0.3.1**, 2026-12-24 (section 0.2) |
 | **First written** | 2026-12-15 |
 | **Base version** | Written for Muelle 0.1.40 (Windows, commit `26c90aa`); features reviewed up to 0.1.50 and its unreleased changes on 2026-12-24 (section 9.1) |
 | **Status** | In use. Phases 0 to 2 are done, Phase 3 is in progress. What is decided is in section 0.1, what is built in section 20 |
@@ -68,6 +68,7 @@ One pull request raises it once, by its largest change, and adds a line here:
 
 | Version | Date | What changed |
 |---|---|---|
+| 0.3.1 | 2026-12-24 | In KDE a window is minimized into its icon in the dock |
 | 0.3.0 | 2026-12-24 | Phase 2 done and Phase 3 in progress; a GNOME extension accepted (D-19); D-20; the files as they are now (section 8); features of Muelle up to 0.1.50 and after; version numbers for the plan |
 | 0.2.0 | 2026-12-23 | The maintainers' revision: what applies today (section 0.1), the table of new Windows features (section 9.1), D-07 to D-09 accepted, D-19 |
 | 0.1.0 | 2026-12-15 | The first plan, with the results and decisions of Phases 0 to 2 added on `linux-port` until 2026-12-23 |
@@ -604,6 +605,7 @@ windock/
 │  ├─ test-glass.sh · test-icons.sh · test-hover.sh · test-labels.sh   # what is on the screen
 │  ├─ test-windows.sh · test-live.sh # the window list, and what the dock shows of it
 │  ├─ test-filters.sh · test-click.sh # which windows a dock leaves out, and what a click does
+│  ├─ test-minimize.sh               # where KWin minimizes the windows to
 │  └─ test-apps.sh                   # apps that are installed or removed, and what is saved
 ├─ spikes/linux/                     # Phase 0 prototypes, a crate of their own
 └─ .github/workflows/
@@ -779,7 +781,7 @@ Relative sizes are rough, for one developer: **S** ≈ up to 1 week, **M** ≈ 1
 |---|---|
 | 0 Groundwork, 1 Foundations | Done |
 | 2 The dock surface | Done, except for the comparison with pictures of the Windows dock |
-| 3 Live apps | In progress. Done: the window list, open apps with their dots, noticing apps that are installed or removed, saving, a click on an open app (activate, minimize). Next: where a window minimizes to, and starting apps. Then close, attention, and changing pins and groups in the dock |
+| 3 Live apps | In progress. Done: the window list, open apps with their dots, noticing apps that are installed or removed, saving, a click on an open app (activate, minimize), and in KDE where a window minimizes to. Next: starting apps. Then close, attention, and changing pins and groups in the dock |
 | 4 and 5, then the beta | Planned |
 | 6 to 11 | Planned, after the beta |
 | GNOME extension | A community extension was accepted in #232; its pull request has not arrived yet (D-19) |
@@ -1894,6 +1896,22 @@ A click on an app with open windows does what it does on Windows with `click_sho
 Measured with `measure.sh`, 6 icons and 30 windows, no bus, 20 s of rest: 5.33 MiB of private memory (0.89 without the program's own file), 14 ms to the first frame, no CPU time and no wake-ups. The program grows from 6.65 to 6.70 MiB.
 
 Not tried: Hyprland, and a real Plasma session.
+
+#### Where a window minimizes to (2026-12-24)
+
+KWin animates a window into the icon that a panel names for it (`set_minimized_geometry`), whoever minimizes it. The dock names the resting place of the app's icon, in logical pixels of its surface. Sway and Hyprland cannot minimize, so nothing is sent there.
+
+- **Several docks:** KWin 6.6.7 does not look at outputs. Of all surfaces with a place for a window it takes the one whose upper left corner is nearest to that of the window. Seen in virtual KWin with two outputs side by side: a window at the right of the first one got the dock of the second, and with docks on the left edge this begins in the middle of the screen. So only the dock on the window's output names a place. If there is none, all docks that show the window do, and KWin chooses.
+- **When:** after news of windows other than titles, after a dock is drawn anew, though not for each frame of magnification, and once a change of its size is over. Only what differs from what KWin knows is sent, so magnification and a new title send nothing. A dock that is changing its size or output keeps the places it has named for the windows it still shows, and names the new ones when it is done. The place is taken back when the window is no longer shown in that dock.
+- **Groups** name no place yet, as a click on one does nothing yet.
+
+`scripts/linux/test-minimize.sh` asks KWin itself where it believes the icons to be, and passes in virtual KWin 6.6.7 (16 cases, at scales 1, 1.25 and 2, with two outputs).
+
+Measured with 30 windows for 30 s of rest: no CPU time and no wake-ups, in Sway (`measure.sh`) and in virtual KWin with two docks. The program has 6.71 MiB.
+
+By hand in the same KWin, an output was turned off and on again, with one dock and with a dock on each: the icon was in the dock that was left.
+
+Not tried: how the animation looks, in a real Plasma session.
 
 ## 21. Glossary
 

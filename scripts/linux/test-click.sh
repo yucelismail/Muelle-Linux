@@ -53,6 +53,8 @@ press_and_release() {
 click() { # app
   sleep 0.35
   over "$1"
+  # A click is for what is drawn: here the frame before may have a gap.
+  sleep 0.15
   press_and_release
 }
 # Slow enough for the first click to show, and far from 0.3 s.
@@ -297,15 +299,6 @@ walk(json.load(sys.stdin))'
   stays r2
   ends
 else
-  # What an expression in KWin's scripts is.
-  print() { # JavaScript
-    local mark
-    mark=$(mktemp -u MARKXXXXXXXX)
-    # The brackets end it, also if it is empty.
-    script "print('$mark<' + ($1) + '>');"
-    eventually grep -q "$mark<" "$WORK/sway.log" || return
-    sed -n "s/.*$mark<\(.*\)>.*/\1/p" "$WORK/sway.log"
-  }
   # The windows from back to front: `-` minimized, `*` with the keyboard.
   state() {
     print "workspace.stackingOrder.filter((w) => w.caption != '')
