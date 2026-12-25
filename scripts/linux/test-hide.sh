@@ -1,0 +1,311 @@
+#!/usr/bin/env bash
+# A dock that hides by itself (`autoHide`), in a compositor of its own without
+# a screen: when it comes and goes, that it keeps no space free and costs
+# nothing while it is away.
+#
+# Usage, after
+#   cargo build -p muelle-linux
+#   cargo build -p muelle-wayland --example client --example pointer
+#   scripts/linux/test-hide.sh [sway [PART]]   # on the screen
+#   scripts/linux/test-hide.sh kwin [PART]     # if it is installed: it gives no
+#                                              # pictures, so by what windows get
+#                                              # and where it believes the icons
+#                                              # to be
+#
+# The parts are bottom, left, right, panel (KWin), and cases and lasts (Sway);
+# without one all are run. They may run at the same time.
+#
+# Environment: IDLE (seconds in which nothing may happen, 3), TIMES (how often
+# the dock comes and goes in the check for leaks, 15) and that of harness.sh.
+# shellcheck disable=SC2329 # called by `eventually`
+set -euo pipefail
+
+TIMES=${TIMES:-15} PART=${2:-all}
+[[ $PART =~ ^(all|bottom|left|right|panel|cases|lasts)$ ]] || {
+  echo "unknown part $PART" >&2
+  exit 2
+}
+wanted() { [[ $PART == all || $PART == "$1" ]]; }
+# shellcheck disable=SC2034 # for live.sh
+KWIN_BUS=1
+# shellcheck source=scripts/linux/live.sh
+source "$(dirname "${BASH_SOURCE[0]}")/live.sh"
+# For `drawings`.
+DOCK_ENV=(WAYLAND_DEBUG=1)
+
+hiding() { # edge, more settings
+  echo "{\"autoHide\": true, \"dockPosition\": \"$1\", \"showRecents\": false,
+    \"pinned\": [\"red.desktop\", \"yellow.desktop\", \"blue.desktop\"]${2:+, $2}}"
+}
+start() { # settings
+  rm -f "$WORK/dock.log"
+  start_dock "$1"
+  expect 1 shown
+}
+ends() {
+  alive || fail "the dock is gone"
+  stop_dock
+}
+# Where the surface takes the pointer now: x, y, width and height.
+input() { grep -oE 'wl_region[@#][0-9]+\.add\([^)]*' "$WORK/dock.log" | tail -n 1 | sed 's/.*(//; s/,//g'; }
+# Another dock stands for a panel.
+panel() {
+  mkdir -p "$WORK/panel/muelle"
+  rm -f "$WORK/panel/muelle/muelle.log"
+  printf '%s\n' '{"pinned": ["0.desktop", "1.desktop", "2.desktop", "3.desktop", "4.desktop", "5.desktop"]}' \
+    >"$WORK/panel/muelle/config.json"
+  isolated_bg "${OWN_HOME[@]}" MUELLE_PLAIN=1 XDG_CONFIG_HOME="$WORK/panel" XDG_STATE_HOME="$WORK/panel" \
+    WAYLAND_DISPLAY="$DISPLAY_SOCKET" "$BIN" 2>/dev/null
+  PANEL=$ISO_LAST
+  # shellcheck disable=SC2329 # called by eventually
+  is_there() { grep -q "dock shown" "$WORK/panel/muelle/muelle.log"; }
+  eventually is_there || fail "there is no panel"
+}
+no_panel() {
+  kill "$PANEL"
+  wait "$PANEL" || fail "the panel failed"
+}
+
+if [[ $KIND == kwin ]]; then
+  W=1280 H=720
+  start_pointer "$WORK" $W $H
+  pointer move 640 200
+  icon() {
+    print "((r) => r.width ? [r.x, r.y, r.width, r.height].map(Math.round).join(' ') : 'none')(find('red').iconGeometry)"
+  }
+  has_icon() { [[ $(icon) != none ]]; }
+  tell "open red"
+  expect true print "String(!!find('red'))"
+  script "find('red').frameGeometry = { x: 10, y: 10, width: 64, height: 64 };"
+  area="((r) => [r.x, r.y, r.width, r.height].join(' '))(workspace.clientArea(KWin.MaximizeArea, workspace.screens[0], workspace.currentDesktop))"
+
+  for edge in bottom left right; do
+    wanted $edge || continue
+    begin "$edge: windows have the whole screen, and minimize to where the icon will be"
+    start "$(hiding "$edge" | sed 's/"autoHide": true/"autoHide": false/')"
+    eventually has_icon || fail "no icon"
+    sleep 0.4
+    shown_at=$(icon)
+    [[ $(print "$area") != "0 0 $W $H" ]] || fail "the dock that stays keeps nothing free"
+    ends
+    start "$(hiding "$edge")"
+    expect "0 0 $W $H" print "$area"
+    expect "$shown_at" icon
+    # At the very edge, not above a panel that is not there.
+    case $edge in
+      bottom) strip="[0-9]+ [0-9]+ [0-9]+ 2" ;;
+      *) strip="[0-9]+ [0-9]+ 2 [0-9]+" ;;
+    esac
+    [[ $(input) =~ ^$strip$ ]] || fail "it takes the pointer at $(input)"
+    begin "$edge: at rest while hidden"
+    rests
+    expect_idle
+    begin "$edge: it comes and goes, and the icon stays where it was"
+    drawn=$(drawings)
+    # shellcheck disable=SC2046 # two numbers
+    case $edge in
+      bottom) pointer move 640 $((H - 1)) ;;
+      left) pointer move 0 360 ;;
+      right) pointer move $((W - 1)) 360 ;;
+    esac
+    comes() { (($(drawings) > drawn + 3)) && [[ ! $(input) =~ ^$strip$ ]]; }
+    eventually comes || fail "it does not come"
+    pointer move 640 200
+    gone() { [[ $(input) =~ ^$strip$ ]]; }
+    eventually gone || fail "it does not go"
+    expect "$shown_at" icon
+    ends
+  done
+
+  if ! wanted panel; then
+    echo "$CASES cases passed ($KIND)"
+    exit
+  fi
+  begin "a panel on the same edge: the pointer has more room above it"
+  panel
+  start "$(hiding bottom)"
+  [[ $(input) =~ \ 6$ ]] || fail "it takes the pointer at $(input)"
+  pointer move 640 $((H - 82 - 3))
+  comes() { [[ ! $(input) =~ \ 6$ ]]; }
+  eventually comes || fail "it does not come above the panel"
+  pointer move 640 200
+  gone() { [[ $(input) =~ \ 6$ ]]; }
+  eventually gone || fail "it does not go"
+  begin "the panel goes: noticed the next time the dock hides"
+  no_panel
+  pointer move 640 $((H - 1))
+  eventually comes || fail "it does not come"
+  pointer move 640 200
+  gone() { [[ $(input) =~ \ 2$ ]]; }
+  eventually gone || fail "it takes the pointer at $(input)"
+  ends
+  echo "$CASES cases passed ($KIND)"
+  exit
+fi
+
+# The edge of the screen in the middle of the dock.
+edge_at() { # edge
+  case $1 in
+    bottom) echo $((W / 2)) $((H - 1)) ;;
+    left) echo 0 $((H / 2)) ;;
+    right) echo $((W - 1)) $((H / 2)) ;;
+  esac
+}
+to_edge() {
+  # shellcheck disable=SC2046 # two numbers
+  pointer move $(edge_at "$1")
+}
+hidden() { eventually same_as empty || fail "the dock is still there"; }
+is_out() { eventually differs_from empty || fail "the dock does not come"; }
+stays_hidden() { # seconds
+  sleep "$1"
+  same_as empty || fail "the dock is there"
+}
+
+away
+picture empty
+for edge in bottom left right; do
+  wanted $edge || continue
+  begin "$edge: it starts hidden, keeps nothing free and costs nothing"
+  start "$(hiding "$edge")"
+  stays_hidden 0.5
+  expect "${W}x$H" free_area "$FIRST"
+  expect_idle
+
+  begin "$edge: only a pointer that rests at the edge brings it"
+  to_edge "$edge"
+  sleep 0.06
+  away
+  stays_hidden 0.6
+  over "$edge" $SECOND_ICON 30
+  stays_hidden 0.5
+  to_edge "$edge"
+  is_out
+  sleep 0.5
+  picture out
+  same_as out || fail "it does not stand still"
+  expect_idle
+
+  begin "$edge: it stays under the pointer, and goes when that has left"
+  over "$edge" $SECOND_ICON 30
+  sleep 0.8
+  differs_from empty || fail "it went under the pointer"
+  away
+  sleep 0.15
+  differs_from empty || fail "it went at once"
+  hidden
+  expect_idle
+  ends
+done
+
+if wanted cases; then
+  begin "it is caught on its way"
+  start "$(hiding bottom '"dockAutoHideSpeed": "smooth"')"
+  to_edge bottom
+  is_out
+  sleep 0.6
+  away
+  sleep 0.36
+  to_edge bottom
+  sleep 0.6
+  differs_from empty || fail "it went"
+  away
+  hidden
+  ends
+
+  begin "a dock that comes looks like one that stays"
+  start "$(hiding bottom '"magnification": false, "showLabels": false')"
+  to_edge bottom
+  is_out
+  sleep 0.8
+  expect "red yellow blue" dock
+  away
+  hidden
+  ends
+
+  begin "at scale 1.25"
+  ipc output "$FIRST" scale 1.25 >/dev/null
+  sleep 0.3
+  picture empty
+  start "$(hiding bottom)"
+  stays_hidden 0.5
+  pointer size 1024 576
+  pointer move 512 575
+  is_out
+  pointer move 512 100
+  hidden
+  ends
+  ipc output "$FIRST" scale 1 >/dev/null
+  pointer size "$W" "$H"
+  away
+  sleep 0.3
+  picture empty
+
+  begin "not over a window that fills the screen"
+  # Under it the dock would not be shown at all.
+  start "$(hiding bottom)"
+  in_order red
+  ipc '[app_id="red"]' fullscreen enable >/dev/null
+  sleep 0.4
+  picture full
+  to_edge bottom
+  sleep 0.6
+  same_as full || fail "it came"
+  away
+  ends
+  tell "close red"
+  sleep 0.3
+  picture empty
+
+  begin "not under a button that is held at the edge"
+  start "$(hiding bottom)"
+  pointer move $((W / 2)) $((H - 1))
+  pointer press
+  sleep 0.6
+  same_as empty || fail "it came"
+  pointer release
+  away
+  to_edge bottom
+  is_out
+  over bottom $SECOND_ICON 30
+  pointer press
+  away
+  sleep 0.8
+  differs_from empty || fail "it went from under a button"
+  pointer release
+  hidden
+  ends
+fi
+
+if wanted lasts; then
+  begin "it comes and goes $TIMES times: nothing piles up"
+  DOCK_ENV=()
+  start "$(hiding bottom)"
+  comes_and_goes() { # times
+    local _
+    for _ in $(seq "$1"); do
+      to_edge bottom
+      sleep 0.35
+      away
+      sleep 0.55
+    done
+  }
+  comes_and_goes 4
+  hidden
+  # Until it has let go of the buffers of the slide.
+  sleep 1.5
+  before=$(held)
+  comes_and_goes "$TIMES"
+  hidden
+  sleep 1.5
+  after=$(held)
+  echo "  private KiB, shm KiB, files, threads: $before, then $after"
+  # shellcheck disable=SC2086 # four numbers each
+  python3 - $before $after <<'PY' || fail "$before, then $after"
+import sys
+before, after = [list(map(int, sys.argv[i:i + 4])) for i in (1, 5)]
+sys.exit(not (after[0] <= before[0] + 256 and after[1:] == before[1:]))
+PY
+  ends
+fi
+echo "$CASES cases passed ($KIND)"

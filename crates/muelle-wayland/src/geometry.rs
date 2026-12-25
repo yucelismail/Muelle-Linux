@@ -39,6 +39,9 @@ pub struct Placement {
     pub edge_gap: u32,
     /// Space kept free between the bar and maximized windows.
     pub window_gap: u32,
+    /// The dock hides by itself, at this speed (`Spring::omega`). It then keeps
+    /// nothing free.
+    pub hide: Option<f32>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -52,6 +55,8 @@ pub(crate) struct Geometry {
     thickness: u32,
     edge_gap: u32,
     window_gap: u32,
+    /// Whether windows keep clear of it.
+    reserves: bool,
     items: Vec<Item>,
     /// The bar at rest, in the coordinates of `muelle_core::frame`.
     layout: Layout,
@@ -91,6 +96,7 @@ impl Geometry {
             thickness,
             edge_gap: placement.edge_gap,
             window_gap: placement.window_gap,
+            reserves: placement.hide.is_none(),
             items: placement.items.clone(),
             layout: bar,
             magnifier,
@@ -204,11 +210,44 @@ impl Geometry {
     /// The surface reaches the screen edge, so the gap to it is part of what
     /// maximized windows leave free.
     pub fn exclusive_zone(&self) -> i32 {
+        if !self.reserves {
+            return 0;
+        }
         let zone = self
             .edge_gap
             .saturating_add(self.thickness)
             .saturating_add(self.window_gap);
         i32::try_from(zone).unwrap_or(i32::MAX)
+    }
+
+    /// How far the dock slides until nothing of it is seen, its shadow
+    /// included.
+    pub const fn slide_distance(&self) -> u32 {
+        self.edge_gap
+            .saturating_add(self.thickness)
+            .saturating_add(SHADOW_ROOM)
+    }
+
+    /// Where the hidden dock takes the pointer: as long as the bar and `depth`
+    /// deep, at the edge.
+    pub fn edge_strip(&self, size: (u32, u32), depth: u32) -> Area {
+        let bar = self.bar(size);
+        let (start, _) = oriented(self.edge, bar.x, bar.y);
+        let (length, _) = oriented(self.edge, bar.width, bar.height);
+        let (_, across) = oriented(self.edge, size.0, size.1);
+        let depth = depth.min(across);
+        let from = match self.edge {
+            DockEdge::Left => 0,
+            DockEdge::Bottom | DockEdge::Right => across - depth,
+        };
+        let (x, y) = oriented(self.edge, start, from);
+        let (width, height) = oriented(self.edge, length, depth);
+        Area {
+            x,
+            y,
+            width,
+            height,
+        }
     }
 
     /// The bar in a surface of `size`, which the compositor may have chosen
@@ -329,6 +368,7 @@ mod tests {
             max_scale: 77.0 / 48.0,
             edge_gap: 8,
             window_gap: 8,
+            hide: None,
         }
     }
 
@@ -336,6 +376,37 @@ mod tests {
         let scale = Scale::from_120ths((scale * 120.0).round() as u32);
         assert!(scale.is_some());
         scale.unwrap_or(Scale::ONE)
+    }
+
+    #[test]
+    fn a_dock_that_hides_keeps_nothing_free_and_leaves_a_strip() {
+        for (edge, strip) in [
+            (DockEdge::Bottom, (186, 2)),
+            (DockEdge::Left, (2, 186)),
+            (DockEdge::Right, (2, 186)),
+        ] {
+            let stays = Geometry::new(&placement(edge, 3), None, Scale::ONE);
+            let hides = Placement {
+                hide: Some(36.0),
+                ..placement(edge, 3)
+            };
+            let hides = Geometry::new(&hides, None, Scale::ONE);
+            assert_eq!((stays.exclusive_zone(), hides.exclusive_zone()), (82, 0));
+            assert_eq!(stays.size, hides.size);
+            // The bar, its gap and its shadow.
+            assert_eq!(hides.slide_distance(), 8 + 66 + 44);
+            let area = hides.edge_strip(hides.size, 2);
+            let bar = hides.bar(hides.size);
+            let (start, _) = oriented(edge, bar.x, bar.y);
+            assert_eq!(oriented(edge, area.x, area.y).0, start);
+            assert_eq!((area.width, area.height), strip);
+            let ends = (area.x + area.width, area.y + area.height);
+            match edge {
+                DockEdge::Left => assert_eq!(area.x, 0),
+                DockEdge::Right => assert_eq!(ends.0, hides.size.0),
+                DockEdge::Bottom => assert_eq!(ends.1, hides.size.1),
+            }
+        }
     }
 
     #[test]

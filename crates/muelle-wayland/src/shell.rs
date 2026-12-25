@@ -62,6 +62,7 @@ use crate::{
     canvas::{Area, Canvas, Draw, Lifts, Placed, placed, raised},
     frames::{Frames, Motion},
     geometry::{Geometry, Placement, SHADOW_ROOM, oriented},
+    hide::{Hide, slid, slide_pixels},
     hover::{Hover, Pose},
     icons::{Teller, Told as IconsTold},
     label::{self, Change, Label, Labels, Shown, Tools},
@@ -74,6 +75,12 @@ use crate::{
     windows::{News, WindowId, Windows},
 };
 
+/// How deep a hidden dock takes the pointer at its edge (`EDGE_DEPTH` of
+/// `apps/dock/src/edge_watch.rs`).
+const EDGE_DEPTH: u32 = 2;
+/// The same where a panel is between the dock and the edge of the screen:
+/// there nothing stops the pointer.
+const PANEL_DEPTH: u32 = 6;
 /// The name compositors show for the surface, for example in layer rules.
 const NAMESPACE: &str = "muelle-dock";
 /// KWin takes a surface for a panel only by this name. Magic Lamp looks for the
@@ -257,13 +264,19 @@ struct Drawn {
     arrangement: u64,
     /// Whether it could be blurred.
     blur: bool,
+    /// How far it has slid away, in pixels of the buffer.
+    shift: u32,
+    /// Nothing of it is there.
+    away: bool,
 }
 
 impl Drawn {
-    /// Whether the other differs only by magnification.
+    /// Whether the other differs only by magnification and the slide.
     fn is_like(&self, other: &Self) -> bool {
         let still = |drawn: &Self| Self {
             pose: Pose::REST,
+            shift: 0,
+            away: false,
             ..*drawn
         };
         still(self) == still(other)
@@ -329,6 +342,12 @@ struct Dock {
     ring: Option<Ring>,
     told: Told,
     hover: Hover,
+    hide: Hide,
+    /// How deep the screen is where the dock hides, without what panels take;
+    /// once known.
+    depth: Option<u32>,
+    /// That was asked since the dock went away.
+    asked: bool,
     /// The pointer that came or moved between two sizes, and where: it may rest
     /// there, and nothing more be heard of it.
     missed: Option<Missed>,
@@ -384,9 +403,13 @@ impl Dock {
     /// Whether magnification or a bounce has something to draw, and may.
     fn animates(&self, lifts: &Lifts) -> bool {
         let bounces = || self.bounced || lifts(self.name.as_deref(), Instant::now()).is_some();
-        let wants = self.moved || self.hover.is_moving() || self.postponed || bounces();
+        let wants = self.moved
+            || self.hover.is_moving()
+            || self.hide.is_moving()
+            || self.postponed
+            || bounces();
         // Without a buffer the dock is not there yet.
-        wants && !self.waiting && self.drawn.is_some()
+        !self.hide.is_away() && wants && !self.waiting && self.drawn.is_some()
     }
 
     /// Whether the pointer makes the dock larger than at rest.
@@ -394,8 +417,56 @@ impl Dock {
         self.hover.is_inside() && self.geometry.magnifies()
     }
 
+    /// Where the surface takes the pointer.
+    fn input(&self) -> Area {
+        let (edge, size) = (self.geometry.edge(), self.size);
+        if !self.hide.goes() {
+            // Also while it comes: it must not lose the one it comes for.
+            return self.geometry.input_area(size, self.grows());
+        }
+        let strip = self.geometry.edge_strip(size, self.edge_depth());
+        if self.hide.is_away() {
+            return strip;
+        }
+        let shift = self.hide.shift(self.geometry.slide_distance());
+        let left = slid(self.geometry.input_area(size, false), edge, shift, size);
+        joined(left, strip)
+    }
+
+    fn edge_depth(&self) -> u32 {
+        let whole = self.measured.as_ref().map(|&(_, size)| {
+            let across = if self.geometry.edge().is_vertical() {
+                size.0
+            } else {
+                size.1
+            };
+            across.max(0).cast_unsigned()
+        });
+        match (self.depth, whole) {
+            // It cannot be known on which side the panel is.
+            (Some(free), Some(whole)) if free < whole => PANEL_DEPTH,
+            _ => EDGE_DEPTH,
+        }
+    }
+
+    /// Takes the answer to `span_edge`. Returns whether the hidden dock takes
+    /// the pointer elsewhere now.
+    fn measure(&mut self, size: (u32, u32)) -> bool {
+        let edge = self.placement.edge;
+        let before = self.edge_depth();
+        self.room.span = spanned(edge, size);
+        if self.placement.hide.is_some() {
+            let (_, across) = oriented(edge, size.0, size.1);
+            self.depth = (across > 0).then_some(across);
+        }
+        before != self.edge_depth()
+    }
+
     /// The label for what is on the surface.
     fn label(&self, version: u64, labels: &mut dyn Labels) -> Option<Shown> {
+        if !self.hide.is_out() {
+            return None;
+        }
         let drawn = self.drawn.as_ref()?;
         let item = self.geometry.icon_at(drawn.pose, self.hover.along()?)?;
         let plate = labels.plate(self.name.as_deref(), item, drawn.scale.in_120ths());
@@ -442,12 +513,15 @@ impl Dock {
     }
 }
 
-/// Makes a surface without a buffer span the edge, as thin as possible. It
+/// Makes a surface without a buffer span the edge, as thin as possible, or for
+/// a dock that `hides` the whole screen, to learn of panels on that edge. It
 /// reserves nothing: the compositor then gives it what all panels leave, also
 /// those on lower layers. The answer tells the length.
-fn span_edge(layer: &LayerSurface, edge: DockEdge) {
-    let (width, height) = oriented(edge, 0, 1);
-    layer.set_anchor(if edge.is_vertical() {
+fn span_edge(layer: &LayerSurface, edge: DockEdge, hides: bool) {
+    let (width, height) = if hides { (0, 0) } else { oriented(edge, 0, 1) };
+    layer.set_anchor(if hides {
+        Edges::all()
+    } else if edge.is_vertical() {
         anchor(edge) | Edges::TOP | Edges::BOTTOM
     } else {
         anchor(edge) | Edges::LEFT | Edges::RIGHT
@@ -505,6 +579,8 @@ pub struct Shell {
     docks: Vec<Dock>,
     retry: Retry,
     retry_timer: Option<RegistrationToken>,
+    /// For `Hide::next`, and when that is.
+    wake: Option<(Instant, RegistrationToken)>,
     version: u64,
     /// Counts the calls of `rearrange`.
     arrangement: u64,
@@ -567,6 +643,7 @@ impl Shell {
             docks: Vec::new(),
             retry: Retry::default(),
             retry_timer: None,
+            wake: None,
             stopping: false,
             failure: None,
         };
@@ -730,6 +807,10 @@ impl Shell {
 
     fn point(&mut self, index: usize, pointer: u32, entered: bool, (x, y): (f64, f64)) {
         let dock = &mut self.docks[index];
+        if dock.hide.is_away() {
+            dock.hide.at_edge(pointer, (x, y), Instant::now());
+            return;
+        }
         let geometry = &dock.geometry;
         let bar = geometry.bar(dock.size);
         let (_, thickness) = oriented(geometry.edge(), bar.width, bar.height);
@@ -738,6 +819,10 @@ impl Shell {
         let at = frame.to_dock(x as f32, y as f32);
         let before = dock.hover.along();
         dock.hover.moved(pointer, entered, at, geometry.reach());
+        if dock.hide.goes() && dock.hover.is_inside() {
+            // Caught on its way.
+            dock.hide.show();
+        }
         dock.moved |= dock.grows();
         if dock.hover.along() != before {
             dock.motion.came();
@@ -753,6 +838,7 @@ impl Shell {
         for dock in &mut self.docks {
             let before = dock.hover.along();
             dock.hover.left(pointer);
+            dock.hide.left(pointer);
             if dock.missed.is_some_and(|missed| missed.pointer == pointer) {
                 dock.missed = None;
             }
@@ -762,9 +848,76 @@ impl Shell {
         }
     }
 
+    /// Any button of a pointer went down on this surface.
+    pub(crate) fn button_down(&mut self, surface: &WlSurface, pointer: u32) {
+        if let Some(index) = self.index_of(surface) {
+            self.docks[index].hide.pressed(pointer);
+        }
+    }
+
+    pub(crate) fn button_up(&mut self, pointer: u32) {
+        for dock in &mut self.docks {
+            dock.hide.released(pointer);
+        }
+    }
+
+    /// Lets the docks that hide themselves come and go.
+    fn hide_docks(&mut self) {
+        let now = Instant::now();
+        for index in 0..self.docks.len() {
+            let covered = self.is_covered(index);
+            let dock = &mut self.docks[index];
+            let kept = dock.hover.is_inside();
+            if let Some(rest) = dock.hide.decide(now, kept, covered) {
+                // It rests: nothing more may be heard of it.
+                let surface = dock.layer.wl_surface().clone();
+                self.pointer_at(&surface, rest.pointer, true, rest.at);
+            }
+        }
+    }
+
+    /// Whether the window in front fills the screen that the dock is on. Most
+    /// compositors have the dock under it anyway.
+    fn is_covered(&self, index: usize) -> bool {
+        let Some(name) = &self.docks[index].name else {
+            return false;
+        };
+        self.windows.iter().any(|(_, window)| {
+            let state = window.state;
+            state.active && state.fullscreen && window.outputs.contains(name)
+        })
+    }
+
+    /// Wakes up for the next dock that comes or goes.
+    fn wake_for_docks(&mut self) {
+        let next = self.docks.iter().filter_map(|dock| dock.hide.next()).min();
+        if next == self.wake.as_ref().map(|&(at, _)| at) {
+            return;
+        }
+        if let Some((_, timer)) = self.wake.take() {
+            self.handle.remove(timer);
+        }
+        let Some(at) = next else {
+            return;
+        };
+        let timer = Timer::from_deadline(at);
+        let source = self.handle.insert_source(timer, |_, (), shell| {
+            // `settle` does the rest.
+            shell.wake = None;
+            TimeoutAction::Drop
+        });
+        match source {
+            Ok(timer) => self.wake = Some((at, timer)),
+            Err(error) => self.fail(Error::Loop(error.error)),
+        }
+    }
+
     /// The item under a pointer at this place of a surface.
     pub(crate) fn key_at(&self, surface: &WlSurface, at: (f64, f64)) -> Option<Key> {
         let dock = &self.docks[self.index_of(surface)?];
+        if dock.hide.goes() {
+            return None;
+        }
         let pose = dock.drawn.as_ref()?.pose;
         dock.targets.as_ref()?.at(pose, at).cloned()
     }
@@ -932,7 +1085,7 @@ impl Shell {
             output.as_ref(),
         );
         // Without a buffer: the first one may only follow a `configure`.
-        span_edge(&layer, placement.edge);
+        span_edge(&layer, placement.edge, placement.hide.is_some());
         let room = Room { span: None, scale };
         let geometry = Geometry::new(&placement, None, scale);
         self.docks.push(Dock {
@@ -946,6 +1099,9 @@ impl Shell {
             name,
             probe: None,
             anchor: None,
+            hide: Hide::new(placement.hide),
+            depth: None,
+            asked: true,
             placement,
             arrangement: self.arrangement,
             phase: Phase::Probing,
@@ -992,7 +1148,7 @@ impl Shell {
             Some(PROBE_NAMESPACE),
             dock.shown_on.as_ref(),
         );
-        span_edge(&layer, dock.placement.edge);
+        span_edge(&layer, dock.placement.edge, dock.placement.hide.is_some());
         // An older one goes, and with it its answer.
         dock.probe = Some(layer);
     }
@@ -1010,7 +1166,7 @@ impl Shell {
         };
         let zone = dock.geometry.exclusive_zone();
         if let Some(anchor) = &mut dock.anchor {
-            anchor.fit(edge, *size, zone);
+            anchor.fit(edge, *size, dock.size, zone);
             return;
         }
         let layer = self.layer_shell.create_layer_surface(
@@ -1020,7 +1176,14 @@ impl Shell {
             Some(ANCHOR_NAMESPACE),
             Some(output),
         );
-        dock.anchor = Some(Anchor::new(layer, output.clone(), edge, *size, zone));
+        dock.anchor = Some(Anchor::new(
+            layer,
+            output.clone(),
+            edge,
+            *size,
+            dock.size,
+            zone,
+        ));
     }
 
     /// The dock with this anchor.
@@ -1092,6 +1255,7 @@ impl Shell {
             }
         }
         self.name_docks();
+        self.hide_docks();
         for index in 0..self.docks.len() {
             if self.stopping {
                 return;
@@ -1148,7 +1312,14 @@ impl Shell {
                 self.docks[index].motion.forget();
             }
             self.drop_anchor(index);
+            let dock = &mut self.docks[index];
+            // A panel may have come or gone, which nobody tells.
+            let away = dock.hide.is_away();
+            if !std::mem::replace(&mut dock.asked, away) && away {
+                self.probe(index);
+            }
         }
+        self.wake_for_docks();
         for dock in &mut self.docks {
             // Once at the end of a change, however long that takes.
             let changes = dock.changes();
@@ -1288,7 +1459,7 @@ impl Shell {
             // Windows may have come before the answer.
             self.arrange(index);
             let dock = &mut self.docks[index];
-            dock.room.span = spanned(dock.placement.edge, size);
+            dock.measure(size);
             dock.request(&self.connection, &self.qh);
             return;
         }
@@ -1363,14 +1534,20 @@ impl Shell {
         } = self;
         let dock = &mut docks[index];
         dock.moved = false;
-        if dock.hover.is_moving() {
+        if dock.hover.is_moving() || dock.hide.is_moving() {
             let now = Instant::now();
             // The first frame already shows a step, or it would be for
             // nothing.
             let since = |last: Instant| now.duration_since(last).as_secs_f32();
-            dock.hover.step(dock.clock.map_or(period, since));
-            dock.clock = dock.hover.is_moving().then_some(now);
+            let seconds = dock.clock.map_or(period, since);
+            dock.hover.step(seconds);
+            dock.hide.step(seconds);
+            let moves = dock.hover.is_moving() || dock.hide.is_moving();
+            dock.clock = moves.then_some(now);
         }
+        let edge = dock.geometry.edge();
+        let distance = dock.fitted.scale.pixels(dock.geometry.slide_distance());
+        let away = dock.hide.is_away();
         let drawn = Drawn {
             size: dock.size,
             bar: dock.geometry.bar(dock.size),
@@ -1380,10 +1557,12 @@ impl Shell {
             version: *version,
             arrangement: dock.arrangement,
             blur: capabilities.blur.protocol().is_some(),
+            shift: dock.hide.shift(distance),
+            away,
         };
-        let input = dock.geometry.input_area(drawn.size, dock.grows());
-        let lifts = (options.lifts)(dock.name.as_deref(), Instant::now());
-        let is_still = lifts.is_none() && !dock.bounced;
+        let input = dock.input();
+        let lifts = (options.lifts)(dock.name.as_deref(), Instant::now()).filter(|_| !away);
+        let is_still = lifts.is_none() && !dock.bounced && !dock.hide.is_moving();
         if is_still && dock.drawn == Some(drawn) && dock.told.input == Some(input) {
             dock.postponed = false;
             // While a frame is on its way, the label waits for it.
@@ -1421,7 +1600,11 @@ impl Shell {
         // Within the limits of `Scale::buffer`.
         let (width, height) = (columns.cast_signed(), rows.cast_signed());
         let surface = &dock.layer.wl_surface().clone();
-        let at_rest = drawn.pose == Pose::REST && !dock.grows() && lifts.is_none();
+        let at_rest = away
+            || (drawn.pose == Pose::REST
+                && !dock.grows()
+                && lifts.is_none()
+                && !dock.hide.is_moving());
         let mut resting = None;
         let (buffer, pixels) = if at_rest {
             let (buffer, pixels) = pool
@@ -1460,23 +1643,31 @@ impl Shell {
             lifts.as_deref().unwrap_or_default(),
             dock.geometry.bounce() * factor,
         );
-        let radius = (options.draw)(Canvas {
-            output: dock.name.as_deref(),
-            pixels,
-            width: columns,
-            height: rows,
-            bar,
-            items: &items,
-            raised: &raised,
-            icon_sides: (
-                (sides.0 * factor).round().max(1.0) as u32,
-                (sides.1 * factor).ceil() as u32,
-            ),
-            edge: dock.placement.edge,
-            scale: drawn.scale.factor(),
-            order: capabilities.pixels.order(),
-            blur: drawn.blur,
-        });
+        let radius = if away {
+            pixels.fill(0);
+            None
+        } else {
+            (options.draw)(Canvas {
+                output: dock.name.as_deref(),
+                pixels: &mut *pixels,
+                width: columns,
+                height: rows,
+                bar,
+                items: &items,
+                raised: &raised,
+                icon_sides: (
+                    (sides.0 * factor).round().max(1.0) as u32,
+                    (sides.1 * factor).ceil() as u32,
+                ),
+                edge: dock.placement.edge,
+                scale: drawn.scale.factor(),
+                order: capabilities.pixels.order(),
+                blur: drawn.blur,
+            })
+        };
+        if !away {
+            slide_pixels(pixels, edge, drawn.shift, (columns, rows));
+        }
         match &dock.fractional {
             Some(fractional) => fractional
                 .viewport
@@ -1494,7 +1685,14 @@ impl Shell {
             surface.set_input_region(Some(region.wl_region()));
             dock.told.input = Some(input);
         }
-        let blurred = radius.map_or_else(Vec::new, |radius| rounded(bar, radius, drawn.scale));
+        let mut blurred = radius.map_or_else(Vec::new, |radius| rounded(bar, radius, drawn.scale));
+        if drawn.shift > 0 {
+            let shift = (f64::from(drawn.shift) / drawn.scale.factor()).round() as u32;
+            for part in &mut blurred {
+                *part = slid(*part, edge, shift, drawn.size);
+            }
+            blurred.retain(|part| part.width > 0 && part.height > 0);
+        }
         let blurred = Some((blurred, *version));
         // Only gone once the commit below has replaced it.
         let _replaced = if dock.told.blur == blurred {
@@ -1517,7 +1715,9 @@ impl Shell {
         };
         let painted = painted(bar, &raised, drawn.scale, whole);
         let damage = match &dock.drawn {
-            Some(last) if last.is_like(&drawn) => joined(painted, dock.painted),
+            Some(last) if last.is_like(&drawn) && last.shift == drawn.shift => {
+                joined(painted, dock.painted)
+            }
             _ => whole,
         };
         surface.damage_buffer(
@@ -1753,7 +1953,7 @@ impl LayerShellHandler for Shell {
             self.configured(index, configure.new_size);
         } else if let Some(dock) = self.probing(layer) {
             // `settle` acts on it.
-            dock.room.span = spanned(dock.placement.edge, configure.new_size);
+            dock.due |= dock.measure(configure.new_size);
             dock.probe = None;
         } else if let Some(anchor) = self.anchored(layer) {
             let news = anchor.configured(configure.new_size);

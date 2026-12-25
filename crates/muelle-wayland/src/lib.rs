@@ -10,6 +10,7 @@ mod blur;
 mod canvas;
 mod frames;
 mod geometry;
+mod hide;
 mod hover;
 mod icons;
 mod label;

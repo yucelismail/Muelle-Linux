@@ -131,6 +131,7 @@ mod linux {
                 max_scale: 1.0,
                 edge_gap: 0,
                 window_gap: 0,
+                hide: None,
             }),
             items_by_output: false,
             draw: Box::new(|canvas| {

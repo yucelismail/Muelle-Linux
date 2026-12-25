@@ -61,6 +61,7 @@ jobs:
       - run: scripts/linux/test-hover.sh
         env:
           TIMES: 200
+      - run: scripts/linux/test-hide.sh
       - run: scripts/linux/test-labels.sh
         env:
           TIMES: 200
