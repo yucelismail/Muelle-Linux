@@ -32,11 +32,12 @@ pub(crate) struct Hide {
     hides: bool,
     /// From 0, where the dock is there, to 1.
     slide: Spring,
-    rest: Option<Rest>,
+    /// The pointers at the edge while it is away.
+    resting: Vec<Rest>,
     /// When it goes, if nothing keeps it until then.
     leaves: Option<Instant>,
-    /// Pointers with a button that went down on the dock.
-    pressing: Vec<u32>,
+    /// The buttons that went down on the dock, each with its pointer.
+    pressing: Vec<(u32, u32)>,
 }
 
 impl Hide {
@@ -47,7 +48,7 @@ impl Hide {
         Self {
             hides: speed.is_some(),
             slide: Spring::at(at, speed.unwrap_or(1.0)),
-            rest: None,
+            resting: Vec::new(),
             leaves: None,
             pressing: Vec::new(),
         }
@@ -84,46 +85,62 @@ impl Hide {
     /// A pointer is where the hidden dock takes it. Moving along the edge does
     /// not start anew.
     pub fn at_edge(&mut self, pointer: u32, at: (f64, f64), now: Instant) {
-        match &mut self.rest {
-            Some(rest) if rest.pointer == pointer => rest.at = at,
-            _ => {
-                self.rest = Some(Rest {
-                    pointer,
-                    at,
-                    due: Some(now + DWELL),
-                });
-            }
+        if let Some(rest) = self.resting.iter_mut().find(|rest| rest.pointer == pointer) {
+            rest.at = at;
+            return;
         }
+        // One that holds a button has not come to rest.
+        let due = (!self.is_pressed()).then(|| now + DWELL);
+        self.resting.push(Rest { pointer, at, due });
+    }
+
+    /// A pointer is on the surface, but not at the edge.
+    pub fn off_edge(&mut self, pointer: u32) {
+        self.resting.retain(|rest| rest.pointer != pointer);
+    }
+
+    pub const fn is_pressed(&self) -> bool {
+        !self.pressing.is_empty()
     }
 
     /// A pointer has left the surface, or is gone altogether.
     pub fn left(&mut self, pointer: u32) {
-        self.pressing.retain(|&other| other != pointer);
-        self.rest = self.rest.filter(|rest| rest.pointer != pointer);
+        self.pressing.retain(|&(other, _)| other != pointer);
+        self.off_edge(pointer);
     }
 
     /// A button went down on the surface. The dock does not come under it.
-    pub fn pressed(&mut self, pointer: u32) {
-        if !self.pressing.contains(&pointer) {
-            self.pressing.push(pointer);
+    pub fn pressed(&mut self, pointer: u32, button: u32) {
+        if !self.pressing.contains(&(pointer, button)) {
+            self.pressing.push((pointer, button));
         }
-        if let Some(rest) = &mut self.rest {
+        for rest in &mut self.resting {
             rest.due = None;
         }
     }
 
-    pub fn released(&mut self, pointer: u32) {
-        self.pressing.retain(|&other| other != pointer);
+    pub fn released(&mut self, pointer: u32, button: u32) {
+        self.pressing.retain(|&other| other != (pointer, button));
     }
 
     /// Comes back, also from halfway.
     pub fn show(&mut self) {
         self.slide.target = 0.0;
         self.leaves = None;
-        self.rest = None;
+        self.resting.clear();
     }
 
-    /// The one place that decides. `kept`: a pointer is on the dock.
+    /// Starts or ends the time after which it goes, but does not let it go.
+    /// `kept`: a pointer is on the dock.
+    pub fn watch(&mut self, now: Instant, kept: bool) {
+        if !self.hides || self.goes() || kept || self.is_pressed() {
+            self.leaves = None;
+        } else {
+            self.leaves.get_or_insert(now + DELAY);
+        }
+    }
+
+    /// The one place that lets it come and go. `kept` as for `watch`.
     /// `covered`: a window fills the screen, over which the dock does not come.
     /// Returns the pointer for which it comes out now.
     pub fn decide(&mut self, now: Instant, kept: bool, covered: bool) -> Option<Rest> {
@@ -131,20 +148,19 @@ impl Hide {
             return None;
         }
         if !self.goes() {
-            if kept || !self.pressing.is_empty() {
-                self.leaves = None;
-            } else if now >= *self.leaves.get_or_insert(now + DELAY) {
-                self.leaves = None;
+            self.watch(now, kept);
+            if self.leaves.take_if(|at| now >= *at).is_some() {
                 self.slide.target = 1.0;
             }
             return None;
         }
-        let rest = self.rest.as_mut()?;
-        rest.due.take_if(|due| now >= *due)?;
-        if covered {
-            return None;
+        let mut rested = None;
+        for rest in &mut self.resting {
+            if rest.due.take_if(|due| now >= *due).is_some() {
+                rested = Some(*rest);
+            }
         }
-        let rest = *rest;
+        let rest = rested.filter(|_| !covered && !self.is_pressed())?;
         self.show();
         Some(rest)
     }
@@ -152,7 +168,7 @@ impl Hide {
     /// When `decide` is to be asked again if nothing happens until then.
     pub fn next(&self) -> Option<Instant> {
         if self.goes() {
-            self.rest.and_then(|rest| rest.due)
+            self.resting.iter().filter_map(|rest| rest.due).min()
         } else {
             self.leaves
         }
@@ -178,7 +194,7 @@ pub(crate) fn slid(area: Area, edge: DockEdge, shift: u32, size: (u32, u32)) -> 
         }
         DockEdge::Left => {
             let x = area.x.saturating_sub(shift);
-            let end = (area.x + area.width).saturating_sub(shift);
+            let end = area.x.saturating_add(area.width).saturating_sub(shift);
             Area {
                 x,
                 width: end - x,
@@ -279,14 +295,56 @@ mod tests {
         assert!(hide.next().is_none());
         assert_eq!(hide.decide(after(now, 500), false, false), None);
         hide.at_edge(1, AT, now);
-        hide.pressed(1);
-        hide.released(1);
+        hide.pressed(1, 0x110);
+        hide.released(1, 0x110);
         hide.at_edge(1, AT, after(now, 300));
         assert_eq!(hide.decide(after(now, 900), false, false), None);
         // Only when it comes again.
         hide.left(1);
         hide.at_edge(1, AT, after(now, 1000));
         assert!(hide.decide(after(now, 1180), false, false).is_some());
+    }
+
+    #[test]
+    fn it_does_not_come_for_one_that_brings_a_button() {
+        let now = Instant::now();
+        let mut hide = out(now);
+        // Pressed beside the dock while that goes.
+        hide.slide.target = 1.0;
+        hide.pressed(1, 0x110);
+        settle(&mut hide);
+        hide.at_edge(1, AT, now);
+        assert!(hide.next().is_none());
+        assert_eq!(hide.decide(after(now, 500), false, false), None);
+        // Nor for another one meanwhile.
+        hide.at_edge(2, AT, now);
+        assert_eq!(hide.decide(after(now, 500), false, false), None);
+        assert!(hide.is_away());
+    }
+
+    #[test]
+    fn each_pointer_rests_for_itself() {
+        let now = Instant::now();
+        let mut hide = Hide::new(Some(36.0));
+        hide.at_edge(1, AT, now);
+        hide.at_edge(2, AT, after(now, 100));
+        hide.at_edge(1, AT, after(now, 110));
+        hide.left(2);
+        assert_eq!(hide.next(), Some(after(now, 180)));
+        let rest = hide.decide(after(now, 180), false, false);
+        assert_eq!(rest.map(|rest| rest.pointer), Some(1));
+    }
+
+    #[test]
+    fn what_changes_while_it_is_drawn_only_starts_the_time() {
+        let now = Instant::now();
+        let mut hide = out(now);
+        hide.watch(now, false);
+        assert_eq!(hide.next(), Some(after(now, 300)));
+        hide.watch(after(now, 900), false);
+        assert!(!hide.goes() && hide.next().is_some());
+        hide.watch(after(now, 900), true);
+        assert!(hide.next().is_none());
     }
 
     #[test]
@@ -304,10 +362,12 @@ mod tests {
         let mut hide = out(now);
         hide.decide(after(now, 1000), true, false);
         assert!(hide.next().is_none());
-        hide.pressed(1);
+        hide.pressed(1, 0x110);
+        hide.pressed(1, 0x111);
+        hide.released(1, 0x111);
         hide.decide(after(now, 2000), false, false);
         assert!(hide.next().is_none());
-        hide.released(1);
+        hide.released(1, 0x110);
         hide.decide(after(now, 3000), false, false);
         assert_eq!(hide.next(), Some(after(now, 3300)));
         // Asked for something else meanwhile.

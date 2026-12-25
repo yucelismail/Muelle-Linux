@@ -47,7 +47,19 @@ ends() {
   stop_dock
 }
 # Where the surface takes the pointer now: x, y, width and height.
-input() { grep -oE 'wl_region[@#][0-9]+\.add\([^)]*' "$WORK/dock.log" | tail -n 1 | sed 's/.*(//; s/,//g'; }
+input() {
+  python3 - "$WORK/dock.log" <<'PY'
+import re, sys
+# The blur has regions too.
+regions, last = {}, ""
+for line in open(sys.argv[1], errors="replace"):
+    if match := re.search(r"wl_region[@#](\d+)\.add\(([^)]*)", line):
+        regions[match[1]] = match[2].replace(",", "")
+    elif match := re.search(r"set_input_region\(wl_region[@#](\d+)", line):
+        last = regions.get(match[1], "")
+print(last)
+PY
+}
 # Another dock stands for a panel.
 panel() {
   mkdir -p "$WORK/panel/muelle"
@@ -278,6 +290,21 @@ if wanted cases; then
 fi
 
 if wanted lasts; then
+  begin "out and at rest it holds one buffer, not those of the slide"
+  start "$(hiding bottom '"magnification": false, "showLabels": false')"
+  to_edge bottom
+  is_out
+  sleep 1.5
+  out=$(held)
+  # shellcheck disable=SC2086 # four numbers
+  python3 - $out <<'PY' || fail "out and at rest it holds $out"
+import sys
+sys.exit(int(sys.argv[2]) > 384)
+PY
+  away
+  hidden
+  ends
+
   begin "it comes and goes $TIMES times: nothing piles up"
   DOCK_ENV=()
   start "$(hiding bottom)"

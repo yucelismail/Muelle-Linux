@@ -143,7 +143,7 @@ impl PointerHandler for Shell {
                     self.pointer_left(number);
                 }
                 PointerEventKind::Press { button, .. } => {
-                    self.button_down(&event.surface, number);
+                    self.button_down(&event.surface, number, button);
                     let Some(button) = Button::from_code(button) else {
                         continue;
                     };
@@ -151,7 +151,7 @@ impl PointerHandler for Shell {
                     self.press(number, button, key.map(|key| (event.surface.clone(), key)));
                 }
                 PointerEventKind::Release { button, serial, .. } => {
-                    self.button_up(number);
+                    self.button_up(number, button);
                     let Some(button) = Button::from_code(button) else {
                         continue;
                     };

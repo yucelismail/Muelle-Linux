@@ -449,17 +449,14 @@ impl Dock {
         }
     }
 
-    /// Takes the answer to `span_edge`. Returns whether the hidden dock takes
-    /// the pointer elsewhere now.
-    fn measure(&mut self, size: (u32, u32)) -> bool {
+    /// Takes the answer to `span_edge`.
+    fn measure(&mut self, size: (u32, u32)) {
         let edge = self.placement.edge;
-        let before = self.edge_depth();
         self.room.span = spanned(edge, size);
         if self.placement.hide.is_some() {
             let (_, across) = oriented(edge, size.0, size.1);
             self.depth = (across > 0).then_some(across);
         }
-        before != self.edge_depth()
     }
 
     /// The label for what is on the surface.
@@ -806,9 +803,19 @@ impl Shell {
     }
 
     fn point(&mut self, index: usize, pointer: u32, entered: bool, (x, y): (f64, f64)) {
+        let covered = self.is_covered(index);
         let dock = &mut self.docks[index];
         if dock.hide.is_away() {
-            dock.hide.at_edge(pointer, (x, y), Instant::now());
+            // While a button is down, places anywhere are told.
+            let strip = dock.input();
+            let on = |at: f64, from: u32, length: u32| {
+                (f64::from(from)..f64::from(from + length)).contains(&at)
+            };
+            if on(x, strip.x, strip.width) && on(y, strip.y, strip.height) {
+                dock.hide.at_edge(pointer, (x, y), Instant::now());
+            } else {
+                dock.hide.off_edge(pointer);
+            }
             return;
         }
         let geometry = &dock.geometry;
@@ -819,7 +826,7 @@ impl Shell {
         let at = frame.to_dock(x as f32, y as f32);
         let before = dock.hover.along();
         dock.hover.moved(pointer, entered, at, geometry.reach());
-        if dock.hide.goes() && dock.hover.is_inside() {
+        if dock.hide.goes() && dock.hover.is_inside() && !dock.hide.is_pressed() && !covered {
             // Caught on its way.
             dock.hide.show();
         }
@@ -849,15 +856,15 @@ impl Shell {
     }
 
     /// Any button of a pointer went down on this surface.
-    pub(crate) fn button_down(&mut self, surface: &WlSurface, pointer: u32) {
+    pub(crate) fn button_down(&mut self, surface: &WlSurface, pointer: u32, button: u32) {
         if let Some(index) = self.index_of(surface) {
-            self.docks[index].hide.pressed(pointer);
+            self.docks[index].hide.pressed(pointer, button);
         }
     }
 
-    pub(crate) fn button_up(&mut self, pointer: u32) {
+    pub(crate) fn button_up(&mut self, pointer: u32, button: u32) {
         for dock in &mut self.docks {
-            dock.hide.released(pointer);
+            dock.hide.released(pointer, button);
         }
     }
 
@@ -1299,6 +1306,9 @@ impl Shell {
             if dock.phase != Phase::Ready {
                 continue;
             }
+            // The strip of a hidden dock may now be another one.
+            let told = dock.told.input;
+            dock.due |= dock.hide.is_away() && told.is_some_and(|told| told != dock.input());
             let draws = (dock.due || dock.animates(&self.options.lifts)) && !self.held();
             // Not held: this takes a dock that has been drawn.
             let relabels = self.capabilities.subcompositor.is_some()
@@ -1318,6 +1328,11 @@ impl Shell {
             if !std::mem::replace(&mut dock.asked, away) && away {
                 self.probe(index);
             }
+        }
+        // A pointer may be on another place of a dock that has just changed.
+        let now = Instant::now();
+        for dock in &mut self.docks {
+            dock.hide.watch(now, dock.hover.is_inside());
         }
         self.wake_for_docks();
         for dock in &mut self.docks {
@@ -1543,7 +1558,7 @@ impl Shell {
             dock.hover.step(seconds);
             dock.hide.step(seconds);
             let moves = dock.hover.is_moving() || dock.hide.is_moving();
-            dock.clock = moves.then_some(now);
+            dock.clock = (moves && !dock.hide.is_away()).then_some(now);
         }
         let edge = dock.geometry.edge();
         let distance = dock.fitted.scale.pixels(dock.geometry.slide_distance());
@@ -1562,8 +1577,14 @@ impl Shell {
         };
         let input = dock.input();
         let lifts = (options.lifts)(dock.name.as_deref(), Instant::now()).filter(|_| !away);
-        let is_still = lifts.is_none() && !dock.bounced && !dock.hide.is_moving();
-        if is_still && dock.drawn == Some(drawn) && dock.told.input == Some(input) {
+        let is_still = lifts.is_none() && !dock.bounced;
+        let slides = dock.hide.is_moving();
+        let at_rest =
+            away || (drawn.pose == Pose::REST && !dock.grows() && lifts.is_none() && !slides);
+        // The last steps of a slide are less than a pixel: what is there then
+        // stays, but not in the buffers of the motion.
+        let swaps = at_rest && dock.ring.is_some();
+        if is_still && !swaps && dock.drawn == Some(drawn) && dock.told.input == Some(input) {
             dock.postponed = false;
             // While a frame is on its way, the label waits for it.
             let (label, _hidden) = if dock.waiting {
@@ -1579,10 +1600,10 @@ impl Shell {
                     qh,
                 )?
             };
-            if label != Change::None {
+            if label != Change::None || slides {
                 dock.wait(qh);
             }
-            if due || label != Change::None {
+            if due || label != Change::None || slides {
                 dock.layer.commit();
             }
             if label == Change::Ready {
@@ -1600,11 +1621,6 @@ impl Shell {
         // Within the limits of `Scale::buffer`.
         let (width, height) = (columns.cast_signed(), rows.cast_signed());
         let surface = &dock.layer.wl_surface().clone();
-        let at_rest = away
-            || (drawn.pose == Pose::REST
-                && !dock.grows()
-                && lifts.is_none()
-                && !dock.hide.is_moving());
         let mut resting = None;
         let (buffer, pixels) = if at_rest {
             let (buffer, pixels) = pool
@@ -1715,7 +1731,7 @@ impl Shell {
         };
         let painted = painted(bar, &raised, drawn.scale, whole);
         let damage = match &dock.drawn {
-            Some(last) if last.is_like(&drawn) && last.shift == drawn.shift => {
+            Some(last) if last.is_like(&drawn) && (last.shift, drawn.shift) == (0, 0) => {
                 joined(painted, dock.painted)
             }
             _ => whole,
@@ -1953,7 +1969,7 @@ impl LayerShellHandler for Shell {
             self.configured(index, configure.new_size);
         } else if let Some(dock) = self.probing(layer) {
             // `settle` acts on it.
-            dock.due |= dock.measure(configure.new_size);
+            dock.measure(configure.new_size);
             dock.probe = None;
         } else if let Some(anchor) = self.anchored(layer) {
             let news = anchor.configured(configure.new_size);
