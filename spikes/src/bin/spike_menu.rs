@@ -41,6 +41,7 @@ mod holiday {
             _: (f32, f32),
             _: DockEdge,
             _: f32,
+            _: bool,
         ) -> Result<Option<Self>> {
             Ok(None)
         }
