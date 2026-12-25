@@ -175,12 +175,10 @@ impl Drop for Answer {
 
 /// Hands launches to the thread of [`serve`].
 #[derive(Clone)]
-pub struct Launcher(Sender<Order>);
-
-/// What the thread can be told to do.
-enum Order {
-    Launch(Launch, Answer),
-    Effect(Effect),
+pub struct Launcher {
+    launches: Sender<(Launch, Answer)>,
+    /// Apart, or the end of the dock would wait for slow launches.
+    effects: Sender<Effect>,
 }
 
 /// One of KWin's effects that is to be used instead of another.
@@ -197,10 +195,8 @@ impl Launcher {
     /// It may take several seconds, and success does not mean a window.
     pub fn start(&self, launch: Launch, tell: impl FnOnce(Outcome) + Send + 'static) {
         let answer = Answer(Some(Box::new(tell)));
-        if let Err(error) = self.0.try_send(Order::Launch(launch, answer))
-            && let Order::Launch(_, answer) = error.into_inner()
-        {
-            answer.give(Err(Kind::Busy.into()));
+        if let Err(error) = self.launches.try_send((launch, answer)) {
+            error.into_inner().1.give(Err(Kind::Busy.into()));
         }
     }
 
@@ -213,14 +209,15 @@ impl Launcher {
     ) -> mpsc::Receiver<bool> {
         let (done, answer) = mpsc::channel();
         // One that is not taken is dropped, which ends the waiting.
-        let _ = self.0.try_send(Order::Effect(Effect { old, new, done }));
+        let _ = self.effects.try_send(Effect { old, new, done });
         answer
     }
 }
 
 /// The other end of a [`Launcher`].
 pub(crate) struct Launches {
-    receiver: Receiver<Order>,
+    receiver: Receiver<(Launch, Answer)>,
+    effects: Receiver<Effect>,
     environment: Arc<Environment>,
     aside: Aside,
 }
@@ -239,8 +236,11 @@ pub fn serve(
     log: impl Fn(&str) + Send + 'static,
 ) -> io::Result<Launcher> {
     let (sender, receiver) = async_channel::bounded(MOST);
+    // One at the start of the dock, and one at its end.
+    let (effect_sender, effects) = async_channel::bounded(2);
     let launches = Launches {
         receiver,
+        effects,
         environment: Arc::new(environment),
         aside: Aside::default(),
     };
@@ -258,7 +258,10 @@ pub fn serve(
     thread::Builder::new()
         .name("muelle-dbus".into())
         .spawn(run)?;
-    Ok(Launcher(sender))
+    Ok(Launcher {
+        launches: sender,
+        effects: effect_sender,
+    })
 }
 
 impl Launches {
@@ -271,25 +274,29 @@ impl Launches {
         log: &dyn Fn(&str),
     ) {
         let mut waiting = pin!(self.receiver.clone());
+        let mut effects = pin!(self.effects.clone());
         let mut running: Vec<Pin<Box<dyn Future<Output = ()> + '_>>> = Vec::new();
         poll_fn(|context| {
             running.retain_mut(|work| work.as_mut().poll(context).is_pending());
             let connection = connection.filter(|_| !bus_ended.get());
+            while let Poll::Ready(Some(effect)) = effects.as_mut().poll_next(context) {
+                // Whoever waits is told by the end of `effect`.
+                let Some(connection) = connection else {
+                    continue;
+                };
+                let mut work = Box::pin(async move {
+                    let done = effect::replace(connection, &effect, log).await;
+                    // An error means that the dock no longer waits.
+                    let _ = effect.done.send(done);
+                });
+                if work.as_mut().poll(context).is_pending() {
+                    running.push(work);
+                }
+            }
             while running.len() < MOST {
                 match waiting.as_mut().poll_next(context) {
-                    Poll::Ready(Some(order)) => {
+                    Poll::Ready(Some((launch, answer))) => {
                         let mut work = Box::pin(async move {
-                            let (launch, answer) = match order {
-                                Order::Launch(launch, answer) => (launch, answer),
-                                Order::Effect(effect) => {
-                                    if let Some(connection) = connection {
-                                        let done = effect::replace(connection, &effect, log).await;
-                                        // An error means that the dock no longer waits.
-                                        let _ = effect.done.send(done);
-                                    }
-                                    return;
-                                }
-                            };
                             let outcome = self.start(launch, connection, log).await;
                             if let Err(problem) = &outcome {
                                 log(&format!("cannot start an application: {problem}"));

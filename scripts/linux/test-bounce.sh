@@ -9,7 +9,7 @@
 #   scripts/linux/test-bounce.sh kwin   # in KWin, if it is installed: only it
 #                                       # tells of windows that ask for attention
 #
-# Needs dbus-daemon, and gdbus with KWin.
+# Needs dbus-daemon, and with KWin gdbus and python3-gi.
 #
 # Environment: IDLE (seconds in which nothing may happen, 3) and that of
 # harness.sh.
@@ -142,7 +142,7 @@ begin "an app that something else opens hops once"
 bounces 1 open_one yellow
 
 begin "its second window does not"
-bounces 0 open_one yellow other
+bounces 0 open_one yellow yellow2
 
 begin "nor does closing"
 bounces 0 nothing_open
@@ -198,6 +198,23 @@ print(next((y for y in range(height - 130, height) if color * 8 in pixels[y * wi
 PY
     done | sort -n | sed -n '1p;$p' | xargs
   }
+  begin "also the one that is magnified, while the pointer moves"
+  echo 1 >"$WORK/delay"
+  over red
+  press
+  (for x in 24 36 27 33 30; do
+    sleep 0.1
+    pointer move $((W / 2 - x)) $((H - 41))
+  done) &
+  read -r top bottom < <(heights 1 ff0000)
+  wait $!
+  # 77 at its largest, and 24 more: 720 - 8 - 9 - 77 - 24.
+  ((bottom >= 624 && bottom <= 630 && top >= 601 && top <= 606)) || fail "between $top and $bottom"
+  expect red names
+  nothing_open
+  away_from_the_dock
+  echo 0.2 >"$WORK/delay"
+
   begin "it rises by half an icon, only the one, and is back where it was"
   still
   picture rest
@@ -215,13 +232,43 @@ PY
 fi
 
 if [[ $KIND == kwin ]]; then
+  # How many pixels of the screen have the color of the red dot.
+  dot() {
+    isolated env DBUS_SESSION_BUS_ADDRESS="$BUS" python3 - "$WORK/shot" <<'PY'
+import os, sys, time
+from gi.repository import Gio, GLib
+flags = Gio.DBusConnectionFlags
+bus = Gio.DBusConnection.new_for_address_sync(
+    os.environ["DBUS_SESSION_BUS_ADDRESS"], flags.AUTHENTICATION_CLIENT | flags.MESSAGE_BUS_CONNECTION, None, None)
+with open(sys.argv[1], "wb+") as file:
+    files = Gio.UnixFDList.new()
+    body = GLib.Variant("(a{sv}h)", ({}, files.append(file.fileno())))
+    name = "org.kde.KWin.ScreenShot2"
+    answer, _ = bus.call_with_unix_fd_list_sync(
+        "org.kde.KWin", "/org/kde/KWin/ScreenShot2", name, "CaptureWorkspace", body, None, 0, 5000, files, None)
+    shot = answer.unpack()[0]
+    size = shot["stride"] * shot["height"]
+    # KWin writes it after the answer.
+    for _ in range(200):
+        if os.fstat(file.fileno()).st_size >= size:
+            break
+        time.sleep(0.01)
+    file.seek(0)
+    data = file.read(size)
+if len(data) < size:
+    sys.exit("no picture")
+print("dot" if sum(data[i:i + 3] == b"\x3a\x45\xff" for i in range(0, size, 4)) > 40 else "none")
+PY
+  }
   asks() { script "find('$1').demandsAttention = ${2:-true};"; }
   open_one yellow
   open_one blue
   expect "blue yellow" names
   sleep 1.5
   begin "a window that asks for attention has three hops"
+  expect none dot
   bounces 3 asks yellow
+  expect dot dot
 
   begin "and no more as long as it asks"
   bounces 0 asks yellow
@@ -229,6 +276,7 @@ if [[ $KIND == kwin ]]; then
   begin "coming to the front ends it, and it can ask again"
   bounces 0 script "workspace.activeWindow = find('yellow');"
   expect false print "find('yellow').demandsAttention"
+  expect none dot
   script "workspace.activeWindow = find('blue');"
   sleep 0.5
   bounces 3 asks yellow
@@ -236,7 +284,9 @@ if [[ $KIND == kwin ]]; then
   begin "going to another desktop and back is no news"
   script "workspace.createDesktop(1, 'two');"
   bounces 0 script "workspace.currentDesktop = workspace.desktops[1];"
+  expect none dot
   bounces 0 script "workspace.currentDesktop = workspace.desktops[0];"
+  expect dot dot
   nothing_open
 fi
 
@@ -261,6 +311,17 @@ if [[ $KIND == kwin ]]; then
   sleep 0.5
   bounces 3 asks yellow
 fi
+stop_dock
+close_all
+expect "" names
+
+begin "after a start without windows the first one is new"
+rm -f "$WORK/dock.log"
+away_from_the_dock
+start_dock "$(with '{}')"
+expect 1 shown
+sleep 10.5
+bounces 1 open_one yellow
 stop_dock
 close_all
 kill "$WINDOWS"

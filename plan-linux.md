@@ -1957,7 +1957,7 @@ As on Windows: an icon rises by half its size, 0.7 s for each hop, and always en
 
 Measured with `measure.sh --bus`, 30 windows, 20 s of rest: no CPU time and no wake-ups, 6.84 MiB of private memory (1.07 without the program's own file). The program has 6.94 MiB.
 
-`scripts/linux/test-bounce.sh` counts the hops, and passes in headless Sway 1.11 (13 cases) and in virtual KWin 6.6.7 (16 cases).
+`scripts/linux/test-bounce.sh` counts the hops, and passes in headless Sway 1.11 (15 cases) and in virtual KWin 6.6.7 (17 cases).
 
 Not tried: a real Plasma session, and two outputs with their own apps on a screen (there are tests of the logic).
 
@@ -1966,10 +1966,10 @@ Not tried: a real Plasma session, and two outputs with their own apps on a scree
 What the Genie does on Windows, KWin does itself with its effect "Magic Lamp": no program can move the window of another one in Wayland. KWin's default is "Squash". With `genie` on, as it is by default, the dock asks KWin over D-Bus to use Magic Lamp instead (`crates/muelle-desktop/src/effect.rs`), on the thread and the connection that are there for the theme.
 
 - **The user's choice counts:** only the default is replaced. Nothing changes if Magic Lamp is in use already, or if neither of the two is.
-- **Only while the dock is there:** KWin's settings file is not touched. At its end the dock puts Squash back, unless somebody has changed it meanwhile, and waits 0.3 s for each answer at most. After a crash Magic Lamp stays until the next session.
+- **Only while the dock is there:** KWin's settings file is not touched. At its end the dock puts Squash back, unless somebody has changed it meanwhile, and waits 0.3 s in all at most. After a crash Magic Lamp stays until the next session.
 - **`genieSpeed` does nothing:** how long it takes is a setting of KWin (about 0.25 s by default), which is the user's.
 
-`scripts/linux/test-effect.sh` passes in virtual KWin 6.6.7 (9 cases), and pictures taken there show the window flow into the icon. The program has 6.97 MiB (7.303 MB, 3 KB more than the goal of 7.3 MB).
+`scripts/linux/test-effect.sh` passes in virtual KWin 6.6.7 (11 cases), and pictures taken there show the window flow into the icon. The program has 6.97 MiB (7.310 MB, 10 KB more than the goal of 7.3 MB).
 
 Not tried: a real Plasma session.
 

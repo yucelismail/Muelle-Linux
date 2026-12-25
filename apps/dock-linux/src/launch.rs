@@ -92,7 +92,8 @@ impl Launches {
 
     /// It does not start: the next click tries again. Returns the app, unless
     /// that is over or another launch of it is still under way.
-    pub fn failed(&mut self, number: u64) -> Option<Key> {
+    pub fn failed(&mut self, number: u64, now: Instant) -> Option<Key> {
+        self.forget_old(now);
         let mut launches = self.under_way.iter();
         let index = launches.position(|launch| launch.number == number)?;
         let app = self.under_way.remove(index).app;
@@ -307,7 +308,7 @@ mod tests {
         let mut launches = Launches::default();
         let first = launches.begin(&a, 0, start);
         assert!(launches.has("a", start) && !launches.has("b", start));
-        assert_eq!(launches.failed(first).as_deref(), Some("a"));
+        assert_eq!(launches.failed(first, start).as_deref(), Some("a"));
         assert!(!launches.has("a", start));
 
         // An older window of the app is not the new one, nor is another's.
@@ -323,15 +324,26 @@ mod tests {
         let old = launches.begin(&a, 4, start);
         launches.follow(windows(&[("a", 5)]), start);
         launches.begin(&a, 5, start);
-        assert_eq!(launches.failed(old), None);
+        assert_eq!(launches.failed(old, start), None);
         assert!(launches.has("a", start));
         // Nor one of two that are under way.
         let second = launches.begin(&a, 5, start);
-        assert_eq!(launches.failed(second), None);
+        assert_eq!(launches.failed(second, start), None);
 
         let later = start + LONGEST;
         assert!(launches.has("a", later - Duration::from_millis(1)));
         assert!(!launches.has("a", later));
+    }
+
+    #[test]
+    fn a_launch_that_is_over_does_not_count_as_another() {
+        let start = Instant::now();
+        let app = Key::from("a");
+        let mut launches = Launches::default();
+        launches.begin(&app, 0, start);
+        let second = launches.begin(&app, 0, start + LONGEST / 2);
+        let failed = launches.failed(second, start + LONGEST);
+        assert_eq!(failed.as_deref(), Some("a"));
     }
 
     #[test]

@@ -6,7 +6,10 @@
 //! as the user has set it. Only KWin's default is replaced. Who has chosen
 //! another animation, or none, keeps that.
 
-use std::{sync::mpsc, time::Duration};
+use std::{
+    sync::mpsc,
+    time::{Duration, Instant},
+};
 
 use zbus::Connection;
 
@@ -17,7 +20,7 @@ const PATH: &str = "/Effects";
 const INTERFACE: &str = "org.kde.kwin.Effects";
 const LAMP: &str = "magiclamp";
 const SQUASH: &str = "squash";
-/// How long the end of the dock may wait. At the end of a session KWin may
+/// How long the end of the dock may wait in all. At the end of a session KWin may
 /// no longer answer.
 const LAST_WAIT: Duration = Duration::from_millis(300);
 
@@ -41,10 +44,11 @@ impl MagicLamp {
     /// Puts KWin's default back, if it was replaced and nobody has changed it
     /// since. Waits for that a moment at most.
     pub fn end(self) {
+        let since = Instant::now();
         if self.changed.recv_timeout(LAST_WAIT) == Ok(true) {
             // There is nobody left to tell how that went.
             let back = self.launcher.replace_effect(LAMP, SQUASH);
-            let _ = back.recv_timeout(LAST_WAIT);
+            let _ = back.recv_timeout(LAST_WAIT.saturating_sub(since.elapsed()));
         }
     }
 }

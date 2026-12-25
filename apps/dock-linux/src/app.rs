@@ -182,7 +182,9 @@ fn show(event_loop: &mut EventLoop<'static, Shell>, signals: Signals) -> Result<
             // Nothing else about them is shown yet.
             let shown = [&news.opened, &news.closed, &news.changed];
             let shown = shown.iter().any(|ids| !ids.is_empty());
-            (shown || (news.desktop && !other_desktops)) && live.follow(windows)
+            // Also when the first list is empty: what opens next is new.
+            let follows = news.first || shown || (news.desktop && !other_desktops);
+            follows && live.follow(windows)
         }),
         click: Box::new(move |windows, click| clicks.click(windows, click)),
         windows_in: Box::new(move |windows, output, tell| owners.windows_in(windows, output, tell)),
@@ -468,8 +470,9 @@ impl Live {
 
 /// A launch comes to nothing.
 fn failed(launches: &RefCell<Launches>, bounces: &RefCell<Bounces>, number: u64) {
-    if let Some(app) = launches.borrow_mut().failed(number) {
-        bounces.borrow_mut().land(&app, Instant::now());
+    let now = Instant::now();
+    if let Some(app) = launches.borrow_mut().failed(number, now) {
+        bounces.borrow_mut().land(&app, now);
     }
 }
 
