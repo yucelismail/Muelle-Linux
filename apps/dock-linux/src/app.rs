@@ -146,6 +146,10 @@ fn show(event_loop: &mut EventLoop<'static, Shell>, signals: Signals) -> Result<
         desktop: Rc::clone(&desktop),
     };
     let other_desktops = config.show_other_workspaces;
+    #[cfg(feature = "dbus")]
+    let lamp = Rc::new(RefCell::new(None));
+    #[cfg(feature = "dbus")]
+    let (own_lamp, genie) = (Rc::clone(&lamp), config.genie);
     let items_by_output = live.apps.borrow().differ_by_output();
     let clicks = Rc::clone(&live);
     let owners = Rc::clone(&live);
@@ -168,6 +172,12 @@ fn show(event_loop: &mut EventLoop<'static, Shell>, signals: Signals) -> Result<
                 log::line(&format!("windows at the start: {}", windows.iter().count()));
                 live.apps.borrow_mut().windows_are_listed();
                 live.bounces.borrow_mut().started(Instant::now());
+                // Only the compositor that shows the dock is meant, and of
+                // those only KWin minimizes.
+                #[cfg(feature = "dbus")]
+                if genie && windows.abilities().minimize {
+                    own_lamp.replace(live.starter.magic_lamp());
+                }
             }
             // Nothing else about them is shown yet.
             let shown = [&news.opened, &news.closed, &news.changed];
@@ -182,6 +192,10 @@ fn show(event_loop: &mut EventLoop<'static, Shell>, signals: Signals) -> Result<
     };
     let result =
         Shell::connect(&event_loop.handle(), options).and_then(|shell| shell.run(event_loop));
+    #[cfg(feature = "dbus")]
+    if let Some(lamp) = lamp.take() {
+        lamp.end();
+    }
     // The event loop keeps it, so its end would not come by itself.
     gallery.borrow_mut().finish();
     store.borrow_mut().finish();

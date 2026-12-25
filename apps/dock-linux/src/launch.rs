@@ -147,7 +147,7 @@ pub use without_dbus::Starter;
 #[cfg(feature = "dbus")]
 mod with_dbus {
     use calloop::channel::Sender;
-    use muelle_desktop::{How, Kind, Launch, Launcher};
+    use muelle_desktop::{How, Kind, Launch, Launcher, MagicLamp};
 
     use super::Command;
     use crate::log;
@@ -160,6 +160,13 @@ mod with_dbus {
         /// `failed` is told the numbers of the launches that come to nothing.
         pub const fn new(launcher: Launcher, failed: Sender<u64>) -> Self {
             Self(Some((launcher, failed)))
+        }
+
+        /// Lets windows flow into the dock. Without that they minimize all the
+        /// same.
+        pub fn magic_lamp(&self) -> Option<MagicLamp> {
+            let (launcher, _) = self.0.as_ref()?;
+            Some(MagicLamp::begin(launcher))
         }
 
         /// Whether it was handed over. The log never says which app.

@@ -13,6 +13,7 @@ use std::{
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
+        mpsc,
     },
     task::Poll,
     thread,
@@ -23,7 +24,7 @@ use futures_lite::{Stream, future};
 use zbus::{Connection, names::WellKnownName, zvariant::Value};
 
 use crate::{
-    Bus, Environment, Theme, direct,
+    Bus, Environment, Theme, direct, effect,
     portal::{self, closed, patient},
     systemd::{self, Failure},
 };
@@ -174,7 +175,20 @@ impl Drop for Answer {
 
 /// Hands launches to the thread of [`serve`].
 #[derive(Clone)]
-pub struct Launcher(Sender<(Launch, Answer)>);
+pub struct Launcher(Sender<Order>);
+
+/// What the thread can be told to do.
+enum Order {
+    Launch(Launch, Answer),
+    Effect(Effect),
+}
+
+/// One of KWin's effects that is to be used instead of another.
+pub(crate) struct Effect {
+    pub old: &'static str,
+    pub new: &'static str,
+    done: mpsc::Sender<bool>,
+}
 
 impl Launcher {
     /// Never waits. `tell` is called once, usually on the other thread: when
@@ -183,15 +197,30 @@ impl Launcher {
     /// It may take several seconds, and success does not mean a window.
     pub fn start(&self, launch: Launch, tell: impl FnOnce(Outcome) + Send + 'static) {
         let answer = Answer(Some(Box::new(tell)));
-        if let Err(error) = self.0.try_send((launch, answer)) {
-            error.into_inner().1.give(Err(Kind::Busy.into()));
+        if let Err(error) = self.0.try_send(Order::Launch(launch, answer))
+            && let Order::Launch(_, answer) = error.into_inner()
+        {
+            answer.give(Err(Kind::Busy.into()));
         }
+    }
+
+    /// Never waits. The answer is whether KWin uses the new effect because of
+    /// this; there is none without a bus, and when too much waits.
+    pub(crate) fn replace_effect(
+        &self,
+        old: &'static str,
+        new: &'static str,
+    ) -> mpsc::Receiver<bool> {
+        let (done, answer) = mpsc::channel();
+        // One that is not taken is dropped, which ends the waiting.
+        let _ = self.0.try_send(Order::Effect(Effect { old, new, done }));
+        answer
     }
 }
 
 /// The other end of a [`Launcher`].
 pub(crate) struct Launches {
-    receiver: Receiver<(Launch, Answer)>,
+    receiver: Receiver<Order>,
     environment: Arc<Environment>,
     aside: Aside,
 }
@@ -248,8 +277,19 @@ impl Launches {
             let connection = connection.filter(|_| !bus_ended.get());
             while running.len() < MOST {
                 match waiting.as_mut().poll_next(context) {
-                    Poll::Ready(Some((launch, answer))) => {
+                    Poll::Ready(Some(order)) => {
                         let mut work = Box::pin(async move {
+                            let (launch, answer) = match order {
+                                Order::Launch(launch, answer) => (launch, answer),
+                                Order::Effect(effect) => {
+                                    if let Some(connection) = connection {
+                                        let done = effect::replace(connection, &effect, log).await;
+                                        // An error means that the dock no longer waits.
+                                        let _ = effect.done.send(done);
+                                    }
+                                    return;
+                                }
+                            };
                             let outcome = self.start(launch, connection, log).await;
                             if let Err(problem) = &outcome {
                                 log(&format!("cannot start an application: {problem}"));
