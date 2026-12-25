@@ -150,7 +150,8 @@ expect 1 scans
 grep -q 'default settings used' "$LOG" || fail "the file was read"
 tell "open blue"
 seen
-shows "blue."
+# A dock without settings is a smart one, which in Sway goes for any window.
+if [[ $KIND == sway ]]; then shows none; else shows "blue."; fi
 close blue
 shows "blue"
 sleep 0.3

@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use muelle_core::{frame::DockEdge, spring::Spring};
 
-use crate::canvas::Area;
+use crate::{canvas::Area, geometry::Hiding};
 
 /// How long the pointer rests at the edge before the dock comes (`DWELL` of
 /// `apps/dock/src/edge_watch.rs`).
@@ -30,6 +30,10 @@ pub(crate) struct Rest {
 pub(crate) struct Hide {
     /// Whether it hides at all.
     hides: bool,
+    /// Only while `covered`.
+    smart: bool,
+    /// A window is where the dock is.
+    covered: bool,
     /// From 0, where the dock is there, to 1.
     slide: Spring,
     /// The pointers at the edge while it is away.
@@ -41,17 +45,46 @@ pub(crate) struct Hide {
 }
 
 impl Hide {
-    /// `speed` is that of the slide; without one the dock is always there.
-    /// One that hides itself starts hidden.
-    pub fn new(speed: Option<f32>) -> Self {
-        let at = if speed.is_some() { 1.0 } else { 0.0 };
+    /// Without `how` the dock is always there. One that always hides starts
+    /// hidden.
+    pub fn new(how: Option<Hiding>) -> Self {
+        let smart = how.is_some_and(|how| how.smart);
+        let at = if how.is_some() && !smart { 1.0 } else { 0.0 };
         Self {
-            hides: speed.is_some(),
-            slide: Spring::at(at, speed.unwrap_or(1.0)),
+            hides: how.is_some(),
+            smart,
+            covered: false,
+            slide: Spring::at(at, how.map_or(1.0, |how| how.speed)),
             resting: Vec::new(),
             leaves: None,
             pressing: Vec::new(),
         }
+    }
+
+    pub const fn is_smart(&self) -> bool {
+        self.smart
+    }
+
+    pub const fn is_covered(&self) -> bool {
+        self.covered
+    }
+
+    /// Whether a window is where the dock is. It then goes at once, unless
+    /// something keeps it, and comes back when that is over.
+    pub fn cover(&mut self, now: Instant, covered: bool) {
+        if covered && !self.covered {
+            self.leaves = Some(now);
+        }
+        self.covered = covered;
+    }
+
+    /// Without the way there: nobody has seen the dock yet.
+    pub fn skip(&mut self) {
+        self.slide = Spring::at(self.slide.target, self.slide.omega);
+    }
+
+    const fn is_wanted(&self) -> bool {
+        !self.hides || (self.smart && !self.covered)
     }
 
     /// It is wholly there.
@@ -133,7 +166,7 @@ impl Hide {
     /// Starts or ends the time after which it goes, but does not let it go.
     /// `kept`: a pointer is on the dock.
     pub fn watch(&mut self, now: Instant, kept: bool) {
-        if !self.hides || self.goes() || kept || self.is_pressed() {
+        if self.is_wanted() || self.goes() || kept || self.is_pressed() {
             self.leaves = None;
         } else {
             self.leaves.get_or_insert(now + DELAY);
@@ -141,10 +174,14 @@ impl Hide {
     }
 
     /// The one place that lets it come and go. `kept` as for `watch`.
-    /// `covered`: a window fills the screen, over which the dock does not come.
+    /// `filled`: a window fills the screen, over which the dock does not come.
     /// Returns the pointer for which it comes out now.
-    pub fn decide(&mut self, now: Instant, kept: bool, covered: bool) -> Option<Rest> {
+    pub fn decide(&mut self, now: Instant, kept: bool, filled: bool) -> Option<Rest> {
         if !self.hides {
+            return None;
+        }
+        if self.is_wanted() && self.goes() {
+            self.show();
             return None;
         }
         if !self.goes() {
@@ -160,7 +197,7 @@ impl Hide {
                 rested = Some(*rest);
             }
         }
-        let rest = rested.filter(|_| !covered && !self.is_pressed())?;
+        let rest = rested.filter(|_| !filled && !self.is_pressed())?;
         self.show();
         Some(rest)
     }
@@ -236,6 +273,10 @@ mod tests {
     use super::*;
 
     const AT: (f64, f64) = (100.0, 119.0);
+    const ALWAYS: Option<Hiding> = Some(Hiding {
+        speed: 36.0,
+        smart: false,
+    });
 
     fn after(start: Instant, millis: u64) -> Instant {
         start + Duration::from_millis(millis)
@@ -250,7 +291,7 @@ mod tests {
 
     /// Out, with nothing that keeps it.
     fn out(start: Instant) -> Hide {
-        let mut hide = Hide::new(Some(36.0));
+        let mut hide = Hide::new(ALWAYS);
         hide.at_edge(1, AT, start);
         assert!(hide.decide(after(start, 180), false, false).is_some());
         settle(&mut hide);
@@ -271,7 +312,7 @@ mod tests {
     #[test]
     fn it_comes_for_a_pointer_that_rests_at_the_edge() {
         let now = Instant::now();
-        let mut hide = Hide::new(Some(36.0));
+        let mut hide = Hide::new(ALWAYS);
         assert!(hide.is_away() && hide.next().is_none());
         hide.at_edge(1, AT, now);
         // Along the edge.
@@ -289,7 +330,7 @@ mod tests {
     #[test]
     fn it_does_not_come_for_one_that_passes_or_presses() {
         let now = Instant::now();
-        let mut hide = Hide::new(Some(36.0));
+        let mut hide = Hide::new(ALWAYS);
         hide.at_edge(1, AT, now);
         hide.left(1);
         assert!(hide.next().is_none());
@@ -325,7 +366,7 @@ mod tests {
     #[test]
     fn each_pointer_rests_for_itself() {
         let now = Instant::now();
-        let mut hide = Hide::new(Some(36.0));
+        let mut hide = Hide::new(ALWAYS);
         hide.at_edge(1, AT, now);
         hide.at_edge(2, AT, after(now, 100));
         hide.at_edge(1, AT, after(now, 110));
@@ -350,7 +391,7 @@ mod tests {
     #[test]
     fn it_does_not_come_over_a_window_that_fills_the_screen() {
         let now = Instant::now();
-        let mut hide = Hide::new(Some(36.0));
+        let mut hide = Hide::new(ALWAYS);
         hide.at_edge(1, AT, now);
         assert_eq!(hide.decide(after(now, 180), false, true), None);
         assert!(hide.is_away() && hide.next().is_none());
@@ -379,6 +420,53 @@ mod tests {
         assert!(!hide.goes());
         hide.decide(after(now, 3400), false, false);
         assert_eq!(hide.next(), Some(after(now, 3700)));
+    }
+
+    #[test]
+    fn a_smart_one_goes_only_for_a_window() {
+        let now = Instant::now();
+        let mut hide = Hide::new(Some(Hiding {
+            speed: 36.0,
+            smart: true,
+        }));
+        hide.decide(now, false, false);
+        hide.decide(after(now, 9000), false, false);
+        assert!(hide.is_out() && hide.next().is_none());
+        // At once.
+        hide.cover(now, true);
+        hide.decide(now, false, false);
+        assert!(hide.goes());
+        settle(&mut hide);
+        // The edge brings it over the window, for a while.
+        hide.at_edge(1, AT, now);
+        assert!(hide.decide(after(now, 180), false, false).is_some());
+        hide.decide(after(now, 200), false, false);
+        hide.cover(after(now, 300), true);
+        hide.decide(after(now, 300), false, false);
+        assert!(!hide.goes());
+        hide.decide(after(now, 500), false, false);
+        assert!(hide.goes());
+        // Without the window it comes by itself.
+        hide.cover(after(now, 510), false);
+        hide.decide(after(now, 510), false, false);
+        assert!(!hide.goes() && hide.next().is_none());
+    }
+
+    #[test]
+    fn a_window_does_not_take_it_from_under_the_pointer() {
+        let now = Instant::now();
+        let mut hide = Hide::new(Some(Hiding {
+            speed: 36.0,
+            smart: true,
+        }));
+        hide.cover(now, true);
+        hide.decide(now, true, false);
+        assert!(!hide.goes() && hide.next().is_none());
+        hide.decide(after(now, 100), false, false);
+        assert_eq!(hide.next(), Some(after(now, 400)));
+        hide.cover(after(now, 200), false);
+        hide.decide(after(now, 200), false, false);
+        assert!(hide.next().is_none());
     }
 
     #[test]

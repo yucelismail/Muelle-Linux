@@ -61,7 +61,7 @@ use crate::{
     blur::{Blur, Effect, rounded},
     canvas::{Area, Canvas, Draw, Lifts, Placed, placed, raised},
     frames::{Frames, Motion},
-    geometry::{Geometry, Placement, SHADOW_ROOM, oriented},
+    geometry::{Geometry, Hiding, Placement, SHADOW_ROOM, oriented},
     hide::{Hide, slid, slide_pixels},
     hover::{Hover, Pose},
     icons::{Teller, Told as IconsTold},
@@ -72,7 +72,7 @@ use crate::{
     retry::Retry,
     ring::Ring,
     scale::{Fractional, Scale},
-    windows::{News, WindowId, Windows},
+    windows::{News, Spot, WindowId, Windows},
 };
 
 /// How deep a hidden dock takes the pointer at its edge (`EDGE_DEPTH` of
@@ -803,7 +803,7 @@ impl Shell {
     }
 
     fn point(&mut self, index: usize, pointer: u32, entered: bool, (x, y): (f64, f64)) {
-        let covered = self.is_covered(index);
+        let filled = self.is_filled(index);
         let dock = &mut self.docks[index];
         if dock.hide.is_away() {
             // While a button is down, places anywhere are told.
@@ -826,7 +826,7 @@ impl Shell {
         let at = frame.to_dock(x as f32, y as f32);
         let before = dock.hover.along();
         dock.hover.moved(pointer, entered, at, geometry.reach());
-        if dock.hide.goes() && dock.hover.is_inside() && !dock.hide.is_pressed() && !covered {
+        if dock.hide.goes() && dock.hover.is_inside() && !dock.hide.is_pressed() && !filled {
             // Caught on its way.
             dock.hide.show();
         }
@@ -872,10 +872,16 @@ impl Shell {
     fn hide_docks(&mut self) {
         let now = Instant::now();
         for index in 0..self.docks.len() {
-            let covered = self.is_covered(index);
+            let filled = self.is_filled(index);
+            let covered = self.docks[index].hide.is_smart() && self.is_covered(index);
             let dock = &mut self.docks[index];
+            dock.hide.cover(now, covered);
             let kept = dock.hover.is_inside();
-            if let Some(rest) = dock.hide.decide(now, kept, covered) {
+            let rest = dock.hide.decide(now, kept, filled);
+            if dock.drawn.is_none() {
+                dock.hide.skip();
+            }
+            if let Some(rest) = rest {
                 // It rests: nothing more may be heard of it.
                 let surface = dock.layer.wl_surface().clone();
                 self.pointer_at(&surface, rest.pointer, true, rest.at);
@@ -885,7 +891,7 @@ impl Shell {
 
     /// Whether the window in front fills the screen that the dock is on. Most
     /// compositors have the dock under it anyway.
-    fn is_covered(&self, index: usize) -> bool {
+    fn is_filled(&self, index: usize) -> bool {
         let Some(name) = &self.docks[index].name else {
             return false;
         };
@@ -893,6 +899,49 @@ impl Shell {
             let state = window.state;
             state.active && state.fullscreen && window.outputs.contains(name)
         })
+    }
+
+    /// Whether windows are where the dock is at rest.
+    fn is_covered(&self, index: usize) -> bool {
+        let dock = &self.docks[index];
+        let was = dock.hide.is_covered();
+        let info = |output| self.output_state.info(output);
+        let info = dock.shown_on.as_ref().and_then(info);
+        let Some(((x, y), (width, height))) =
+            info.and_then(|info| info.logical_position.zip(info.logical_size))
+        else {
+            return was;
+        };
+        let output = Spot {
+            x,
+            y,
+            width,
+            height,
+        };
+        let (along, across) = if dock.geometry.edge().is_vertical() {
+            (height, width)
+        } else {
+            (width, height)
+        };
+        // What panels take.
+        let taken = |whole: i32, free: Option<u32>| {
+            let whole = whole.max(0).cast_unsigned();
+            free.map_or(0, |free| whole.saturating_sub(free))
+        };
+        let taken = (taken(along, dock.room.span), taken(across, dock.depth));
+        self.windows
+            .cover((output, dock.geometry.spot(output, taken)), was)
+    }
+
+    /// What the settings say, as far as the compositor lets that be done.
+    fn placement(&self, output: Option<&str>) -> Placement {
+        let placement = (self.options.placement)(output);
+        // A dock that knows of no windows would lie on them.
+        let hides = |how: &Hiding| !how.smart || self.windows.are_told();
+        Placement {
+            hide: placement.hide.filter(hides),
+            ..placement
+        }
     }
 
     /// Wakes up for the next dock that comes or goes.
@@ -1056,7 +1105,7 @@ impl Shell {
 
     /// `name` is that of the output the dock will be on, if known.
     fn add(&mut self, output: Option<WlOutput>, name: Option<String>) {
-        let placement = (self.options.placement)(name.as_deref());
+        let placement = self.placement(name.as_deref());
         // With fractional scales the compositor tells it before the first
         // drawing; the others only once the surface is on an output.
         let scale = match self.capabilities.fractional {
@@ -1438,8 +1487,8 @@ impl Shell {
         if self.docks[index].arrangement == self.arrangement {
             return false;
         }
+        let placement = self.placement(self.docks[index].name.as_deref());
         let dock = &mut self.docks[index];
-        let placement = (self.options.placement)(dock.name.as_deref());
         dock.placement = Placement {
             edge: dock.placement.edge,
             ..placement

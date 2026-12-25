@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# A dock that hides by itself (`autoHide`), in a compositor of its own without
+# A dock that hides by itself (`autoHide`, `smartHide`), in a compositor of its own without
 # a screen: when it comes and goes, that it keeps no space free and costs
 # nothing while it is away.
 #
@@ -12,7 +12,8 @@
 #                                              # and where it believes the icons
 #                                              # to be
 #
-# The parts are bottom, left, right, panel (KWin), and cases and lasts (Sway);
+# The parts are bottom, left, right, smart, panel (KWin), and cases and lasts
+# (Sway);
 # without one all are run. They may run at the same time.
 #
 # Environment: IDLE (seconds in which nothing may happen, 3), TIMES (how often
@@ -21,7 +22,7 @@
 set -euo pipefail
 
 TIMES=${TIMES:-15} PART=${2:-all}
-[[ $PART =~ ^(all|bottom|left|right|panel|cases|lasts)$ ]] || {
+[[ $PART =~ ^(all|bottom|left|right|smart|panel|cases|lasts)$ ]] || {
   echo "unknown part $PART" >&2
   exit 2
 }
@@ -78,6 +79,21 @@ no_panel() {
   wait "$PANEL" || fail "the panel failed"
 }
 
+smart() { hiding bottom | sed 's/"autoHide"/"smartHide"/'; }
+# Whether the bar takes the pointer, or only a strip at the edge.
+away_now() { [[ $(input) =~ \ [26]$ ]]; }
+out_now() { [[ -n $(input) ]] && ! away_now; }
+goes_away() { eventually away_now || fail "it stays: $(input)"; }
+comes_back() { eventually out_now || fail "it stays away: $(input)"; }
+stays_out() {
+  sleep 0.6
+  out_now || fail "it went: $(input)"
+}
+stays_away() {
+  sleep 0.6
+  away_now || fail "it came: $(input)"
+}
+
 if [[ $KIND == kwin ]]; then
   W=1280 H=720
   start_pointer "$WORK" $W $H
@@ -129,6 +145,76 @@ if [[ $KIND == kwin ]]; then
     ends
   done
 
+  if wanted smart; then
+    # The bar with three icons is at 547 646, and has 186x66.
+    put() { # x, y
+      script "find('red').frameGeometry = { x: $1, y: $2, width: 64, height: 64 };"
+      expect "$1 $2" print "find('red').x + ' ' + find('red').y"
+    }
+    begin "smart: a window that does not reach the bar changes nothing"
+    put 600 582
+    start "$(smart)"
+    expect "0 0 $W $H" print "$area"
+    comes_back
+    stays_out
+    rests
+    expect_idle
+    begin "smart: it goes when the window in front reaches the bar, and comes back"
+    put 600 583
+    goes_away
+    rests
+    expect_idle
+    put 483 650
+    comes_back
+    put 484 650
+    goes_away
+    begin "smart: the pointer at the edge brings it over the window"
+    pointer move 640 $((H - 1))
+    comes_back
+    pointer move 640 200
+    goes_away
+    begin "smart: a minimized window is not there"
+    script "find('red').minimized = true;"
+    comes_back
+    script "find('red').minimized = false;"
+    goes_away
+    begin "smart: behind another app it does not count, on the desktop it does"
+    tell "open blue"
+    script "find('blue').frameGeometry = { x: 10, y: 10, width: 64, height: 64 }; workspace.activeWindow = find('blue');"
+    comes_back
+    script "workspace.activeWindow = null;"
+    goes_away
+    begin "smart: something that is no app leaves it as it is"
+    script "find('blue').skipTaskbar = true; workspace.activeWindow = find('blue');"
+    stays_away
+    script "find('blue').skipTaskbar = false;"
+    comes_back
+    begin "smart: the desktop is shown"
+    script "workspace.activeWindow = find('red');"
+    goes_away
+    # Not over D-Bus: that lasts only as long as who asked.
+    script "workspace.slotToggleShowDesktop();"
+    comes_back
+    script "workspace.slotToggleShowDesktop();"
+    script "workspace.activeWindow = find('red');"
+    goes_away
+    ends
+    begin "smart: it starts away under a window"
+    start "$(smart)"
+    stays_away
+    ends
+    begin "smart: another program's panel is counted in"
+    panel
+    put 600 500
+    start "$(smart)"
+    comes_back
+    put 600 501
+    goes_away
+    ends
+    no_panel
+    tell "close blue"
+    pointer move 640 200
+  fi
   if ! wanted panel; then
     echo "$CASES cases passed ($KIND)"
     exit
@@ -209,6 +295,33 @@ for edge in bottom left right; do
   expect_idle
   ends
 done
+
+if wanted smart; then
+  begin "smart: it is there without windows, and keeps nothing free"
+  start "$(smart)"
+  is_out
+  stays_out
+  expect "${W}x$H" free_area "$FIRST"
+  expect_idle
+  begin "smart: it goes for a window, which it would lie on"
+  in_order red
+  goes_away
+  rests
+  expect_idle
+  to_edge bottom
+  comes_back
+  away
+  goes_away
+  tell "close red"
+  comes_back
+  hidden_not() { differs_from empty; }
+  eventually hidden_not || fail "it cannot be seen"
+  ends
+  begin "smart: with autoHide too it is always away"
+  start "$(hiding bottom '"smartHide": true')"
+  stays_hidden 0.6
+  ends
+fi
 
 if wanted cases; then
   begin "it is caught on its way"

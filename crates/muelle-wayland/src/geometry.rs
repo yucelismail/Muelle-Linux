@@ -12,6 +12,7 @@ use crate::{
     hover::{ENTER_HALO, LEAVE_HALO, Pose, Reach},
     press::Key,
     scale::Scale,
+    windows::Spot,
 };
 
 /// Space for the shadow around the bar.
@@ -39,9 +40,16 @@ pub struct Placement {
     pub edge_gap: u32,
     /// Space kept free between the bar and maximized windows.
     pub window_gap: u32,
-    /// The dock hides by itself, at this speed (`Spring::omega`). It then keeps
-    /// nothing free.
-    pub hide: Option<f32>,
+    /// The dock hides by itself. It then keeps nothing free.
+    pub hide: Option<Hiding>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Hiding {
+    /// Of the slide (`Spring::omega`).
+    pub speed: f32,
+    /// Only while a window is where the dock is.
+    pub smart: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -250,6 +258,36 @@ impl Geometry {
         }
     }
 
+    /// Where the bar at rest is on an output that lies at `output`: at its edge
+    /// and in the middle of that. Of the surface nobody tells the place, and
+    /// panels move it by up to `taken` along and across the edge: all of that
+    /// counts as the bar.
+    pub fn spot(&self, output: Spot, taken: (u32, u32)) -> Spot {
+        let whole = |length: u32| i32::try_from(length).unwrap_or(i32::MAX);
+        let vertical = self.edge.is_vertical();
+        let (from, span) = if vertical {
+            (output.y, output.height)
+        } else {
+            (output.x, output.width)
+        };
+        let along = whole(self.length.saturating_add(taken.0)).min(span);
+        let start = from.saturating_add((span - along) / 2);
+        let (gap, thick) = (whole(self.edge_gap), whole(self.thickness));
+        let across = thick.saturating_add(whole(taken.1));
+        let far = |from: i32, length: i32| from.saturating_add(length) - gap - across;
+        let (x, y, width, height) = match self.edge {
+            DockEdge::Bottom => (start, far(output.y, output.height), along, across),
+            DockEdge::Left => (output.x.saturating_add(gap), start, across, along),
+            DockEdge::Right => (far(output.x, output.width), start, across, along),
+        };
+        Spot {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
     /// The bar in a surface of `size`, which the compositor may have chosen
     /// smaller than asked for.
     pub fn bar(&self, size: (u32, u32)) -> Area {
@@ -379,6 +417,27 @@ mod tests {
     }
 
     #[test]
+    fn the_bar_is_in_the_middle_of_its_edge() {
+        let output = Spot {
+            x: 1280,
+            y: 100,
+            width: 1280,
+            height: 720,
+        };
+        let spot = |edge, taken| {
+            let geometry = Geometry::new(&placement(edge, 3), None, Scale::ONE);
+            let at = geometry.spot(output, taken);
+            (at.x, at.y, at.width, at.height)
+        };
+        assert_eq!(spot(DockEdge::Bottom, (0, 0)), (1827, 746, 186, 66));
+        assert_eq!(spot(DockEdge::Left, (0, 0)), (1288, 367, 66, 186));
+        assert_eq!(spot(DockEdge::Right, (0, 0)), (2486, 367, 66, 186));
+        // Above a panel of 62, or below one at the top.
+        assert_eq!(spot(DockEdge::Bottom, (0, 62)), (1827, 684, 186, 128));
+        assert_eq!(spot(DockEdge::Left, (62, 0)), (1288, 336, 66, 248));
+    }
+
+    #[test]
     fn a_dock_that_hides_keeps_nothing_free_and_leaves_a_strip() {
         for (edge, strip) in [
             (DockEdge::Bottom, (186, 2)),
@@ -387,7 +446,10 @@ mod tests {
         ] {
             let stays = Geometry::new(&placement(edge, 3), None, Scale::ONE);
             let hides = Placement {
-                hide: Some(36.0),
+                hide: Some(Hiding {
+                    speed: 36.0,
+                    smart: false,
+                }),
                 ..placement(edge, 3)
             };
             let hides = Geometry::new(&hides, None, Scale::ONE);

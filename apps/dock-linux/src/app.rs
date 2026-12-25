@@ -20,8 +20,8 @@ use calloop::{
 use muelle_config::{Appearance, Config, DockPosition, Look};
 use muelle_core::{frame::DockEdge, layout::Metrics};
 use muelle_wayland::{
-    Button, Canvas, Click, Draw, Item, Key, LabelCanvas, Labels, Options, PixelOrder, Placement,
-    Shell, WindowId, Windows, WithToken,
+    Button, Canvas, Click, Draw, Hiding, Item, Key, LabelCanvas, Labels, Options, PixelOrder,
+    Placement, Shell, WindowId, Windows, WithToken,
 };
 use muelle_xdg::{BaseDirs, IconDirs, Locale};
 
@@ -900,10 +900,11 @@ fn placement(config: &Config, slots: &[Slot], output: Option<&str>) -> Placement
         max_scale: config.max_scale(),
         edge_gap: config.dock_edge_gap,
         window_gap: config.dock_window_gap,
-        // `smart_hide` alone does nothing yet.
-        hide: config
-            .auto_hide
-            .then(|| config.dock_auto_hide_speed.omega()),
+        hide: config.hides_automatically().then(|| Hiding {
+            speed: config.dock_auto_hide_speed.omega(),
+            // Always hiding wins.
+            smart: !config.auto_hide,
+        }),
     }
 }
 
@@ -1082,12 +1083,20 @@ mod tests {
         assert_eq!(placement.metrics, metrics);
         assert_eq!((placement.edge_gap, placement.window_gap), (8, 8));
         assert_eq!(placement.max_scale, 77.0 / 48.0);
-        assert_eq!(placement.hide, None);
-        let hides = Config {
-            auto_hide: true,
-            ..config.clone()
+        let hides = |auto_hide, smart_hide| {
+            let config = Config {
+                auto_hide,
+                smart_hide,
+                ..config.clone()
+            };
+            super::placement(&config, &slots, None).hide
         };
-        assert_eq!(super::placement(&hides, &slots, None).hide, Some(36.0));
+        let how = |smart| Some(Hiding { speed: 36.0, smart });
+        // As on Windows a new dock is a smart one.
+        assert_eq!(placement.hide, how(true));
+        assert_eq!(hides(false, false), None);
+        assert_eq!(hides(true, false), how(false));
+        assert_eq!(hides(true, true), how(false));
     }
 
     #[test]

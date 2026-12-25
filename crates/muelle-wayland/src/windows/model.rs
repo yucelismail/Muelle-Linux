@@ -9,6 +9,8 @@ use std::{
 
 use wayland_client::backend::ObjectId;
 
+use super::cover::{Front, Spot};
+
 /// Names come from other programs and are kept for as long as their window
 /// is open, so nobody may make them any longer than this. In bytes.
 const LONGEST_APP_ID: usize = 256;
@@ -38,8 +40,8 @@ impl WindowId {
 pub(crate) enum Place {
     #[default]
     Unknown,
-    /// Its middle, in the coordinates that the outputs share.
-    Middle(i32, i32),
+    /// Its frame, without the shadow.
+    Frame(Spot),
     /// The outputs it is on. Not their protocol numbers, which come again.
     On(Vec<ObjectId>),
 }
@@ -86,6 +88,15 @@ struct Entry {
     moved: bool,
 }
 
+impl Entry {
+    const fn spot(&self) -> Option<Spot> {
+        match self.place {
+            Place::Frame(spot) => Some(spot),
+            Place::Unknown | Place::On(_) => None,
+        }
+    }
+}
+
 /// What is new since the last time.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct News {
@@ -122,6 +133,8 @@ pub(crate) struct Model {
     /// What `order()` was when `take_news` last looked.
     told_order: Vec<WindowId>,
     desktop: Option<String>,
+    /// All windows are out of the way, though none of them is minimized.
+    bare: bool,
     listed: bool,
     news: News,
     /// Whether `take_news` has entries to look at.
@@ -291,6 +304,35 @@ impl Model {
             self.desktop = desktop;
             self.news.desktop = true;
         }
+    }
+
+    pub const fn set_bare(&mut self, bare: bool) {
+        self.bare = bare;
+    }
+
+    /// What the user works in, as of the last `take_news`.
+    pub fn front(&self) -> Front {
+        if self.bare {
+            return Front::Desktop;
+        }
+        let active = |entry: &&Entry| entry.window.state.active;
+        let Some(entry) = self.entries.values().find(active) else {
+            return Front::Desktop;
+        };
+        let is_told = |id| self.entries.get(&id).is_some_and(|entry| entry.told);
+        // Also a dialog that is to be in no dock.
+        if !entry.told && !entry.parent.is_some_and(is_told) {
+            return Front::Other;
+        }
+        Front::App(entry.spot())
+    }
+
+    /// Where the windows are that can be seen, as far as that is known.
+    pub fn shown(&self) -> impl Iterator<Item = Spot> {
+        let seen = |entry: &&Entry| {
+            !self.bare && entry.told && !entry.window.state.minimized && self.is_here(&entry.window)
+        };
+        self.entries.values().filter(seen).filter_map(Entry::spot)
     }
 
     /// `outputs` names the outputs of a place. Nothing until the first list
@@ -540,20 +582,35 @@ mod tests {
     #[test]
     fn a_dragged_window_is_news_only_on_another_output() {
         let outputs = |place: &Place| match place {
-            Place::Middle(x, _) if *x < 100 => vec!["left".to_owned()],
-            Place::Middle(..) => vec!["right".to_owned()],
+            Place::Frame(at) if at.x < 100 => vec!["left".to_owned()],
+            Place::Frame(_) => vec!["right".to_owned()],
             _ => Vec::new(),
         };
         let mut model = listed();
         let id = open(&mut model, "a");
-        model.set_place(id, |place| *place = Place::Middle(1, 1));
+        model.set_place(id, |place| {
+            *place = Place::Frame(Spot {
+                x: 1,
+                ..Spot::default()
+            })
+        });
         model.take_news(outputs);
         assert_eq!(model.get(id).expect("open").outputs, ["left"]);
         for x in 2..100 {
-            model.set_place(id, |place| *place = Place::Middle(x, 1));
+            model.set_place(id, |place| {
+                *place = Place::Frame(Spot {
+                    x,
+                    ..Spot::default()
+                })
+            });
             assert_eq!(model.take_news(outputs), None);
         }
-        model.set_place(id, |place| *place = Place::Middle(100, 1));
+        model.set_place(id, |place| {
+            *place = Place::Frame(Spot {
+                x: 100,
+                ..Spot::default()
+            })
+        });
         assert_eq!(model.take_news(outputs).expect("moved").changed, [id]);
         model.outputs_changed();
         assert_eq!(model.take_news(outputs), None, "still the same one");
@@ -628,5 +685,47 @@ mod tests {
         model.clear();
         assert_eq!(model.take_news(nowhere).expect("closed").closed, ids);
         assert_eq!(model.iter().count(), 0);
+    }
+
+    #[test]
+    fn the_front_is_an_app_something_else_or_the_desktop() {
+        let mut model = Model::default();
+        let ids: Vec<_> = (0..3).map(|_| model.add().expect("room")).collect();
+        let at = |x| Spot {
+            x,
+            width: 10,
+            height: 10,
+            ..Spot::default()
+        };
+        for (&id, x) in ids.iter().zip([1, 2, 3]) {
+            model.set_place(id, |place| *place = Place::Frame(at(x)));
+            model.set_ready(id);
+        }
+        let active = State {
+            active: true,
+            ..State::default()
+        };
+        // The last one is in no dock.
+        model.set_state(ids[2], State::default(), true);
+        model.set_listed();
+        model.take_news(|_| Vec::new());
+        assert_eq!(model.front(), Front::Desktop);
+        assert_eq!(model.shown().collect::<Vec<_>>(), [at(1), at(2)]);
+        model.set_state(ids[2], active, true);
+        assert_eq!(model.front(), Front::Other);
+        // A dialog of an app.
+        model.set_parent(ids[2], Some(ids[0]));
+        assert_eq!(model.front(), Front::App(Some(at(3))));
+        model.set_state(ids[2], State::default(), true);
+        model.set_state(ids[1], active, false);
+        assert_eq!(model.front(), Front::App(Some(at(2))));
+        let minimized = State {
+            minimized: true,
+            ..State::default()
+        };
+        model.set_state(ids[1], minimized, false);
+        assert_eq!(model.shown().collect::<Vec<_>>(), [at(1)]);
+        model.set_bare(true);
+        assert_eq!(model.shown().count(), 0);
     }
 }

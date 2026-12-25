@@ -19,6 +19,7 @@ use wayland_protocols_plasma::{
 
 use super::{
     Backend, Handle, Windows,
+    cover::Spot,
     model::{Place, State, WindowId},
 };
 use crate::shell::Shell;
@@ -122,6 +123,7 @@ impl Dispatch2<OrgKdePlasmaWindowManagement, Shell> for GlobalData {
                 }
             }
             Event::StackingOrderChanged2 => plasma.ask_order(qh),
+            Event::ShowDesktopChanged { state } => windows.model.set_bare(state != 0),
             // Before `ORDER_OBJECT`.
             Event::StackingOrderUuidChanged { uuids } => {
                 let known = uuids.split(';').filter_map(|uuid| plasma.ids.get(uuid));
@@ -192,12 +194,14 @@ impl Dispatch2<OrgKdePlasmaWindow, Shell> for WindowId {
                 width,
                 height,
             } => {
-                let half = |length: u32| i32::try_from(length / 2).unwrap_or(i32::MAX);
-                let middle = Place::Middle(
-                    x.saturating_add(half(width)),
-                    y.saturating_add(half(height)),
-                );
-                model.set_place(*self, |place| *place = middle);
+                let whole = |length| i32::try_from(length).unwrap_or(i32::MAX);
+                let spot = Spot {
+                    x,
+                    y,
+                    width: whole(width),
+                    height: whole(height),
+                };
+                model.set_place(*self, |place| *place = Place::Frame(spot));
             }
             Event::VirtualDesktopEntered { id } => model.enter_desktop(*self, id),
             Event::VirtualDesktopLeft { is } => model.leave_desktop(*self, &is),
