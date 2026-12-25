@@ -242,6 +242,8 @@ ends
 # to the left. Its icons are larger too.
 panel() {
   mkdir -p "$WORK/panel/muelle"
+  # A dock adds to it.
+  rm -f "$WORK/panel/muelle/muelle.log"
   printf '%s\n' '{"pinned": ["0.desktop", "1.desktop", "2.desktop", "3.desktop", "4.desktop", "5.desktop"],
     "iconSize": 96, "dockAllDisplays": true}' >"$WORK/panel/muelle/config.json"
   isolated_bg "${OWN_HOME[@]}" "${PLAIN[@]}" XDG_CONFIG_HOME="$WORK/panel" XDG_STATE_HOME="$WORK/panel" \
@@ -274,8 +276,28 @@ ALL="{$PINS, \"showRecents\": false, \"dockAllDisplays\": true"
 begin "a panel in the corner is no nearer than the dock"
 panel
 start "$ALL}" 2
-same_from "$RED" 300 "0 0" "10 $((H / 2))" "$((W - 80)) 10" "300 10"
-same_from $((W + RED)) 300 "$W 0" "$((W + 10)) $((H / 2))"
+same_from "$RED" $((H / 2)) "0 0" "10 $((H / 2))" "$((W - 80)) 10" "300 10"
+same_from $((W + RED)) $((H / 2)) "$W 0" "$((W + 10)) $((H / 2))"
+
+begin "nor after the dock has become longer, and shorter again"
+at=$(icon red)
+opens open blue
+goes() { [[ $(icon red) != "$at" ]]; }
+eventually goes || fail "the icon did not move"
+same_from "$RED" $((H / 2)) "0 0" "10 $((H / 2))"
+tell "close blue"
+expect false print "String(!!$(window blue))"
+same_from "$RED" $((H / 2)) "0 0" "10 $((H / 2))"
+ends
+
+begin "nor for a single dock, on the output that KWin chooses"
+start "{$PINS, \"showRecents\": false}"
+for base in 0 "$W"; do
+  place red $((base + RED)) $((H / 2))
+  sleep 0.4
+  [[ $(icon red) != *" 48 48" ]] || break
+done
+same_from $((base + RED)) $((H / 2)) "$base 0" "$((base + 10)) $((H / 2))"
 ends
 
 begin "nor for a dock on the right"
@@ -289,6 +311,31 @@ begin "a panel that comes later lies between the dock and the windows"
 start "$ALL}" 2
 panel
 same_from "$RED" $((H - 66)) "0 $((H - 66))"
+
+begin "another panel that goes and comes is nothing to the dock"
+before=$(requests)
+answers() { grep -c "ack_configure(" "$WORK/dock.log" || true; }
+answered=$(answers)
+no_panel
+panel
+sleep 0.4
+[[ $(requests) == "$before" ]] || fail "$(($(requests) - before)) requests for nothing"
+[[ $(answers) == "$answered" ]] || fail "KWin asked $(($(answers) - answered)) times"
+anchors() { grep -c 'get_layer_surface(.*"muelle-anchor"' "$WORK/dock.log" || true; }
+[[ $(anchors) == 2 ]] || fail "$(anchors) anchors instead of 2"
+
+if command -v kscreen-doctor >/dev/null; then
+  begin "the output gets another scale"
+  scale=1.25
+  [[ $KWIN_SCALE == 1 ]] || scale=1
+  isolated "${OWN_HOME[@]}" DBUS_SESSION_BUS_ADDRESS="$BUS" WAYLAND_DISPLAY="$DISPLAY_SOCKET" \
+    kscreen-doctor "output.Virtual-0.scale.$scale" >"$WORK/kscreen.log" 2>&1 || true
+  read -r w h < <(python3 -c "print(int(1280 / $scale), int(720 / $scale))")
+  expect "$w" print "workspace.screens.find((s) => s.name == 'Virtual-0').geometry.width"
+  sleep 0.6
+  same_from $((w / 2 - 54)) $((h - 66)) "0 $((h - 66))"
+  [[ $(anchors) == 2 ]] || fail "$(anchors) anchors instead of 2"
+fi
 ends
 no_panel
 kill "$WINDOWS"

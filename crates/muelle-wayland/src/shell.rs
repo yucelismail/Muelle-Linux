@@ -33,8 +33,8 @@ use smithay_client_toolkit::{
     shell::{
         WaylandSurface,
         wlr_layer::{
-            Anchor, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface,
-            LayerSurfaceConfigure,
+            Anchor as Edges, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler,
+            LayerSurface, LayerSurfaceConfigure,
         },
     },
     shm::{
@@ -57,7 +57,7 @@ use wayland_client::{
 
 use crate::{
     activation::{Activation, WithToken},
-    anchor,
+    anchor::Anchor,
     blur::{Blur, Effect, rounded},
     canvas::{Area, Canvas, Draw, Item, Placed, placed},
     frames::{Frames, Motion},
@@ -300,7 +300,7 @@ struct Dock {
     /// Measures the edge again while the dock stays as it is.
     probe: Option<LayerSurface>,
     /// Where the compositor needs it to find the icons.
-    anchor: Option<anchor::Anchor>,
+    anchor: Option<Anchor>,
     placement: Placement,
     /// For which `Shell::arrangement` that is.
     arrangement: u64,
@@ -366,6 +366,12 @@ impl Dock {
     /// surface may no longer fit its items.
     fn changes(&self) -> bool {
         self.probe.is_some() || self.phase != Phase::Ready
+    }
+
+    /// Whether what is on the surface is what the compositor has room for.
+    fn is_settled(&self) -> bool {
+        let fits = |drawn: &Drawn| drawn.size == self.size;
+        !self.changes() && self.drawn.as_ref().is_some_and(fits)
     }
 
     /// Whether magnification has something to draw, and may.
@@ -434,9 +440,9 @@ impl Dock {
 fn span_edge(layer: &LayerSurface, edge: DockEdge) {
     let (width, height) = oriented(edge, 0, 1);
     layer.set_anchor(if edge.is_vertical() {
-        anchor(edge) | Anchor::TOP | Anchor::BOTTOM
+        anchor(edge) | Edges::TOP | Edges::BOTTOM
     } else {
-        anchor(edge) | Anchor::LEFT | Anchor::RIGHT
+        anchor(edge) | Edges::LEFT | Edges::RIGHT
     });
     layer.set_size(width, height);
     layer.set_exclusive_zone(0);
@@ -451,11 +457,11 @@ fn spanned(edge: DockEdge, size: (u32, u32)) -> Option<u32> {
     (along > 0).then_some(along)
 }
 
-const fn anchor(edge: DockEdge) -> Anchor {
+const fn anchor(edge: DockEdge) -> Edges {
     match edge {
-        DockEdge::Bottom => Anchor::BOTTOM,
-        DockEdge::Left => Anchor::LEFT,
-        DockEdge::Right => Anchor::RIGHT,
+        DockEdge::Bottom => Edges::BOTTOM,
+        DockEdge::Left => Edges::LEFT,
+        DockEdge::Right => Edges::RIGHT,
     }
 }
 
@@ -978,39 +984,39 @@ impl Shell {
         dock.probe = Some(layer);
     }
 
-    /// Gives a dock that is there its anchor, or another one when the dock is
-    /// on another output. Not before: the compositor places it by its age.
+    /// Gives a dock that is there its anchor, and keeps that in shape. Not
+    /// before: the compositor places it by its age.
     fn drop_anchor(&mut self, index: usize) {
         let dock = &mut self.docks[index];
         let edge = dock.placement.edge;
-        let Some(on) = dock.measured.clone() else {
-            return;
-        };
-        if !self.windows.takes_icons()
-            || !anchor::Anchor::helps(edge)
-            || dock.drawn.is_none()
-            || dock.anchor.as_ref().is_some_and(|anchor| anchor.is_on(&on))
-        {
+        if !self.windows.takes_icons() || !Anchor::helps(edge) || dock.drawn.is_none() {
             return;
         }
+        let Some((output, size)) = &dock.measured else {
+            return;
+        };
         let zone = dock.geometry.exclusive_zone();
+        if let Some(anchor) = &mut dock.anchor {
+            anchor.fit(edge, *size, zone);
+            return;
+        }
         let layer = self.layer_shell.create_layer_surface(
             &self.qh,
             self.compositor.create_surface(&self.qh),
             Layer::Top,
             Some(ANCHOR_NAMESPACE),
-            Some(&on.0),
+            Some(output),
         );
-        dock.anchor = Some(anchor::Anchor::new(layer, on, edge, zone));
+        dock.anchor = Some(Anchor::new(layer, output.clone(), edge, *size, zone));
     }
 
     /// The dock with this anchor.
-    fn anchored(&mut self, layer: &LayerSurface) -> Option<&mut anchor::Anchor> {
+    fn anchored(&mut self, layer: &LayerSurface) -> Option<&mut Anchor> {
         let mut anchors = self
             .docks
             .iter_mut()
             .filter_map(|dock| dock.anchor.as_mut());
-        anchors.find(|anchor| &anchor.layer == layer)
+        anchors.find(|anchor| anchor.layer() == Some(layer))
     }
 
     /// The scale of the output, or of all outputs when the compositor is
@@ -1082,7 +1088,13 @@ impl Shell {
                 // Not known before the surface was on an output that the
                 // compositor chose; the first answer was for that one.
                 let changed = self.docks[index].measured.is_some();
-                self.docks[index].measured = on;
+                let dock = &mut self.docks[index];
+                if let (Some(anchor), Some((output, _))) = (&dock.anchor, &on)
+                    && !anchor.is_on(output)
+                {
+                    dock.anchor = None;
+                }
+                dock.measured = on;
                 if changed {
                     self.probe(index);
                 }
@@ -1142,7 +1154,7 @@ impl Shell {
             return;
         }
         for dock in &mut self.docks {
-            if !dock.changes()
+            if dock.is_settled()
                 && let Some(anchor) = &mut dock.anchor
             {
                 let zone = dock.geometry.exclusive_zone();
@@ -1153,7 +1165,7 @@ impl Shell {
             surface: dock.layer.wl_surface().id(),
             output: dock.name.clone(),
             icons: match &dock.targets {
-                Some(targets) if !dock.changes() => Some(targets.icons()),
+                Some(targets) if dock.is_settled() => Some(targets.icons()),
                 _ => None,
             },
         });
@@ -1171,20 +1183,24 @@ impl Shell {
         let anchors: HashMap<_, _> = self
             .docks
             .iter()
-            .filter_map(|dock| Some((dock.layer.wl_surface().id(), dock.anchor.as_ref()?)))
+            .filter_map(|dock| {
+                let anchor = dock.anchor.as_ref()?;
+                let surface = anchor.layer()?.wl_surface().id();
+                Some((dock.layer.wl_surface().id(), (anchor, surface)))
+            })
             .collect();
         let more: Vec<_> = places
             .iter()
             .filter_map(|((id, dock), area)| {
-                let anchor = anchors.get(dock)?;
-                Some(((*id, anchor.layer.wl_surface().id()), anchor.area(*area)?))
+                let (anchor, surface) = anchors.get(dock)?;
+                Some(((*id, surface.clone()), anchor.area(*area)?))
             })
             .collect();
         places.extend(more);
         for (id, surface, area) in self.icons_told.update(places) {
             // What was told of a surface that is gone went with it.
             let mut surfaces = self.docks.iter().flat_map(|dock| {
-                let anchor = dock.anchor.as_ref().map(|anchor| &anchor.layer);
+                let anchor = dock.anchor.as_ref().and_then(Anchor::layer);
                 [Some(&dock.layer), anchor]
                     .into_iter()
                     .flatten()
@@ -1692,7 +1708,6 @@ impl LayerShellHandler for Shell {
             dock.probe = None;
         } else if let Some(anchor) = self.anchored(layer) {
             anchor.closed();
-            self.icons_due = true;
         }
     }
 
@@ -1714,8 +1729,8 @@ impl LayerShellHandler for Shell {
             dock.room.span = spanned(dock.placement.edge, configure.new_size);
             dock.probe = None;
         } else if let Some(anchor) = self.anchored(layer) {
-            anchor.configured();
-            self.icons_due = true;
+            let news = anchor.configured(configure.new_size);
+            self.icons_due |= news;
         }
     }
 }

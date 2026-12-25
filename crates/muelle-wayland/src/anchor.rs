@@ -16,29 +16,33 @@ use wayland_client::protocol::wl_output::WlOutput;
 
 use crate::canvas::Area;
 
-/// An output with its logical size.
-type Sized = (WlOutput, (i32, i32));
-
 pub(crate) struct Anchor {
-    pub layer: LayerSurface,
-    /// For which output and size it was made.
-    on: Sized,
+    /// `None` once the compositor closed it. The rest stays, so that no other
+    /// one is made for this output.
+    layer: Option<LayerSurface>,
+    output: WlOutput,
     size: (u32, u32),
-    /// Not before the compositor has answered, nor after it closed it.
-    placed: bool,
-    /// From the dock's corner to this one, once the dock was at rest.
+    /// The last one that the compositor answered with. It does not repeat it
+    /// for a size that changes and at once changes back.
+    answered: Option<(u32, u32)>,
+    /// From the dock's corner to this one, as last known.
     offset: Option<(i64, i64)>,
 }
 
 impl Anchor {
     /// A dock on the left needs none: it is at that end itself.
     pub const fn helps(edge: DockEdge) -> bool {
-        !matches!(edge, DockEdge::Left)
+        matches!(edge, DockEdge::Bottom | DockEdge::Right)
     }
 
-    /// `zone` is what the dock reserves.
-    pub fn new(layer: LayerSurface, on: Sized, edge: DockEdge, zone: i32) -> Self {
-        let size = size(edge, on.1, zone);
+    /// The output has this logical size; `zone` is what the dock reserves.
+    pub fn new(
+        layer: LayerSurface,
+        output: WlOutput,
+        edge: DockEdge,
+        output_size: (i32, i32),
+        zone: i32,
+    ) -> Self {
         // On the same side as the dock and in its middle, KWin places it right
         // after the dock and against it, whatever other panels there are: for
         // that it has to reserve something. The margin takes that back.
@@ -50,38 +54,55 @@ impl Anchor {
             layer.set_anchor(Edges::BOTTOM);
             layer.set_margin(0, 0, -1, 0);
         }
-        layer.set_size(size.0, size.1);
         layer.set_keyboard_interactivity(KeyboardInteractivity::None);
-        layer.commit();
-        Self {
-            layer,
-            on,
-            size,
-            placed: false,
+        let mut anchor = Self {
+            layer: Some(layer),
+            output,
+            size: (0, 0),
+            answered: None,
             offset: None,
+        };
+        anchor.fit(edge, output_size, zone);
+        anchor
+    }
+
+    pub const fn layer(&self) -> Option<&LayerSurface> {
+        self.layer.as_ref()
+    }
+
+    pub fn is_on(&self, output: &WlOutput) -> bool {
+        self.output == *output
+    }
+
+    /// Takes the size for this output and dock. The surface stays the same
+    /// one: a new one would come after panels that are younger than the dock.
+    pub fn fit(&mut self, edge: DockEdge, output_size: (i32, i32), zone: i32) {
+        let size = size(edge, output_size, zone);
+        if let Some(layer) = &self.layer
+            && size != self.size
+        {
+            layer.set_size(size.0, size.1);
+            layer.commit();
+            self.size = size;
         }
     }
 
-    pub fn is_on(&self, on: &Sized) -> bool {
-        self.on == *on
+    /// Returns whether that is news: KWin asks again whenever any panel
+    /// changes. Nothing is to be committed for it, without a buffer.
+    pub fn configured(&mut self, size: (u32, u32)) -> bool {
+        self.answered.replace(size) != Some(size)
     }
 
-    pub fn configured(&mut self) {
-        self.placed = true;
-        // Only now does its place count.
-        self.layer.commit();
-    }
-
-    /// It stays, so that no other one is made for this output.
-    pub const fn closed(&mut self) {
-        self.placed = false;
+    pub fn closed(&mut self) {
+        self.layer = None;
         self.offset = None;
     }
 
-    /// The dock is at rest, with this size and exclusive zone.
+    /// What is on the dock's surface has this size, and it reserves `zone`.
     pub fn follow(&mut self, edge: DockEdge, dock: (u32, u32), zone: i32) {
-        let offset = offset(edge, dock, zone, self.size);
-        self.offset = self.placed.then_some(offset);
+        if self.answered == Some(self.size) && self.layer.is_some() {
+            self.offset = Some(offset(edge, dock, zone, self.size));
+        }
     }
 
     /// The same place on this surface.
@@ -135,23 +156,38 @@ mod tests {
         height: 48,
     };
 
-    #[test]
-    fn an_icon_at_the_bottom_is_as_far_from_the_edge_as_on_the_dock() {
-        // Of the dock's 120 it reserves 84. The icon begins 70 from the edge,
-        // the anchor 84.
-        let offset = offset(DockEdge::Bottom, (400, 120), 84, (1920, 1));
-        assert_eq!(offset, (760, -36));
-        let icon = moved(ICON, offset);
-        assert_eq!((icon.x, icon.y), (860, 14));
-        assert_eq!((icon.width, icon.height), (48, 48));
+    /// Where KWin puts the corner of a surface on an edge of `output`, of which
+    /// `taken` is reserved by those before it.
+    fn corner(edge: DockEdge, output: (i64, i64), size: (u32, u32), taken: i64) -> (i64, i64) {
+        let (width, height) = (i64::from(size.0), i64::from(size.1));
+        if edge.is_vertical() {
+            (output.0 - taken - width, (output.1 - height) / 2)
+        } else {
+            ((output.0 - width) / 2, output.1 - taken - height)
+        }
     }
 
     #[test]
-    fn an_icon_on_the_right_is_as_far_from_the_edge_as_on_the_dock() {
-        // The anchor ends 83 from the edge, one into what the dock reserves.
-        let offset = offset(DockEdge::Right, (120, 400), 84, (1920, 1000));
-        assert_eq!(offset, (1883, 300));
-        assert_eq!((moved(ICON, offset).x, moved(ICON, offset).y), (1983, 350));
+    fn both_surfaces_name_the_same_place() {
+        let (output, zone) = ((1920, 1080), 84);
+        // Another panel of 44 is before the dock.
+        for (edge, dock) in [
+            (DockEdge::Bottom, (400, 120)),
+            (DockEdge::Right, (120, 400)),
+        ] {
+            let anchor = size(edge, output, zone);
+            let whole = (i64::from(output.0), i64::from(output.1));
+            let of_dock = corner(edge, whole, dock, 44);
+            // One less for the margin.
+            let of_anchor = corner(edge, whole, anchor, 44 + i64::from(zone) - 1);
+            let icon = moved(ICON, offset(edge, dock, zone, anchor));
+            let on_screen = |corner: (i64, i64), area: Area| {
+                (corner.0 + i64::from(area.x), corner.1 + i64::from(area.y))
+            };
+            assert_eq!(on_screen(of_anchor, icon), on_screen(of_dock, ICON));
+            assert_eq!((icon.width, icon.height), (48, 48));
+            assert!((-44..=1).contains(&of_anchor.0), "{of_anchor:?}");
+        }
     }
 
     #[test]
