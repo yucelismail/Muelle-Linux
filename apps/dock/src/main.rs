@@ -29,9 +29,9 @@ mod clock;
 #[cfg(windows)]
 mod desktop_corner;
 #[cfg(windows)]
-mod dock_media;
-#[cfg(windows)]
 mod dock_accessories;
+#[cfg(windows)]
+mod dock_media;
 #[cfg(windows)]
 mod dock_monitor;
 #[cfg(windows)]
