@@ -209,7 +209,9 @@ fn sanitized_should_forget_a_blank_shortcuts_folder() {
         shortcuts_folder: Some("  ".into()),
         ..Config::default()
     };
-    assert_eq!(config.sanitized().shortcuts_folder, None);
+    let config = config.sanitized();
+    assert_eq!(config.shortcuts_folder, None);
+    assert!(config.pinned_folders.is_empty());
 }
 
 #[test]
@@ -623,6 +625,15 @@ fn dock_clock_is_off_and_cards_keep_their_dragged_order() {
 }
 
 #[test]
+fn the_tray_order_keeps_64_bit_ids_and_drops_what_is_not_one() {
+    let read = |json: &str| serde_json::from_str::<Config>(json).unwrap_or_default();
+    assert!(read("{}").tray_order().is_empty());
+    let odd = read(r#"{"menuBarTrayOrder":["18446744073709551615","x","7","7"]}"#).sanitized();
+    assert_eq!(odd.tray_order(), [u64::MAX, 7]);
+    assert_eq!(odd.menu_bar_tray_order, ["18446744073709551615", "7"]);
+}
+
+#[test]
 fn dock_music_is_opt_in_auto_hides_when_idle_and_keeps_dragged_order() {
     use DockWidget::{Clock, Media, Weather};
     let read = |json: &str| serde_json::from_str::<Config>(json).unwrap_or_default();
@@ -659,6 +670,23 @@ fn dock_usage_is_opt_in_apart_from_the_bar_and_can_go_anywhere() {
     assert_eq!(dragged.dock_widgets(), [Usage, Weather]);
     assert_eq!(
         dragged.dock_widgets_showing(|widget| widget != Usage),
+        [Weather]
+    );
+}
+
+#[test]
+fn dock_accessories_is_opt_in_and_apart_from_the_bar() {
+    use DockWidget::{Accessories, Clock, Status, Weather};
+    let read = |json: &str| serde_json::from_str::<Config>(json).unwrap_or_default();
+    // Chosen for the menu bar, it is not for the Dock.
+    assert!(!read(r#"{"accessoryBattery":true}"#).dock_accessories);
+    let on = read(r#"{"dockAccessories":true,"dockClock":true,"dockStatus":true}"#);
+    assert!(!on.accessory_battery);
+    assert_eq!(on.dock_widgets(), [Clock, Weather, Accessories, Status]);
+    let dragged = read(r#"{"dockAccessories":true,"dockWidgetOrder":["accessories","weather"]}"#);
+    assert_eq!(dragged.dock_widgets(), [Accessories, Weather]);
+    assert_eq!(
+        dragged.dock_widgets_showing(|widget| widget != Accessories),
         [Weather]
     );
 }

@@ -12,6 +12,7 @@ use windows::Win32::{
 
 use super::{App, HIDE_DELAY_MS, HIDE_TIMER, Stage, mirrors::DockMirror};
 use crate::{
+    dock_accessories::AccessoriesFace,
     dock_media::{MediaFace, ProgressSlot},
     dock_monitor::MonitorFace,
     dock_popup::Context,
@@ -34,11 +35,17 @@ pub(super) struct MirrorCard {
 impl App {
     /// The cards that are on and have something to show, on every Dock.
     pub(super) fn shown_widgets(&self) -> Vec<DockWidget> {
-        self.config.dock_widgets_showing(|widget| match widget {
+        let mut shown = self.config.dock_widgets_showing(|widget| match widget {
             DockWidget::Media => self.dock_media_active(),
             DockWidget::Usage => self.dock_usage_active(),
+            DockWidget::Accessories => self.dock_accessories_active(),
             _ => true,
-        })
+        });
+        // The time left to concentrate, where the phrase would be.
+        if self.focus_needs_card() && !shown.contains(&DockWidget::Quote) {
+            shown.push(DockWidget::Quote);
+        }
+        shown
     }
 
     pub(super) fn card_sizes(&self, edge: DockEdge) -> Sizes {
@@ -94,6 +101,7 @@ impl App {
             DockWidget::Monitor => self.dock_monitor_model().0,
             DockWidget::Shelf => self.dock_shelf_model().0,
             DockWidget::Quote => self.dock_quote_model().0,
+            DockWidget::Accessories => self.dock_accessories_model()?.0,
             DockWidget::Status => self.dock_status_model().0,
             DockWidget::Unknown => return None,
         };
@@ -141,6 +149,11 @@ impl App {
             DockWidget::Monitor => draw(&MonitorFace(self.dock_monitor_model().1))?,
             DockWidget::Shelf => draw(&ShelfFace(self.dock_shelf_model().1))?,
             DockWidget::Quote => draw(&QuoteFace(self.dock_quote_model().1))?,
+            DockWidget::Accessories => {
+                if let Some((_, model)) = self.dock_accessories_model() {
+                    draw(&AccessoriesFace(model))?;
+                }
+            }
             DockWidget::Status => {
                 let mut snapshot = self.dock_status_model().1.clone();
                 snapshot.edge = edge;
@@ -365,6 +378,7 @@ impl App {
             || self.dock_usage.popup.is_some()
             || self.dock_shelf.popup.is_some()
             || self.dock_status.volume_popup.is_some()
+            || self.postcards.shown.is_some()
     }
 
     /// Only one card's popup is open at a time.
@@ -376,5 +390,6 @@ impl App {
         self.close_dock_usage_popup();
         self.close_dock_shelf_popup();
         self.close_dock_volume_popup();
+        self.close_postcard();
     }
 }
