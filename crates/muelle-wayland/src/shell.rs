@@ -76,6 +76,9 @@ use crate::{
 
 /// The name compositors show for the surface, for example in layer rules.
 const NAMESPACE: &str = "muelle-dock";
+/// KWin takes a surface for a panel only by this name. Magic Lamp looks for the
+/// panel to know to which side a window flows; without one it is always down.
+const KWIN_NAMESPACE: &str = "dock";
 /// The same for the surface that measures the edge and is never seen.
 const PROBE_NAMESPACE: &str = "muelle-probe";
 /// And for the one that is only a place, see `anchor`.
@@ -921,7 +924,11 @@ impl Shell {
             &self.qh,
             surface,
             Layer::Top,
-            Some(NAMESPACE),
+            Some(if self.windows.takes_icons() {
+                KWIN_NAMESPACE
+            } else {
+                NAMESPACE
+            }),
             output.as_ref(),
         );
         // Without a buffer: the first one may only follow a `configure`.

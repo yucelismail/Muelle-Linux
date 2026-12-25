@@ -204,6 +204,8 @@ place red $((W / 2 + 100)) $((H / 2))
 expect_at red $SIDE $UPPER
 place red $((W + 100)) $((H / 2))
 expect_at red $((W + SIDE)) $UPPER
+# Otherwise Magic Lamp takes each dock for one at the bottom.
+expect 2 print "workspace.windowList().filter((w) => w.dock).length"
 ends
 start "{$PINS, \"showRecents\": false, \"dockAllDisplays\": true, \"dockPosition\": \"right\"}" 2
 expect_at red $((2 * W - SIDE - 48)) $UPPER
