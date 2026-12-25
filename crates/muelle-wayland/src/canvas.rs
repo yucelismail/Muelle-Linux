@@ -1,6 +1,8 @@
 //! What whoever draws the dock gets from the surface, all in pixels of the
 //! buffer.
 
+use std::time::Instant;
+
 use muelle_core::{
     frame::{DockEdge, Frame},
     layout::Rect,
@@ -49,6 +51,9 @@ pub struct Canvas<'a> {
     /// On whole pixels at rest, between them while magnification moves them;
     /// parts may lie outside the buffer.
     pub items: &'a [(Item, Rect)],
+    /// Where they are to be drawn while they bounce, and else the same places.
+    /// What belongs to the bar, such as a dot, stays with `items`.
+    pub raised: &'a [Rect],
     /// Side of an icon at rest, and at its largest.
     pub icon_sides: (u32, u32),
     pub edge: DockEdge,
@@ -61,6 +66,39 @@ pub struct Canvas<'a> {
 /// Draws a dock. Returns the radius of the bar's corners, in pixels, if what
 /// is behind it is to be blurred, which takes `Canvas::blur`.
 pub type Draw = Box<dyn FnMut(Canvas<'_>) -> Option<f32>>;
+
+/// How high each item of the dock on this output is at this time, from 0 to 1
+/// for the top of a bounce. `None` if none of them bounces: then, and only
+/// then, no frame follows. Asked after each round of events and for each frame.
+pub type Lifts = Box<dyn Fn(Option<&str>, Instant) -> Option<Vec<f32>>>;
+
+/// The places of the items while they bounce by up to `height`.
+pub(crate) fn raised(
+    edge: DockEdge,
+    items: &[(Item, Rect)],
+    lifts: &[f32],
+    height: f32,
+) -> Vec<Rect> {
+    let lifts = lifts.iter().copied().chain(std::iter::repeat(0.0));
+    let raise = |(&(_, rect), lift): (&(Item, Rect), f32)| {
+        let by = lift * height;
+        match edge {
+            DockEdge::Bottom => Rect {
+                y: rect.y - by,
+                ..rect
+            },
+            DockEdge::Left => Rect {
+                x: rect.x + by,
+                ..rect
+            },
+            DockEdge::Right => Rect {
+                x: rect.x - by,
+                ..rect
+            },
+        }
+    };
+    items.iter().zip(lifts).map(raise).collect()
+}
 
 /// A box of the surface, each side at the nearest pixel.
 pub(crate) fn in_pixels(area: Area, scale: Scale) -> Area {
@@ -290,6 +328,46 @@ mod tests {
                     };
                     assert!((base - base.round()).abs() < 1e-3, "{edge:?}: {rect:?}");
                 }
+            }
+        }
+    }
+
+    /// Also the largest one, at the top of its bounce.
+    #[test]
+    fn a_bouncing_icon_stays_on_the_surface() {
+        for edge in [DockEdge::Bottom, DockEdge::Left, DockEdge::Right] {
+            for (scale, max_scale) in [(120, 1.0), (150, 1.2), (180, 77.0 / 48.0), (240, 2.0)] {
+                let scale = Scale::from_120ths(scale).unwrap_or(Scale::ONE);
+                let placement = Placement {
+                    edge,
+                    items: vec![Item::Icon { running: false }; 3],
+                    keys: Vec::new(),
+                    metrics: Metrics::DEFAULT,
+                    max_scale,
+                    edge_gap: 8,
+                    window_gap: 8,
+                };
+                let geometry = Geometry::new(&placement, None, scale);
+                let pose = Pose {
+                    cursor: geometry.reach().length / 2.0,
+                    amount: 1.0,
+                };
+                let items = placed(&geometry, geometry.size, scale, pose).items;
+                let factor = scale.factor() as f32;
+                let height = geometry.bounce() * factor;
+                let up = raised(edge, &items, &[0.0, 1.0], height);
+                assert_eq!([up[0], up[2]], [items[0].1, items[2].1]);
+                let (from, to) = (items[1].1, up[1]);
+                let (width, whole) = (scale.pixels(geometry.size.0), scale.pixels(geometry.size.1));
+                assert!(to.x >= 0.0 && to.y >= 0.0, "{edge:?}: {to:?}");
+                assert!(to.x + to.width <= width as f32 && to.y + to.height <= whole as f32);
+                let by = (to.x - from.x, from.y - to.y);
+                let expected = match edge {
+                    DockEdge::Bottom => (0.0, height),
+                    DockEdge::Left => (height, 0.0),
+                    DockEdge::Right => (-height, 0.0),
+                };
+                assert!((by.0 - expected.0).abs() < 1e-3 && (by.1 - expected.1).abs() < 1e-3);
             }
         }
     }

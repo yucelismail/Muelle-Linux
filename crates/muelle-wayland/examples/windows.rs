@@ -141,6 +141,7 @@ mod linux {
             windows: Box::new(tell),
             click: Box::new(|_, _| None),
             windows_in: Box::new(|_, _, _| {}),
+            lifts: Box::new(|_, _| None),
             hold: None,
             log: |text| println!("log {text}"),
         };

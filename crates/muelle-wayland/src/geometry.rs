@@ -140,6 +140,11 @@ impl Geometry {
         (self.icon, self.icon * self.magnifier.max_scale.max(1.0))
     }
 
+    /// How high an icon bounces.
+    pub fn bounce(&self) -> f32 {
+        self.icon * BOUNCE_HEIGHT
+    }
+
     /// Where the middle of the screen's edge is along the bar. Compositors
     /// put the middle of the surface there, and round half a pixel up.
     pub fn middle(&self) -> f32 {

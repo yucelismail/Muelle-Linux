@@ -23,7 +23,7 @@ mod shell;
 mod windows;
 
 pub use activation::WithToken;
-pub use canvas::{Area, Canvas, Draw, Item, PixelOrder};
+pub use canvas::{Area, Canvas, Draw, Item, Lifts, PixelOrder};
 pub use geometry::Placement;
 pub use label::{LabelCanvas, Labels};
 pub use press::{Button, Click, Key};
