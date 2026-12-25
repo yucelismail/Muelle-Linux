@@ -21,6 +21,7 @@ mod clock;
 mod companion;
 pub(crate) use companion::companion_poke;
 mod display_apps;
+mod dock_accessories;
 mod dock_media;
 mod dock_moments;
 mod dock_monitor;
@@ -31,6 +32,7 @@ mod dock_usage;
 mod drag;
 mod events;
 mod feedback;
+mod focus;
 mod folders;
 mod groups;
 mod icon_tiles;
@@ -40,6 +42,7 @@ mod menus;
 mod mirror_cards;
 mod mirrors;
 mod pin_sync;
+mod postcards;
 mod preferences;
 mod previews;
 mod recent_dedup;
@@ -127,7 +130,7 @@ pub use events::{
     menu_bar_slider_press, menu_bar_slider_release, menu_bar_tick, menu_bar_tray_changed,
     menu_bar_tray_context, menu_bar_volume_flush, multi_window_view_dismiss,
     multi_window_view_middle_click, multi_window_view_press, multi_window_view_release,
-    multi_window_view_scroll, multi_window_view_tick, shelf_drag,
+    multi_window_view_scroll, multi_window_view_tick, postcard_event, shelf_drag,
 };
 pub(crate) use input::primary_button_down;
 pub use lifecycle::{request_quit, run};
@@ -349,6 +352,8 @@ const DOCK_SHELF_TIMER: usize = 33;
 const DOCK_ACCESSORIES_TIMER: usize = 34;
 /// The next of the user's phrases, on the hour or at midnight.
 const DOCK_QUOTE_TIMER: usize = 35;
+/// The minutes left to concentrate; only while there is a session.
+const FOCUS_TIMER: usize = 36;
 const DRAG_POLL_MS: u32 = 16;
 
 /// Screen-edge strip that reveals a hidden dock, in physical pixels.
@@ -384,7 +389,6 @@ const CMD_RUN_AS_ADMIN: u32 = 11;
 const CMD_TASK_MANAGER: u32 = 13;
 const CMD_WINDOWS_SETTINGS: u32 = 20;
 const CMD_UNGROUP: u32 = 15;
-const CMD_REMOVE_FOLDER: u32 = 16;
 const CMD_FORGET_RECENT: u32 = 17;
 const CMD_END_TASK: u32 = 18;
 const CMD_HIDE_FIXED: u32 = 19;
@@ -504,8 +508,6 @@ enum Role {
     Folder,
     /// A real Windows folder pinned to the dock; opens as a stack (issue #176).
     PinnedFolder,
-    /// The shortcuts folder: a click opens its contents as a menu.
-    Shortcuts,
     Trash,
     /// A separator the user placed among the pinned apps (issue #152): it
     /// is dragged and removed like a pinned app, and a click does nothing.
@@ -656,6 +658,11 @@ enum MenuTarget {
     Shelf,
     Status,
     Quote,
+    Accessories,
+    Mascot {
+        spot: crate::mascot::companion::Spot,
+        scale: f32,
+    },
     Entry {
         id: String,
         role: Role,
@@ -1062,7 +1069,11 @@ pub(crate) struct App {
     dock_usage: dock_usage::State,
     dock_shelf: dock_shelf::State,
     dock_quote: dock_quote::State,
+    dock_accessories: dock_accessories::State,
+    /// The stretch of concentration under way, or its break.
+    focus: Option<crate::focus::Session>,
     dock_moments: dock_moments::State,
+    postcards: postcards::State,
     /// The display whose Dock the cards' open popup or menu belongs to; none
     /// is the main Dock.
     popup_screen: Option<RECT>,

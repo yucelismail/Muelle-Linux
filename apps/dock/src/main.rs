@@ -29,6 +29,8 @@ mod clock;
 #[cfg(windows)]
 mod desktop_corner;
 #[cfg(windows)]
+mod dock_accessories;
+#[cfg(windows)]
 mod dock_media;
 #[cfg(windows)]
 mod dock_monitor;
@@ -51,6 +53,8 @@ mod edge_watch;
 #[cfg(windows)]
 mod flight;
 #[cfg(windows)]
+mod focus;
+#[cfg(windows)]
 mod folder_menu;
 #[cfg(windows)]
 mod folder_stack_view;
@@ -60,6 +64,8 @@ mod gfx;
 mod group_view;
 #[cfg(windows)]
 mod guard;
+#[cfg(windows)]
+mod holiday;
 #[cfg(windows)]
 mod mascot;
 #[cfg(windows)]
@@ -76,6 +82,8 @@ mod moments;
 mod multi_window_view;
 #[cfg(windows)]
 mod overlays;
+#[cfg(windows)]
+mod postcards;
 #[cfg(windows)]
 mod quote;
 #[cfg(windows)]

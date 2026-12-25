@@ -10,6 +10,65 @@ copia la sección de la versión que se publica a la release de GitHub.
 
 ### English
 
+- An app that stays in the notification area with its window closed, such as
+  WeChat or Discord, has End Task in its Dock menu. Thanks to @andy0532
+  (#338).
+- An app that is not pinned leaves the Dock again when you close its window and
+  it stays in the notification area. A pinned one keeps its dot (#343).
+- Store apps such as Calculator, Clock and Camera bounce when you open them
+  from Launchpad, Search or Start (#341).
+- A tray icon in the menu bar no longer shows as an empty space when Windows
+  keeps a blank picture of it: the app's own icon takes its place (#340).
+- Searching for "System Settings", in any of Muelle's languages, finds the
+  Windows settings (#345).
+- A Dock folder set to Fan opens as a fan with any number of items: the last
+  one says how many more there are and opens the folder. With the Dock at a
+  side, where there is no fan, the menu no longer offers it (#346).
+- A file dragged out of a Dock folder shows its picture under the pointer, as
+  from File Explorer (#347).
+- The shortcuts folder is now one more folder in the Dock, with the same views,
+  order and menu. Yours stays where it was and still opens as a list, and
+  Settings → Dock can add more than one (#348).
+- The Dock has a card for the battery of your mouse, keyboard and headset: turn
+  it on in Settings → Dock. It shows each one's icon and percentage, in red
+  when it needs charging, and its right-click menu tells their names. It
+  appears while one that reports its charge is connected (#339).
+- The Dock's status card also has the Search, Task View and Widgets buttons, as
+  the menu bar does: each shows while it is on in the Windows taskbar settings.
+
+### Español
+
+- Una app que sigue en el área de notificación con su ventana cerrada, como
+  WeChat o Discord, tiene «Finalizar tarea» en su menú del Dock. Gracias a
+  @andy0532 (#338).
+- Una app sin fijar vuelve a salir del Dock cuando cierras su ventana y sigue en
+  el área de notificación. Si está fijada, conserva su punto (#343).
+- Las apps de la Tienda, como Calculadora, Reloj y Cámara, rebotan al abrirlas
+  desde Launchpad, la búsqueda o Inicio (#341).
+- Un icono de la bandeja ya no sale como un hueco en la barra superior cuando
+  Windows guarda una imagen vacía de él: lo sustituye el de la app (#340).
+- Buscar «Configuración del sistema», en cualquiera de los idiomas de Muelle,
+  encuentra la configuración de Windows (#345).
+- Una carpeta del Dock en Abanico se abre así con cualquier número de elementos:
+  el último dice cuántos faltan y abre la carpeta. Con el Dock a un lado, donde
+  no hay abanico, el menú ya no lo ofrece (#346).
+- Un archivo arrastrado desde una carpeta del Dock muestra su imagen bajo el
+  cursor, como desde el Explorador (#347).
+- La carpeta de accesos directos es ahora una carpeta más del Dock, con las
+  mismas vistas, orden y menú. La tuya sigue en su sitio y se abre como lista, y
+  en Ajustes → Dock puedes añadir más de una (#348).
+- El Dock tiene una tarjeta con la batería de tu ratón, teclado y auriculares:
+  actívala en Ajustes → Dock. Muestra el icono y el porcentaje de cada uno, en
+  rojo cuando hay que cargarlo, y su menú de clic derecho dice los nombres.
+  Aparece mientras haya conectado alguno que comunique su carga (#339).
+- La tarjeta de estado del Dock tiene también los botones de búsqueda, Vista de
+  tareas y Widgets, como la barra de menús: cada uno sale mientras esté activado
+  en los ajustes de la barra de tareas de Windows.
+
+## [0.1.51]
+
+### English
+
 - Typing in Start no longer makes Search appear off to one side or in the top
   left corner after Start was opened from the Dock.
 - The Dock's media card has a button to go back to the previous track, beside
@@ -24,9 +83,48 @@ copia la sección de la versión que se publica a la release de GitHub.
 - The notification bell, in the menu bar and in the Dock's status card, is
   crossed out while Windows is on do not disturb or has notifications off. On
   Windows 10 only the latter shows. Suggested by @PaulCopet (#225).
+- You can type in the music search, and use the other popups' keys, with Quick
+  Settings or another Windows panel open: the panel closes and the popup gets
+  the keyboard. The weather panel now opens and menus stay open there too.
+- The music list opens and its search takes the keyboard in the menu bar of
+  every display, not only the primary one.
+- App icons have smooth edges in Launchpad, the search and the Dock: those of
+  web apps, shortcuts and many programs showed a bright, jagged outline
+  (#327).
+- Drag a tray icon along the menu bar to reorder them. The order is the same on
+  every display and stays after a restart, and an app you close comes back to
+  its place. Windows' own order does not change (#329).
+- A right click on the menu bar's hidden icons arrow opens Windows' taskbar
+  settings, where you choose which icons stay visible (#329).
+- The Dock's clock is easier to read on a side Dock: the date and the AM/PM
+  marker are nearly as large as the time, in the same space. Text on the clock
+  and weather cards is sharper on every Dock (#331).
 - Settings is easier to scan: colored icons for what the search finds and
   where it looks, names that no longer break in two, one color for every
   switch, and the island's options lined up as a plain list.
+- When an app's unread badge goes up, its Dock icon now bounces and a hidden
+  Dock comes out, not only when the app flashes its taskbar button (#322).
+- Once a day the mascot comes back from a trip with a postcard. It carries the
+  envelope on the Dock and in the menu bar until you click it: the envelope
+  opens, and the card shows where it has been and turns over to its message.
+  There are special ones for Christmas and New Year, and a few rare places.
+  A right click on the mascot, then Postcards, opens the album with those
+  you have received.
+- Concentrate with the mascot: a right click on it, or on an empty part of the
+  Dock, starts 25 or 50 minutes. The time left shows in the menu bar, or in a
+  Dock card without one, and the mascot works at its laptop meanwhile. When
+  the time is up it celebrates and a break of 5 or 10 minutes starts.
+- The genie no longer makes VALORANT and other games crash as they close. The
+  previous fix had its helper refuse to stay in a game, but the anti-cheat
+  crashed the game while Windows was still loading it. Muelle now gives it
+  only to the apps shown in the Dock, one by one, and never to a game
+  installed by a launcher (#306).
+- For the holidays, the Dock wears a Santa hat. Beside it snow falls, and there
+  is frost and cold mist on the glass.
+- An app that stays in the notification area when its window is closed, such as
+  WeChat, Discord or Steam, keeps its icon and its dot in the Dock until it
+  quits. A click on it brings its window back through the app's own shortcut,
+  so WeChat no longer asks to sign in again. Thanks to @andy0532 (#328).
 
 ### Español
 
@@ -46,9 +144,51 @@ copia la sección de la versión que se publica a la release de GitHub.
   del Dock, aparece tachada mientras Windows está en «No molestar» o tiene las
   notificaciones apagadas. En Windows 10 solo se ve lo segundo. Idea de
   @PaulCopet (#225).
+- Se puede escribir en el buscador de música, y usar las teclas de los demás
+  paneles de Muelle, con Configuración rápida u otro panel de Windows abierto:
+  ese panel se cierra y el de Muelle recibe el teclado. Ahí también se abre ya
+  el panel del tiempo y los menús no se cierran solos.
+- La lista de música se abre y su buscador recibe el teclado en la barra
+  superior de todas las pantallas, no solo en la principal.
+- Los iconos tienen el contorno suave en Launchpad, la búsqueda y el Dock: los
+  de aplicaciones web, accesos directos y muchos programas mostraban un borde
+  claro y dentado (#327).
+- Arrastra un icono de la bandeja por la barra superior para reordenarlos. El
+  orden es el mismo en todas las pantallas y se conserva al reiniciar, y una
+  app que cierras vuelve a su sitio. El orden de Windows no cambia (#329).
+- El clic derecho en la flecha de iconos ocultos de la barra superior abre los
+  ajustes de la barra de tareas de Windows, donde eliges qué iconos quedan a
+  la vista (#329).
+- El reloj del Dock se lee mejor en un Dock lateral: la fecha y el «a. m./p. m.»
+  son casi tan grandes como la hora, en el mismo espacio. El texto de las
+  tarjetas del reloj y del clima es más nítido en cualquier Dock (#331).
 - Ajustes se lee mejor: iconos de color para lo que encuentra la búsqueda y
   dónde busca, nombres que ya no se parten en dos, un solo color para todos
   los interruptores y las opciones de la isla alineadas como una lista.
+- Cuando sube la insignia de no leídos de una app, su icono del Dock ahora
+  rebota y un Dock oculto aparece, no solo cuando la app parpadea en la barra
+  de tareas (#322).
+- Una vez al día la mascota vuelve de viaje con una postal. Lleva el sobre en
+  el Dock y en la barra superior hasta que haces clic en ella: el sobre se
+  abre, y la postal enseña dónde ha estado y se gira para mostrar su mensaje.
+  Hay especiales de Navidad y Año Nuevo, y algunos lugares raros. Con clic
+  derecho en la mascota → Postales se abre el álbum con las que has recibido.
+- Concéntrate con la mascota: el clic derecho en ella, o en una parte vacía
+  del Dock, inicia 25 o 50 minutos. El tiempo que queda se ve en la barra
+  superior, o en una tarjeta del Dock si no la usas, y la mascota trabaja
+  mientras tanto con su portátil. Al terminar lo celebra y empieza un descanso
+  de 5 o 10 minutos.
+- El genio ya no hace que VALORANT y otros juegos fallen al cerrarse. Con la
+  corrección anterior, su ayudante se negaba a quedarse en un juego, pero el
+  antitrampas lo hacía fallar mientras Windows aún lo cargaba. Ahora Muelle se
+  lo da solo a las aplicaciones que salen en el Dock, una a una, y nunca a un
+  juego instalado por un lanzador (#306).
+- Por las fiestas, el Dock lleva un gorro de Papá Noel. A su lado cae nieve, y
+  el cristal tiene escarcha y vaho frío.
+- Una app que se queda en la bandeja al cerrar su ventana, como WeChat, Discord
+  o Steam, conserva su icono y su punto en el Dock hasta que termina. Al hacer
+  clic, su ventana vuelve mediante el acceso directo de la propia app, y WeChat
+  ya no pide iniciar sesión otra vez. Gracias a @andy0532 (#328).
 
 ## [0.1.50]
 

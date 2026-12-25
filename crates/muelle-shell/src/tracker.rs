@@ -44,6 +44,9 @@ const FRAME_HOST_CLASS: &str = "ApplicationFrameWindow";
 const CORE_WINDOW_CLASS: &str = "Windows.UI.Core.CoreWindow";
 
 mod fullscreen;
+mod hidden;
+
+pub use hidden::{has_hidden_main_window, hidden_main_windows};
 
 pub use fullscreen::{
     display_is_fullscreen, foreground_is_fullscreen, foreground_is_lock_screen, is_launcher,
@@ -78,6 +81,10 @@ pub struct WindowTracker {
     /// Native dialogs owned by disposable child copies of our own executable
     /// (such as `--shell-worker` for emptying the Recycle Bin, issue #170).
     ignored_helpers: HashSet<isize>,
+    /// Windows that were on screen and that their app hid without closing
+    /// them, as WeChat, Discord or Steam do when they go to the notification
+    /// area. They keep their entry in `app_ids`.
+    hidden: HashSet<isize>,
 }
 
 impl WindowTracker {
@@ -158,15 +165,47 @@ impl WindowTracker {
             })
             .collect();
 
+        self.hidden = self
+            .app_ids
+            .iter()
+            .filter(|(hwnd, id)| {
+                windows.iter().all(|window| window.hwnd != **hwnd)
+                    && hidden::keeps_app_open(id)
+                    && hidden::is_hidden(HWND(**hwnd as *mut _))
+            })
+            .map(|(hwnd, _)| *hwnd)
+            .collect();
         // Remove closed windows because Windows reuses their handles.
-        self.app_ids
-            .retain(|hwnd, _| windows.iter().any(|window| window.hwnd == *hwnd));
+        let hidden = &self.hidden;
+        self.app_ids.retain(|hwnd, _| {
+            hidden.contains(hwnd) || windows.iter().any(|window| window.hwnd == *hwnd)
+        });
         self.ignored_helpers.retain(|hwnd| {
             candidates
                 .iter()
                 .any(|candidate| candidate.0 as isize == *hwnd)
         });
         windows
+    }
+
+    /// Apps with a window hidden since it was last seen on screen, as of the
+    /// last `list`: still open, in the notification area.
+    #[must_use]
+    pub fn hidden_apps(&self) -> Vec<String> {
+        let mut apps: Vec<String> = self
+            .hidden
+            .iter()
+            .filter_map(|hwnd| self.app_ids.get(hwnd).cloned())
+            .collect();
+        apps.sort_unstable();
+        apps.dedup();
+        apps
+    }
+
+    /// Whether `hwnd` is one of the windows behind `hidden_apps`.
+    #[must_use]
+    pub fn is_hidden_window(&self, hwnd: isize) -> bool {
+        self.hidden.contains(&hwnd)
     }
 }
 
@@ -664,6 +703,12 @@ fn has_hosted_core_window(hwnd: HWND) -> bool {
         FindWindowExW(Some(hwnd), None, w!("Windows.UI.Core.CoreWindow"), None)
             .is_ok_and(|child| !child.is_invalid() && IsWindowVisible(child).as_bool())
     }
+}
+
+/// Whether `hwnd` is the frame of a Store app, on screen or not yet.
+#[must_use]
+pub fn is_app_frame(hwnd: isize) -> bool {
+    class_name(HWND(hwnd as *mut _)) == FRAME_HOST_CLASS
 }
 
 fn is_shell_ghost_window(class: &str, cloaked: u32, has_core_child: bool) -> bool {

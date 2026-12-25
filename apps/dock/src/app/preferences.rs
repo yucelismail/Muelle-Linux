@@ -162,17 +162,6 @@ pub(super) fn save_dock_config(
     Ok(saved)
 }
 
-/// Takes the shortcuts folder out of the dock. Only that preference changes
-/// on disk: Settings owns the others and may have changed them since.
-pub(super) fn forget_shortcuts_folder(config: &Config) -> Result<()> {
-    muelle_config::update(&muelle_config::default_path(), |saved| {
-        let mut saved = saved.unwrap_or_else(|| config.clone());
-        saved.shortcuts_folder = None;
-        Ok(saved)
-    })?;
-    Ok(())
-}
-
 /// Persists only the dock-owned `pinned_folders` list without overwriting
 /// preferences owned by Settings.
 pub(super) fn save_pinned_folders(config: &Config) {
@@ -182,6 +171,18 @@ pub(super) fn save_pinned_folders(config: &Config) {
         Ok(saved)
     }) {
         eprintln!("muelle: {error}");
+    }
+}
+
+/// Persists only the order of the menu bar's tray icons.
+pub(super) fn save_tray_order(config: &Config) {
+    let order = config.menu_bar_tray_order.iter().cloned();
+    let patch = serde_json::Map::from_iter([(
+        "menuBarTrayOrder".to_owned(),
+        serde_json::Value::from_iter(order),
+    )]);
+    if let Err(error) = muelle_config::update_preferences(&muelle_config::default_path(), patch) {
+        muelle_shell::log::line(&format!("orden de la bandeja: {error:#}"));
     }
 }
 
@@ -453,8 +454,12 @@ impl App {
                 .flatten();
             bar.set_clock_target(self.config.menu_bar_clock_target.as_deref());
             let quotes = crate::quote::Quotes::in_menu_bar(&self.config);
+            let focus = self
+                .focus
+                .map(|session| session.label(std::time::Instant::now()));
             let applied = bar
-                .set_auto_hide(self.config.menu_bar_auto_hide)
+                .set_tray_order(&self.gfx, &self.config.tray_order())
+                .and_then(|()| bar.set_auto_hide(self.config.menu_bar_auto_hide))
                 .and_then(|()| bar.set_smart_hide(self.config.menu_bar_smart_hide))
                 .and_then(|()| bar.set_usage_monitor(&self.gfx, bar_usage))
                 .and_then(|()| bar.set_media_watch(&self.gfx, bar_media))
@@ -467,6 +472,7 @@ impl App {
                 })
                 .and_then(|()| bar.set_widgets(&self.gfx, widgets))
                 .and_then(|()| bar.set_quotes(&self.gfx, quotes))
+                .and_then(|()| bar.set_focus_label(&self.gfx, focus))
                 .and_then(|()| {
                     let picture = self
                         .config
@@ -734,7 +740,10 @@ mod dock_preferences_tests {
         )));
         let initial = Config {
             pinned: vec!["editor".into()],
-            shortcuts_folder: Some("C:\\Projects".into()),
+            pinned_folders: vec![muelle_config::PinnedFolder {
+                path: "C:\\Projects".into(),
+                ..Default::default()
+            }],
             mascot: false,
             ..Config::default()
         };
@@ -746,7 +755,7 @@ mod dock_preferences_tests {
         let saved = hide_fixed_item(&file.0, Role::Start)?;
         assert!(!saved.show_downloads && !saved.show_trash && !saved.show_start);
         assert_eq!(saved.pinned, initial.pinned);
-        assert_eq!(saved.shortcuts_folder, initial.shortcuts_folder);
+        assert_eq!(saved.pinned_folders, initial.pinned_folders);
         assert!(!saved.mascot);
         let before = std::fs::read(&file.0)?;
         assert!(hide_fixed_item(&file.0, Role::App).is_err());
