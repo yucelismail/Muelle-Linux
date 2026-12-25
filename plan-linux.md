@@ -4,7 +4,7 @@
 |---|---|
 | **Document** | Plan for porting Muelle (the macOS-style dock and menu bar) to Linux |
 | **Owner** | Ismail |
-| **Plan version** | **0.3.2**, 2026-12-25 (section 0.2) |
+| **Plan version** | **0.3.5**, 2026-12-25 (section 0.2) |
 | **First written** | 2026-12-15 |
 | **Base version** | Written for Muelle 0.1.40 (Windows, commit `26c90aa`); features reviewed up to 0.1.50 and its unreleased changes on 2026-12-24 (section 9.1) |
 | **Status** | In use. Phases 0 to 2 are done, Phase 3 is in progress. What is decided is in section 0.1, what is built in section 20 |
@@ -68,6 +68,9 @@ One pull request raises it once, by its largest change, and adds a line here:
 
 | Version | Date | What changed |
 |---|---|---|
+| 0.3.3 | 2026-12-25 | In KDE a window goes into the dock also when Plasma's panel is there |
+| 0.3.4 | 2026-12-25 | Icons bounce, and a red dot asks for attention |
+| 0.3.5 | 2026-12-25 | In KDE the dock has KWin use Magic Lamp as long as it is there |
 | 0.3.2 | 2026-12-25 | A click starts an app; apps start as systemd services, not scopes |
 | 0.3.1 | 2026-12-24 | In KDE a window is minimized into its icon in the dock |
 | 0.3.0 | 2026-12-24 | Phase 2 done and Phase 3 in progress; a GNOME extension accepted (D-19); D-20; the files as they are now (section 8); features of Muelle up to 0.1.50 and after; version numbers for the plan |
@@ -608,7 +611,9 @@ windock/
 │  ├─ test-windows.sh · test-live.sh # the window list, and what the dock shows of it
 │  ├─ test-filters.sh · test-click.sh # which windows a dock leaves out, and what a click does
 │  ├─ test-launch.sh                 # what a click starts
+│  ├─ test-bounce.sh                 # how often icons bounce, and until when
 │  ├─ test-minimize.sh               # where KWin minimizes the windows to
+│  ├─ test-effect.sh                 # and with which animation
 │  └─ test-apps.sh                   # apps that are installed or removed, and what is saved
 ├─ spikes/linux/                     # Phase 0 prototypes, a crate of their own
 └─ .github/workflows/
@@ -784,7 +789,7 @@ Relative sizes are rough, for one developer: **S** ≈ up to 1 week, **M** ≈ 1
 |---|---|
 | 0 Groundwork, 1 Foundations | Done |
 | 2 The dock surface | Done, except for the comparison with pictures of the Windows dock |
-| 3 Live apps | In progress. Done: the window list, open apps with their dots, noticing apps that are installed or removed, saving, a click on an open app (activate, minimize), and in KDE where a window minimizes to. Next: starting apps. Then close, attention, and changing pins and groups in the dock |
+| 3 Live apps | In progress. Done: the window list, open apps with their dots, noticing apps that are installed or removed, saving, a click on an open app (activate, minimize), in KDE where a window minimizes to, starting apps, the bounce and attention. Next: close, and changing pins and groups in the dock |
 | 4 and 5, then the beta | Planned |
 | 6 to 11 | Planned, after the beta |
 | GNOME extension | A community extension was accepted in #232; its pull request has not arrived yet (D-19) |
@@ -1908,7 +1913,12 @@ KWin animates a window into the icon that a panel names for it (`set_minimized_g
 - **When:** after news of windows other than titles, after a dock is drawn anew, though not for each frame of magnification, and once a change of its size is over. Only what differs from what KWin knows is sent, so magnification and a new title send nothing. A dock that is changing its size or output keeps the places it has named for the windows it still shows, and names the new ones when it is done. The place is taken back when the window is no longer shown in that dock.
 - **Groups** name no place yet, as a click on one does nothing yet.
 
-`scripts/linux/test-minimize.sh` asks KWin itself where it believes the icons to be, and passes in virtual KWin 6.6.7 (16 cases, at scales 1, 1.25 and 2, with two outputs).
+**Beside Plasma's own panel (2026-12-25).** In a real Plasma session windows on the left went into the panel: it names places too, and its corner is the corner of the screen, while the dock begins in the middle of the edge. A dock at the bottom or on the right therefore has a second surface, `muelle-anchor`, that begins at the left end of the output and names the same places (`crates/muelle-wayland/src/anchor.rs`). It has no buffer, so it is not seen, takes no input and costs no memory for pixels. KWin places panels in the order in which they came, those across the whole width first; the anchor is on the same side as the dock and right after it, so that it is always against the dock. For that it reserves one pixel, which a margin of -1 takes back. When the output or the dock changes, the same surface gets another size: a new one would come after panels that are younger than the dock.
+
+- **Checked** in virtual KWin 6.6.7 with the real `plasmashell`: with the dock at the bottom, windows in five places all go into the dock; before, three of the five went into the panel.
+- **Left as it is:** with the dock on a side and a panel at the bottom, small windows low on the left still go into the panel. The protocol takes no place above or left of a surface's corner, so the anchor cannot begin lower than the icons. A panel at the top is not looked at. Hiding Plasma's panel (D-11) ends both.
+
+`scripts/linux/test-minimize.sh` asks KWin itself where it believes the icons to be, and passes in virtual KWin 6.6.7 (23 cases, at scales 1, 1.25, 1.5 and 2, with two outputs).
 
 Measured with 30 windows for 30 s of rest: no CPU time and no wake-ups, in Sway (`measure.sh`) and in virtual KWin with two docks. The program has 6.71 MiB.
 
@@ -1933,6 +1943,35 @@ Tried by hand with the user's real systemd, from the dock in a headless Sway: th
 Measured with `measure.sh --bus`, 30 windows, 20 s of rest: 6.63 MiB of private memory (1.06 without the program's own file), 12 ms to the first frame, 4 threads, no CPU time and no wake-ups. Once, 5 s after a launch, the thread for the bus wakes up for the time limit of that launch. The program has 6.91 MiB.
 
 Not tried: Hyprland, and a real Plasma session.
+
+#### Icons bounce, and a red dot asks for attention (2026-12-25)
+
+As on Windows: an icon rises by half its size, 0.7 s for each hop, and always ends on the bar. `apps/dock-linux/src/bounce.rs` knows which app bounces until when, `apps.rs` which window is new or calls, `badge.rs` draws the dot.
+
+- **Started in the dock:** until the app's window comes, but no more than 15 hops; the current hop is finished when it comes, or when the app does not start. Two hops at most if the app has a window already, as that may not open another one. Windows cuts the last hop off after 10 s; here it ends 0.5 s later.
+- **Started elsewhere:** one hop for the first window of an app. Not for the windows of the start, nor for 10 s after them: a session that is being restored would have every icon hop.
+- **Attention:** three hops when a window begins to ask, and the dot as long as it asks. Only KWin tells (`demands_attention`), and it ends that itself when the window comes to the front. Windows that ask at the start have the dot only.
+- **`bounceOnOpen`** is for the first two only, as on Windows. Not yet looked at, as for magnification: the desktop's setting for less motion.
+- **What counts:** the windows that the dock shows. Going to another desktop, or moving a window to another output, is no news. Where each dock has its own apps, only the one with the window, or that was clicked, bounces.
+- **Frames:** there is no timer. The docks ask with `Options::lifts` after each round of events, and go on from frame to frame as long as something bounces; one more frame puts the icon back. The dots of open apps, the region for the pointer, the blur and the places that KWin knows stay as they are.
+
+Measured with `measure.sh --bus`, 30 windows, 20 s of rest: no CPU time and no wake-ups, 6.84 MiB of private memory (1.07 without the program's own file). The program has 6.94 MiB.
+
+`scripts/linux/test-bounce.sh` counts the hops, and passes in headless Sway 1.11 (15 cases) and in virtual KWin 6.6.7 (17 cases).
+
+Not tried: a real Plasma session, and two outputs with their own apps on a screen (there are tests of the logic).
+
+#### Windows flow into the dock (2026-12-25)
+
+What the Genie does on Windows, KWin does itself with its effect "Magic Lamp": no program can move the window of another one in Wayland. KWin's default is "Squash". With `genie` on, as it is by default, the dock asks KWin over D-Bus to use Magic Lamp instead (`crates/muelle-desktop/src/effect.rs`), on the thread and the connection that are there for the theme.
+
+- **The user's choice counts:** only the default is replaced. Nothing changes if Magic Lamp is in use already, or if neither of the two is.
+- **Only while the dock is there:** KWin's settings file is not touched. At its end the dock puts Squash back, unless somebody has changed it meanwhile, and waits 0.3 s in all at most. After a crash Magic Lamp stays until the next session.
+- **`genieSpeed` does nothing:** how long it takes is a setting of KWin (about 0.25 s by default), which is the user's.
+
+`scripts/linux/test-effect.sh` passes in virtual KWin 6.6.7 (11 cases), and pictures taken there show the window flow into the icon. The program has 6.97 MiB (7.310 MB, 10 KB more than the goal of 7.3 MB).
+
+Not tried: a real Plasma session.
 
 ## 21. Glossary
 

@@ -13,6 +13,7 @@ use std::{
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
+        mpsc,
     },
     task::Poll,
     thread,
@@ -23,7 +24,7 @@ use futures_lite::{Stream, future};
 use zbus::{Connection, names::WellKnownName, zvariant::Value};
 
 use crate::{
-    Bus, Environment, Theme, direct,
+    Bus, Environment, Theme, direct, effect,
     portal::{self, closed, patient},
     systemd::{self, Failure},
 };
@@ -174,7 +175,18 @@ impl Drop for Answer {
 
 /// Hands launches to the thread of [`serve`].
 #[derive(Clone)]
-pub struct Launcher(Sender<(Launch, Answer)>);
+pub struct Launcher {
+    launches: Sender<(Launch, Answer)>,
+    /// Apart, or the end of the dock would wait for slow launches.
+    effects: Sender<Effect>,
+}
+
+/// One of KWin's effects that is to be used instead of another.
+pub(crate) struct Effect {
+    pub old: &'static str,
+    pub new: &'static str,
+    done: mpsc::Sender<bool>,
+}
 
 impl Launcher {
     /// Never waits. `tell` is called once, usually on the other thread: when
@@ -183,15 +195,29 @@ impl Launcher {
     /// It may take several seconds, and success does not mean a window.
     pub fn start(&self, launch: Launch, tell: impl FnOnce(Outcome) + Send + 'static) {
         let answer = Answer(Some(Box::new(tell)));
-        if let Err(error) = self.0.try_send((launch, answer)) {
+        if let Err(error) = self.launches.try_send((launch, answer)) {
             error.into_inner().1.give(Err(Kind::Busy.into()));
         }
+    }
+
+    /// Never waits. The answer is whether KWin uses the new effect because of
+    /// this; there is none without a bus, and when too much waits.
+    pub(crate) fn replace_effect(
+        &self,
+        old: &'static str,
+        new: &'static str,
+    ) -> mpsc::Receiver<bool> {
+        let (done, answer) = mpsc::channel();
+        // One that is not taken is dropped, which ends the waiting.
+        let _ = self.effects.try_send(Effect { old, new, done });
+        answer
     }
 }
 
 /// The other end of a [`Launcher`].
 pub(crate) struct Launches {
     receiver: Receiver<(Launch, Answer)>,
+    effects: Receiver<Effect>,
     environment: Arc<Environment>,
     aside: Aside,
 }
@@ -210,8 +236,11 @@ pub fn serve(
     log: impl Fn(&str) + Send + 'static,
 ) -> io::Result<Launcher> {
     let (sender, receiver) = async_channel::bounded(MOST);
+    // One at the start of the dock, and one at its end.
+    let (effect_sender, effects) = async_channel::bounded(2);
     let launches = Launches {
         receiver,
+        effects,
         environment: Arc::new(environment),
         aside: Aside::default(),
     };
@@ -229,7 +258,10 @@ pub fn serve(
     thread::Builder::new()
         .name("muelle-dbus".into())
         .spawn(run)?;
-    Ok(Launcher(sender))
+    Ok(Launcher {
+        launches: sender,
+        effects: effect_sender,
+    })
 }
 
 impl Launches {
@@ -242,10 +274,32 @@ impl Launches {
         log: &dyn Fn(&str),
     ) {
         let mut waiting = pin!(self.receiver.clone());
+        let mut effects = pin!(self.effects.clone());
         let mut running: Vec<Pin<Box<dyn Future<Output = ()> + '_>>> = Vec::new();
         poll_fn(|context| {
             running.retain_mut(|work| work.as_mut().poll(context).is_pending());
             let connection = connection.filter(|_| !bus_ended.get());
+            // Before the launches: one that comes after this look at the effects
+            // must still be taken, even if nobody is left to send another.
+            let no_more_effects = loop {
+                let effect = match effects.as_mut().poll_next(context) {
+                    Poll::Ready(Some(effect)) => effect,
+                    Poll::Ready(None) => break true,
+                    Poll::Pending => break false,
+                };
+                // Whoever waits is told by the end of `effect`.
+                let Some(connection) = connection else {
+                    continue;
+                };
+                let mut work = Box::pin(async move {
+                    let done = effect::replace(connection, &effect, log).await;
+                    // An error means that the dock no longer waits.
+                    let _ = effect.done.send(done);
+                });
+                if work.as_mut().poll(context).is_pending() {
+                    running.push(work);
+                }
+            };
             while running.len() < MOST {
                 match waiting.as_mut().poll_next(context) {
                     Poll::Ready(Some((launch, answer))) => {
@@ -260,7 +314,9 @@ impl Launches {
                             running.push(work);
                         }
                     }
-                    Poll::Ready(None) if running.is_empty() => return Poll::Ready(()),
+                    Poll::Ready(None) if no_more_effects && running.is_empty() => {
+                        return Poll::Ready(());
+                    }
                     Poll::Ready(None) | Poll::Pending => break,
                 }
             }
@@ -470,6 +526,50 @@ mod tests {
         assert_eq!(problem.detail.len(), LONGEST_DETAIL);
         let problem = Problem::from(Kind::Failed(io::ErrorKind::NotFound));
         assert_eq!(problem.to_string(), "it does not run: entity not found");
+    }
+
+    /// The end of the dock, with a KWin that is slow and then hangs.
+    #[test]
+    fn the_end_waits_for_both_answers_together() {
+        let (launches, _launches) = async_channel::bounded(1);
+        let (sender, effects) = async_channel::bounded(2);
+        let launcher = Launcher {
+            launches,
+            effects: sender,
+        };
+        let lamp = crate::MagicLamp::begin(&launcher);
+        let kwin = thread::spawn(move || {
+            let first = effects.recv_blocking().ok()?;
+            thread::sleep(Duration::from_millis(200));
+            first.done.send(true).ok()?;
+            // Kept, and not answered.
+            effects.recv_blocking().ok()
+        });
+        let start = std::time::Instant::now();
+        lamp.end();
+        let took = start.elapsed();
+        assert!(took >= Duration::from_millis(290), "{took:?}");
+        assert!(took < Duration::from_millis(450), "{took:?}");
+        let last = kwin.join().ok().flatten();
+        assert_eq!(last.map(|effect| effect.new), Some("squash"));
+    }
+
+    #[test]
+    fn it_goes_on_as_long_as_an_effect_may_come() {
+        let (launches, receiver) = async_channel::bounded(1);
+        let (sender, effects) = async_channel::bounded(1);
+        let all = Launches {
+            receiver,
+            effects,
+            environment: Arc::new(Environment::default()),
+            aside: Aside::default(),
+        };
+        let ended = Cell::new(false);
+        let mut work = pin!(all.start_all(None, &ended, &|_| {}));
+        drop(launches);
+        assert!(future::block_on(future::poll_once(work.as_mut())).is_none());
+        drop(sender);
+        assert!(future::block_on(future::poll_once(work.as_mut())).is_some());
     }
 
     #[test]

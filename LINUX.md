@@ -125,8 +125,8 @@ cargo test -p muelle-linux -p muelle-wayland -p muelle-desktop -p muelle-xdg
 
 The CI checks the shared crates too, and runs the `scripts/linux/test-*.sh`,
 which look at the dock on a screen of their own. It has no KWin: run
-`test-minimize.sh`, and those that take `kwin` as their argument, yourself if
-you change what they test.
+`test-minimize.sh`, `test-effect.sh`, and those that take `kwin` as their
+argument, yourself if you change what they test.
 
 [CONTRIBUTING.md](CONTRIBUTING.md) has the rest. A first contribution does not
 have to be perfect; we will finish it together.

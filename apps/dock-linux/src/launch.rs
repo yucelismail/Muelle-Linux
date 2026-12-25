@@ -90,9 +90,15 @@ impl Launches {
         launches.any(|launch| &*launch.app == app && !launch.is_another)
     }
 
-    /// It does not start: the next click tries again.
-    pub fn failed(&mut self, number: u64) {
-        self.under_way.retain(|launch| launch.number != number);
+    /// It does not start: the next click tries again. Returns the app, unless
+    /// that is over or another launch of it is still under way.
+    pub fn failed(&mut self, number: u64, now: Instant) -> Option<Key> {
+        self.forget_old(now);
+        let mut launches = self.under_way.iter();
+        let index = launches.position(|launch| launch.number == number)?;
+        let app = self.under_way.remove(index).app;
+        let others = self.under_way.iter().any(|launch| launch.app == app);
+        (!others).then_some(app)
     }
 
     /// Whether the window for which the app was started has only just come.
@@ -103,9 +109,10 @@ impl Launches {
 
     /// Those with a new window are there: each window ends one launch, the
     /// oldest first. `next` tells the number of an app's first window after the
-    /// one with this number.
-    pub fn follow(&mut self, next: impl Fn(&str, u64) -> Option<u64>, now: Instant) {
+    /// one with this number. Returns the apps of these windows.
+    pub fn follow(&mut self, next: impl Fn(&str, u64) -> Option<u64>, now: Instant) -> Vec<Key> {
         self.forget_old(now);
+        let mut there = Vec::new();
         let mut index = 0;
         while let Some(launch) = self.under_way.get(index) {
             let Some(window) = next(&launch.app, launch.window) else {
@@ -119,8 +126,10 @@ impl Launches {
                     later.is_another = true;
                 }
             }
+            there.push(Key::clone(&app));
             self.come.push((app, now));
         }
+        there
     }
 
     fn forget_old(&mut self, now: Instant) {
@@ -139,7 +148,7 @@ pub use without_dbus::Starter;
 #[cfg(feature = "dbus")]
 mod with_dbus {
     use calloop::channel::Sender;
-    use muelle_desktop::{How, Kind, Launch, Launcher};
+    use muelle_desktop::{How, Kind, Launch, Launcher, MagicLamp};
 
     use super::Command;
     use crate::log;
@@ -152,6 +161,13 @@ mod with_dbus {
         /// `failed` is told the numbers of the launches that come to nothing.
         pub const fn new(launcher: Launcher, failed: Sender<u64>) -> Self {
             Self(Some((launcher, failed)))
+        }
+
+        /// Lets windows flow into the dock. Without that they minimize all the
+        /// same.
+        pub fn magic_lamp(&self) -> Option<MagicLamp> {
+            let (launcher, _) = self.0.as_ref()?;
+            Some(MagicLamp::begin(launcher))
         }
 
         /// Whether it was handed over. The log never says which app.
@@ -292,7 +308,7 @@ mod tests {
         let mut launches = Launches::default();
         let first = launches.begin(&a, 0, start);
         assert!(launches.has("a", start) && !launches.has("b", start));
-        launches.failed(first);
+        assert_eq!(launches.failed(first, start).as_deref(), Some("a"));
         assert!(!launches.has("a", start));
 
         // An older window of the app is not the new one, nor is another's.
@@ -300,19 +316,34 @@ mod tests {
         launches.begin(&b, 0, start);
         launches.follow(windows(&[("a", 3)]), start);
         assert!(launches.has("a", start) && launches.has("b", start));
-        launches.follow(windows(&[("a", 3), ("a", 4)]), start);
+        let there = launches.follow(windows(&[("a", 3), ("a", 4)]), start);
+        assert_eq!(there, [Key::clone(&a)]);
         assert!(!launches.has("a", start) && launches.has("b", start));
 
         // The failure of one that is over does not end the next one.
         let old = launches.begin(&a, 4, start);
         launches.follow(windows(&[("a", 5)]), start);
         launches.begin(&a, 5, start);
-        launches.failed(old);
+        assert_eq!(launches.failed(old, start), None);
         assert!(launches.has("a", start));
+        // Nor one of two that are under way.
+        let second = launches.begin(&a, 5, start);
+        assert_eq!(launches.failed(second, start), None);
 
         let later = start + LONGEST;
         assert!(launches.has("a", later - Duration::from_millis(1)));
         assert!(!launches.has("a", later));
+    }
+
+    #[test]
+    fn a_launch_that_is_over_does_not_count_as_another() {
+        let start = Instant::now();
+        let app = Key::from("a");
+        let mut launches = Launches::default();
+        launches.begin(&app, 0, start);
+        let second = launches.begin(&app, 0, start + LONGEST / 2);
+        let failed = launches.failed(second, start + LONGEST);
+        assert_eq!(failed.as_deref(), Some("a"));
     }
 
     #[test]
