@@ -72,7 +72,7 @@ impl Hide {
     /// Whether a window is where the dock is. It then goes at once, unless
     /// something keeps it, and comes back when that is over.
     pub fn cover(&mut self, now: Instant, covered: bool) {
-        if covered && !self.covered {
+        if self.smart && covered && !self.covered {
             self.leaves = Some(now);
         }
         self.covered = covered;
@@ -181,8 +181,10 @@ impl Hide {
             return None;
         }
         if self.is_wanted() && self.goes() {
+            // It comes to a pointer that may not move again.
+            let rest = self.resting.last().copied();
             self.show();
-            return None;
+            return rest.filter(|_| !self.is_pressed());
         }
         if !self.goes() {
             self.watch(now, kept);
@@ -450,6 +452,24 @@ mod tests {
         hide.cover(after(now, 510), false);
         hide.decide(after(now, 510), false, false);
         assert!(!hide.goes() && hide.next().is_none());
+    }
+
+    #[test]
+    fn it_comes_to_a_pointer_that_waits_at_the_edge() {
+        let now = Instant::now();
+        let mut hide = Hide::new(Some(Hiding {
+            speed: 36.0,
+            smart: true,
+        }));
+        hide.cover(now, true);
+        hide.decide(now, false, false);
+        hide.skip();
+        assert!(hide.is_away());
+        hide.at_edge(1, AT, now);
+        hide.cover(after(now, 50), false);
+        let rest = hide.decide(after(now, 50), false, false);
+        assert_eq!(rest.map(|rest| (rest.pointer, rest.at)), Some((1, AT)));
+        assert!(!hide.goes());
     }
 
     #[test]

@@ -274,7 +274,10 @@ impl Geometry {
         let start = from.saturating_add((span - along) / 2);
         let (gap, thick) = (whole(self.edge_gap), whole(self.thickness));
         let across = thick.saturating_add(whole(taken.1));
-        let far = |from: i32, length: i32| from.saturating_add(length) - gap - across;
+        let far = |from: i32, length: i32| {
+            let end = from.saturating_add(length);
+            end.saturating_sub(gap).saturating_sub(across)
+        };
         let (x, y, width, height) = match self.edge {
             DockEdge::Bottom => (start, far(output.y, output.height), along, across),
             DockEdge::Left => (output.x.saturating_add(gap), start, across, along),

@@ -870,22 +870,26 @@ impl Shell {
 
     /// Lets the docks that hide themselves come and go.
     fn hide_docks(&mut self) {
-        let now = Instant::now();
         for index in 0..self.docks.len() {
-            let filled = self.is_filled(index);
-            let covered = self.docks[index].hide.is_smart() && self.is_covered(index);
-            let dock = &mut self.docks[index];
-            dock.hide.cover(now, covered);
-            let kept = dock.hover.is_inside();
-            let rest = dock.hide.decide(now, kept, filled);
-            if dock.drawn.is_none() {
-                dock.hide.skip();
-            }
-            if let Some(rest) = rest {
-                // It rests: nothing more may be heard of it.
-                let surface = dock.layer.wl_surface().clone();
-                self.pointer_at(&surface, rest.pointer, true, rest.at);
-            }
+            self.hide_dock(index);
+        }
+    }
+
+    fn hide_dock(&mut self, index: usize) {
+        let now = Instant::now();
+        let filled = self.is_filled(index);
+        let covered = self.docks[index].hide.is_smart() && self.is_covered(index);
+        let dock = &mut self.docks[index];
+        dock.hide.cover(now, covered);
+        let kept = dock.hover.is_inside();
+        let rest = dock.hide.decide(now, kept, filled);
+        if dock.drawn.is_none() {
+            dock.hide.skip();
+        }
+        if let Some(rest) = rest {
+            // It rests: nothing more may be heard of it.
+            let surface = dock.layer.wl_surface().clone();
+            self.pointer_at(&surface, rest.pointer, true, rest.at);
         }
     }
 
@@ -904,14 +908,21 @@ impl Shell {
     /// Whether windows are where the dock is at rest.
     fn is_covered(&self, index: usize) -> bool {
         let dock = &self.docks[index];
-        let was = dock.hide.is_covered();
-        let info = |output| self.output_state.info(output);
-        let info = dock.shown_on.as_ref().and_then(info);
-        let Some(((x, y), (width, height))) =
-            info.and_then(|info| info.logical_position.zip(info.logical_size))
-        else {
-            return was;
-        };
+        self.windows.cover(self.place(dock), dock.hide.is_covered())
+    }
+
+    /// Where the output of the dock is, and the bar at rest. `None` until the
+    /// room there is measured: panels are not known before.
+    fn place(&self, dock: &Dock) -> Option<(Spot, Spot)> {
+        let (output, size) = dock.measured.as_ref()?;
+        let info = self.output_state.info(output)?;
+        if dock.probe.is_some()
+            || dock.shown_on.as_ref() != Some(output)
+            || info.logical_size != Some(*size)
+        {
+            return None;
+        }
+        let ((x, y), &(width, height)) = (info.logical_position?, size);
         let output = Spot {
             x,
             y,
@@ -929,8 +940,7 @@ impl Shell {
             free.map_or(0, |free| whole.saturating_sub(free))
         };
         let taken = (taken(along, dock.room.span), taken(across, dock.depth));
-        self.windows
-            .cover((output, dock.geometry.spot(output, taken)), was)
+        Some((output, dock.geometry.spot(output, taken)))
     }
 
     /// What the settings say, as far as the compositor lets that be done.
@@ -1316,6 +1326,8 @@ impl Shell {
             if self.stopping {
                 return;
             }
+            // Whether the bar may now be in another place.
+            let mut placed = false;
             let on = self.with_size(self.docks[index].shown_on.as_ref());
             if on.is_some() && self.docks[index].measured != on {
                 // Not known before the surface was on an output that the
@@ -1328,6 +1340,7 @@ impl Shell {
                     dock.anchor = None;
                 }
                 dock.measured = on;
+                placed = true;
                 if changed {
                     self.probe(index);
                 }
@@ -1351,10 +1364,15 @@ impl Shell {
                 // The same size again would get no answer.
                 dock.fit();
                 dock.due = true;
+                placed = true;
             }
             if dock.phase != Phase::Ready {
                 continue;
             }
+            if placed {
+                self.hide_dock(index);
+            }
+            let dock = &mut self.docks[index];
             // The strip of a hidden dock may now be another one.
             let told = dock.told.input;
             dock.due |= dock.hide.is_away() && told.is_some_and(|told| told != dock.input());

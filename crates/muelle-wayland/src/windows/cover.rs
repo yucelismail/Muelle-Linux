@@ -44,21 +44,22 @@ pub(crate) enum Front {
 }
 
 /// Whether the dock at `bar` on `output` is to stay away. `shown` are the
-/// windows that can be seen, `was` is the last answer.
+/// windows that can be seen, `was` is the last answer. Without a place, one
+/// that needs it stays as it was.
 pub(crate) fn covers(
     front: Front,
     shown: impl IntoIterator<Item = Spot>,
-    (output, bar): (Spot, Spot),
+    place: Option<(Spot, Spot)>,
     was: bool,
 ) -> bool {
-    match front {
-        // On another output the user works there.
-        Front::App(Some(spot)) => !spot.meets(output) || spot.meets(bar),
+    match (front, place) {
         // Sway and Hyprland do not tell places. A dock that keeps nothing free
         // would lie on their tiled windows, on every output.
-        Front::App(None) => true,
-        Front::Other => was,
-        Front::Desktop => shown.into_iter().any(|spot| spot.meets(bar)),
+        (Front::App(None), _) => true,
+        (Front::Other, _) | (_, None) => was,
+        // On another output the user works there.
+        (Front::App(Some(spot)), Some((output, bar))) => !spot.meets(output) || spot.meets(bar),
+        (Front::Desktop, Some((_, bar))) => shown.into_iter().any(|spot| spot.meets(bar)),
     }
 }
 
@@ -75,7 +76,7 @@ mod tests {
         }
     }
 
-    const PLACE: (Spot, Spot) = (spot(0, 0, 1280, 720), spot(547, 646, 186, 66));
+    const PLACE: Option<(Spot, Spot)> = Some((spot(0, 0, 1280, 720), spot(547, 646, 186, 66)));
 
     #[test]
     fn the_app_in_front_decides() {
@@ -90,6 +91,11 @@ mod tests {
         assert!(app(spot(1280, 0, 300, 300)));
         assert!(!app(spot(1200, 0, 300, 300)));
         assert!(covers(Front::App(None), [], PLACE, false));
+        assert!(covers(Front::App(None), [], None, false));
+        for was in [false, true] {
+            let front = Front::App(Some(spot(0, 0, 1280, 720)));
+            assert_eq!(covers(front, [], None, was), was);
+        }
     }
 
     #[test]

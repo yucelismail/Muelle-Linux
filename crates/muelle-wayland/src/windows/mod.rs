@@ -246,7 +246,7 @@ impl Windows {
 
     /// Whether windows are where a dock is, see `cover::covers`. `place` is
     /// that of the output and of the bar.
-    pub(crate) fn cover(&self, place: (Spot, Spot), was: bool) -> bool {
+    pub(crate) fn cover(&self, place: Option<(Spot, Spot)>, was: bool) -> bool {
         cover::covers(self.model.front(), self.model.shown(), place, was)
     }
 

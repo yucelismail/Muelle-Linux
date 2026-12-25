@@ -180,6 +180,7 @@ impl Model {
             self.remove(id);
         }
         self.desktop = None;
+        self.bare = false;
     }
 
     fn change(&mut self, id: WindowId, change: impl FnOnce(&mut Entry) -> bool) {
@@ -315,16 +316,26 @@ impl Model {
         if self.bare {
             return Front::Desktop;
         }
-        let active = |entry: &&Entry| entry.window.state.active;
-        let Some(entry) = self.entries.values().find(active) else {
+        // KWin may tell that a window is no longer active after another one is,
+        // or after the desktop has changed.
+        let place = |id: &WindowId| self.order.iter().position(|other| other == id);
+        let active = self.entries.iter().filter(|(_, entry)| {
+            let state = entry.window.state;
+            state.active && !state.minimized && self.is_here(&entry.window)
+        });
+        let Some((&id, entry)) = active.max_by_key(|(id, _)| place(id)) else {
             return Front::Desktop;
         };
-        let is_told = |id| self.entries.get(&id).is_some_and(|entry| entry.told);
-        // Also a dialog that is to be in no dock.
-        if !entry.told && !entry.parent.is_some_and(is_told) {
+        // As on Windows a dialog changes nothing: the app is still behind it.
+        if !entry.told || self.parent(id).is_some() {
             return Front::Other;
         }
-        Front::App(entry.spot())
+        match entry.place {
+            Place::Frame(spot) if spot.width > 0 && spot.height > 0 => Front::App(Some(spot)),
+            Place::On(_) => Front::App(None),
+            // Still to be told.
+            Place::Frame(_) | Place::Unknown => Front::Other,
+        }
     }
 
     /// Where the windows are that can be seen, as far as that is known.
@@ -713,12 +724,31 @@ mod tests {
         assert_eq!(model.shown().collect::<Vec<_>>(), [at(1), at(2)]);
         model.set_state(ids[2], active, true);
         assert_eq!(model.front(), Front::Other);
-        // A dialog of an app.
-        model.set_parent(ids[2], Some(ids[0]));
-        assert_eq!(model.front(), Front::App(Some(at(3))));
-        model.set_state(ids[2], State::default(), true);
+        // Two for a moment: the one above, whichever is older.
         model.set_state(ids[1], active, false);
+        model.set_order(vec![ids[0], ids[2], ids[1]]);
         assert_eq!(model.front(), Front::App(Some(at(2))));
+        model.set_order(vec![ids[0], ids[1], ids[2]]);
+        assert_eq!(model.front(), Front::Other);
+        model.set_state(ids[2], State::default(), true);
+        assert_eq!(model.front(), Front::App(Some(at(2))));
+        // A dialog of an app, though the dock knows it.
+        model.set_parent(ids[1], Some(ids[0]));
+        assert_eq!(model.front(), Front::Other);
+        model.set_parent(ids[1], None);
+        // Nothing is known of its place yet.
+        model.set_place(ids[1], |place| *place = Place::Frame(Spot::default()));
+        assert_eq!(model.front(), Front::Other);
+        model.set_place(ids[1], |place| *place = Place::Unknown);
+        assert_eq!(model.front(), Front::Other);
+        model.set_place(ids[1], |place| *place = Place::Frame(at(2)));
+        // Still active, but no longer to be seen.
+        let left = State {
+            minimized: true,
+            ..active
+        };
+        model.set_state(ids[1], left, false);
+        assert_eq!(model.front(), Front::Desktop);
         let minimized = State {
             minimized: true,
             ..State::default()
@@ -727,5 +757,7 @@ mod tests {
         assert_eq!(model.shown().collect::<Vec<_>>(), [at(1)]);
         model.set_bare(true);
         assert_eq!(model.shown().count(), 0);
+        model.clear();
+        assert!(!model.bare);
     }
 }
