@@ -1,6 +1,9 @@
 //! The connection to the compositor and the dock's surface on each output.
 
-use std::time::{Duration, Instant};
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
 
 use calloop::{
     EventLoop, LoopHandle, RegistrationToken,
@@ -54,6 +57,7 @@ use wayland_client::{
 
 use crate::{
     activation::{Activation, WithToken},
+    anchor,
     blur::{Blur, Effect, rounded},
     canvas::{Area, Canvas, Draw, Item, Placed, placed},
     frames::{Frames, Motion},
@@ -74,6 +78,8 @@ use crate::{
 const NAMESPACE: &str = "muelle-dock";
 /// The same for the surface that measures the edge and is never seen.
 const PROBE_NAMESPACE: &str = "muelle-probe";
+/// And for the one that is only a place, see `anchor`.
+const ANCHOR_NAMESPACE: &str = "muelle-anchor";
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -293,6 +299,8 @@ struct Dock {
     measured: Option<(WlOutput, (i32, i32))>,
     /// Measures the edge again while the dock stays as it is.
     probe: Option<LayerSurface>,
+    /// Where the compositor needs it to find the icons.
+    anchor: Option<anchor::Anchor>,
     placement: Placement,
     /// For which `Shell::arrangement` that is.
     arrangement: u64,
@@ -919,6 +927,7 @@ impl Shell {
             output,
             name,
             probe: None,
+            anchor: None,
             placement,
             arrangement: self.arrangement,
             phase: Phase::Probing,
@@ -967,6 +976,41 @@ impl Shell {
         span_edge(&layer, dock.placement.edge);
         // An older one goes, and with it its answer.
         dock.probe = Some(layer);
+    }
+
+    /// Gives a dock that is there its anchor, or another one when the dock is
+    /// on another output. Not before: the compositor places it by its age.
+    fn drop_anchor(&mut self, index: usize) {
+        let dock = &mut self.docks[index];
+        let edge = dock.placement.edge;
+        let Some(on) = dock.measured.clone() else {
+            return;
+        };
+        if !self.windows.takes_icons()
+            || !anchor::Anchor::helps(edge)
+            || dock.drawn.is_none()
+            || dock.anchor.as_ref().is_some_and(|anchor| anchor.is_on(&on))
+        {
+            return;
+        }
+        let zone = dock.geometry.exclusive_zone();
+        let layer = self.layer_shell.create_layer_surface(
+            &self.qh,
+            self.compositor.create_surface(&self.qh),
+            Layer::Top,
+            Some(ANCHOR_NAMESPACE),
+            Some(&on.0),
+        );
+        dock.anchor = Some(anchor::Anchor::new(layer, on, edge, zone));
+    }
+
+    /// The dock with this anchor.
+    fn anchored(&mut self, layer: &LayerSurface) -> Option<&mut anchor::Anchor> {
+        let mut anchors = self
+            .docks
+            .iter_mut()
+            .filter_map(|dock| dock.anchor.as_mut());
+        anchors.find(|anchor| &anchor.layer == layer)
     }
 
     /// The scale of the output, or of all outputs when the compositor is
@@ -1078,6 +1122,7 @@ impl Shell {
             } else if !self.docks[index].waiting {
                 self.docks[index].motion.forget();
             }
+            self.drop_anchor(index);
         }
         for dock in &mut self.docks {
             // Once at the end of a change, however long that takes.
@@ -1096,6 +1141,14 @@ impl Shell {
         if !self.windows.takes_icons() {
             return;
         }
+        for dock in &mut self.docks {
+            if !dock.changes()
+                && let Some(anchor) = &mut dock.anchor
+            {
+                let zone = dock.geometry.exclusive_zone();
+                anchor.follow(dock.placement.edge, dock.size, zone);
+            }
+        }
         let docks = self.docks.iter().map(|dock| Teller {
             surface: dock.layer.wl_surface().id(),
             output: dock.name.clone(),
@@ -1105,7 +1158,7 @@ impl Shell {
             },
         });
         let docks: Vec<_> = docks.collect();
-        let places = self.icons_told.places(
+        let mut places = self.icons_told.places(
             &docks,
             |output, tell| (self.options.windows_in)(&self.windows, output, tell),
             |id, output| {
@@ -1113,9 +1166,30 @@ impl Shell {
                 window.is_some_and(|window| window.outputs.iter().any(|on| on == output))
             },
         );
+        // The dock itself still tells too: the nearest of the two counts, and
+        // both name the same place.
+        let anchors: HashMap<_, _> = self
+            .docks
+            .iter()
+            .filter_map(|dock| Some((dock.layer.wl_surface().id(), dock.anchor.as_ref()?)))
+            .collect();
+        let more: Vec<_> = places
+            .iter()
+            .filter_map(|((id, dock), area)| {
+                let anchor = anchors.get(dock)?;
+                Some(((*id, anchor.layer.wl_surface().id()), anchor.area(*area)?))
+            })
+            .collect();
+        places.extend(more);
         for (id, surface, area) in self.icons_told.update(places) {
             // What was told of a surface that is gone went with it.
-            let mut surfaces = self.docks.iter().map(|dock| dock.layer.wl_surface());
+            let mut surfaces = self.docks.iter().flat_map(|dock| {
+                let anchor = dock.anchor.as_ref().map(|anchor| &anchor.layer);
+                [Some(&dock.layer), anchor]
+                    .into_iter()
+                    .flatten()
+                    .map(WaylandSurface::wl_surface)
+            });
             if let Some(surface) = surfaces.find(|other| other.id() == surface) {
                 self.windows.set_icon(id, surface, area);
             }
@@ -1616,6 +1690,9 @@ impl LayerShellHandler for Shell {
         } else if let Some(dock) = self.probing(layer) {
             // The edge keeps the length it had.
             dock.probe = None;
+        } else if let Some(anchor) = self.anchored(layer) {
+            anchor.closed();
+            self.icons_due = true;
         }
     }
 
@@ -1636,6 +1713,9 @@ impl LayerShellHandler for Shell {
             // `settle` acts on it.
             dock.room.span = spanned(dock.placement.edge, configure.new_size);
             dock.probe = None;
+        } else if let Some(anchor) = self.anchored(layer) {
+            anchor.configured();
+            self.icons_due = true;
         }
     }
 }

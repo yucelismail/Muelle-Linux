@@ -238,6 +238,59 @@ place red 10 10
 sleep 0.4
 [[ $(icon red) == "$one" ]] || fail "it went to $(icon red)"
 ends
+# Another dock stands for the panel of Plasma: longer, so that its corner is more
+# to the left. Its icons are larger too.
+panel() {
+  mkdir -p "$WORK/panel/muelle"
+  printf '%s\n' '{"pinned": ["0.desktop", "1.desktop", "2.desktop", "3.desktop", "4.desktop", "5.desktop"],
+    "iconSize": 96, "dockAllDisplays": true}' >"$WORK/panel/muelle/config.json"
+  isolated_bg "${OWN_HOME[@]}" "${PLAIN[@]}" XDG_CONFIG_HOME="$WORK/panel" XDG_STATE_HOME="$WORK/panel" \
+    WAYLAND_DISPLAY="$DISPLAY_SOCKET" "$BIN" 2>/dev/null
+  PANEL=$ISO_LAST
+  is_there() { [[ $(grep -c "dock shown" "$WORK/panel/muelle/muelle.log") == 2 ]]; }
+  eventually is_there || fail "there is no panel"
+}
+no_panel() {
+  kill "$PANEL"
+  wait "$PANEL" || fail "the panel failed"
+}
+# A window next to the dock has the dock's own place; one far from it the same.
+same_from() { # near x and y, then far ones
+  local place x y
+  place red "$1" "$2"
+  is_small() { [[ $(icon red) == *" 48 48" ]]; }
+  eventually is_small || fail "the icon is not in the dock but at $(icon red)"
+  # The places of a dock that has just moved come a moment later.
+  sleep 0.4
+  read -r x y _ < <(icon red)
+  for place in "${@:3}"; do
+    # shellcheck disable=SC2086 # two words
+    place red $place
+    expect_at red "$x" "$y"
+  done
+}
+ALL="{$PINS, \"showRecents\": false, \"dockAllDisplays\": true"
+
+begin "a panel in the corner is no nearer than the dock"
+panel
+start "$ALL}" 2
+same_from "$RED" 300 "0 0" "10 $((H / 2))" "$((W - 80)) 10" "300 10"
+same_from $((W + RED)) 300 "$W 0" "$((W + 10)) $((H / 2))"
+ends
+
+begin "nor for a dock on the right"
+# In the lower half a panel at the bottom may be nearer.
+start "$ALL, \"dockPosition\": \"right\"}" 2
+same_from $((W - 80)) 200 "0 0" "300 10" "10 60"
+ends
+no_panel
+
+begin "a panel that comes later lies between the dock and the windows"
+start "$ALL}" 2
+panel
+same_from "$RED" $((H - 66)) "0 $((H - 66))"
+ends
+no_panel
 kill "$WINDOWS"
 
 echo "$CASES cases passed"
