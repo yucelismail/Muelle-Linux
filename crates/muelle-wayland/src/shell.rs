@@ -1193,7 +1193,10 @@ impl Shell {
             .iter()
             .filter_map(|((id, dock), area)| {
                 let (anchor, surface) = anchors.get(dock)?;
-                Some(((*id, surface.clone()), anchor.area(*area)?))
+                // It keeps what it has told until it knows better.
+                let area = anchor.area(*area);
+                let area = area.or_else(|| self.icons_told.get(*id, surface))?;
+                Some(((*id, surface.clone()), area))
             })
             .collect();
         places.extend(more);
@@ -1708,6 +1711,7 @@ impl LayerShellHandler for Shell {
             dock.probe = None;
         } else if let Some(anchor) = self.anchored(layer) {
             anchor.closed();
+            self.icons_due = true;
         }
     }
 

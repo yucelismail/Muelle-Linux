@@ -285,18 +285,24 @@ opens open blue
 goes() { [[ $(icon red) != "$at" ]]; }
 eventually goes || fail "the icon did not move"
 same_from "$RED" $((H / 2)) "0 0" "10 $((H / 2))"
+at=$(icon red)
 tell "close blue"
 expect false print "String(!!$(window blue))"
+eventually goes || fail "the icon did not move back"
 same_from "$RED" $((H / 2)) "0 0" "10 $((H / 2))"
 ends
 
 begin "nor for a single dock, on the output that KWin chooses"
 start "{$PINS, \"showRecents\": false}"
-for base in 0 "$W"; do
-  place red $((base + RED)) $((H / 2))
-  sleep 0.4
-  [[ $(icon red) != *" 48 48" ]] || break
-done
+# Its output is known once there is something on it.
+is_beside() {
+  for base in 0 "$W"; do
+    place red $((base + RED)) $((H / 2))
+    [[ $(icon red) != *" 48 48" ]] || return 0
+  done
+  return 1
+}
+eventually is_beside || fail "no output has the dock"
 same_from $((base + RED)) $((H / 2)) "$base 0" "$((base + 10)) $((H / 2))"
 ends
 
@@ -332,9 +338,12 @@ if command -v kscreen-doctor >/dev/null; then
     kscreen-doctor "output.Virtual-0.scale.$scale" >"$WORK/kscreen.log" 2>&1 || true
   read -r w h < <(python3 -c "print(int(1280 / $scale), int(720 / $scale))")
   expect "$w" print "workspace.screens.find((s) => s.name == 'Virtual-0').geometry.width"
-  sleep 0.6
+  resized() { grep -q "layer_surface_v1[@#][0-9]*\.set_size($w, 1)" "$WORK/dock.log"; }
+  eventually resized || fail "the anchor is not as long as the output"
   same_from $((w / 2 - 54)) $((h - 66)) "0 $((h - 66))"
   [[ $(anchors) == 2 ]] || fail "$(anchors) anchors instead of 2"
+else
+  echo "not tested: another scale, there is no kscreen-doctor" >&2
 fi
 ends
 no_panel

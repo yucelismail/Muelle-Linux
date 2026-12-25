@@ -25,7 +25,8 @@ pub(crate) struct Anchor {
     /// The last one that the compositor answered with. It does not repeat it
     /// for a size that changes and at once changes back.
     answered: Option<(u32, u32)>,
-    /// From the dock's corner to this one, as last known.
+    /// From the dock's corner to this one. `None` from a new size until the
+    /// compositor has answered and the dock is at rest.
     offset: Option<(i64, i64)>,
 }
 
@@ -84,12 +85,15 @@ impl Anchor {
             layer.set_size(size.0, size.1);
             layer.commit();
             self.size = size;
+            self.offset = None;
         }
     }
 
-    /// Returns whether that is news: KWin asks again whenever any panel
-    /// changes. Nothing is to be committed for it, without a buffer.
+    /// Returns whether that is news. Nothing is committed for it: KWin then
+    /// has it as still under way, and does not send the same again whenever
+    /// another panel changes.
     pub fn configured(&mut self, size: (u32, u32)) -> bool {
+        let size = answer(size, self.size);
         self.answered.replace(size) != Some(size)
     }
 
@@ -105,10 +109,16 @@ impl Anchor {
         }
     }
 
-    /// The same place on this surface.
+    /// The same place on this surface; `None` while that is not known.
     pub fn area(&self, area: Area) -> Option<Area> {
         self.offset.map(|offset| moved(area, offset))
     }
+}
+
+/// A length of 0 leaves it to the client.
+fn answer(configured: (u32, u32), wanted: (u32, u32)) -> (u32, u32) {
+    let pick = |configured, wanted| if configured == 0 { wanted } else { configured };
+    (pick(configured.0, wanted.0), pick(configured.1, wanted.1))
 }
 
 /// From the left end of the output to the other, or to the dock on the right.
@@ -196,6 +206,12 @@ mod tests {
         assert_eq!(size(DockEdge::Bottom, output, 84), (1920, 1));
         assert_eq!(size(DockEdge::Right, output, 84), (1836, 1080));
         assert_eq!(size(DockEdge::Right, (50, 0), 84), (1, 1));
+    }
+
+    #[test]
+    fn an_answer_may_leave_a_length_open() {
+        assert_eq!(answer((0, 0), (1920, 1)), (1920, 1));
+        assert_eq!(answer((800, 0), (1920, 1)), (800, 1));
     }
 
     #[test]

@@ -75,6 +75,11 @@ impl<W: Copy + Eq + Hash, S: Clone + Eq + Hash> Told<W, S> {
         chosen
     }
 
+    /// What KWin knows of a window and a surface.
+    pub fn get(&self, window: W, surface: &S) -> Option<Area> {
+        self.0.get(&(window, surface.clone())).copied()
+    }
+
     /// Takes the places there are now. Returns those that are not what KWin
     /// knows; `None` is for one that is no more.
     pub fn update(&mut self, places: HashMap<(W, S), Area>) -> Vec<(W, S, Option<Area>)> {
