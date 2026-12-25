@@ -206,7 +206,8 @@ PY
     sleep 0.1
     pointer move $((W / 2 - x)) $((H - 41))
   done) &
-  read -r top bottom < <(heights 1 ff0000)
+  # Until it is down again, however slow the pictures are.
+  read -r top bottom < <(heights 1.8 ff0000)
   wait $!
   # 77 at its largest, and 24 more: 720 - 8 - 9 - 77 - 24.
   ((bottom >= 624 && bottom <= 630 && top >= 601 && top <= 606)) || fail "between $top and $bottom"
