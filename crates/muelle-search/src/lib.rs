@@ -11,6 +11,7 @@
 
 mod app;
 mod calc;
+mod categories;
 mod contents;
 mod dates;
 mod dictionary;
