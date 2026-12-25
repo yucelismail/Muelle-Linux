@@ -30,6 +30,7 @@ fn read(raw: &[u8]) -> State {
         match Flag::try_from(u32::from_ne_bytes(*number)) {
             Ok(Flag::Activated) => state.active = true,
             Ok(Flag::Minimized) => state.minimized = true,
+            Ok(Flag::Fullscreen) => state.fullscreen = true,
             _ => {}
         }
     }
@@ -140,8 +141,9 @@ mod tests {
         let raw =
             |numbers: &[u32]| -> Vec<u8> { numbers.iter().flat_map(|n| n.to_ne_bytes()).collect() };
         assert_eq!(read(&[]), State::default());
-        // Maximized, fullscreen, unknown.
-        assert_eq!(read(&raw(&[0, 3, 99, u32::MAX])), State::default());
+        // Maximized, unknown.
+        assert_eq!(read(&raw(&[0, 99, u32::MAX])), State::default());
+        assert!(read(&raw(&[0, 3])).fullscreen);
         let state = read(&raw(&[2, 1]));
         assert!(state.active && state.minimized && !state.attention);
         // A piece of a number at the end.

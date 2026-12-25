@@ -900,6 +900,10 @@ fn placement(config: &Config, slots: &[Slot], output: Option<&str>) -> Placement
         max_scale: config.max_scale(),
         edge_gap: config.dock_edge_gap,
         window_gap: config.dock_window_gap,
+        // `smart_hide` alone does nothing yet.
+        hide: config
+            .auto_hide
+            .then(|| config.dock_auto_hide_speed.omega()),
     }
 }
 
@@ -1078,6 +1082,12 @@ mod tests {
         assert_eq!(placement.metrics, metrics);
         assert_eq!((placement.edge_gap, placement.window_gap), (8, 8));
         assert_eq!(placement.max_scale, 77.0 / 48.0);
+        assert_eq!(placement.hide, None);
+        let hides = Config {
+            auto_hide: true,
+            ..config.clone()
+        };
+        assert_eq!(super::placement(&hides, &slots, None).hide, Some(36.0));
     }
 
     #[test]

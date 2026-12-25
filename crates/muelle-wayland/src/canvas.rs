@@ -196,6 +196,7 @@ mod tests {
             max_scale: 1.0,
             edge_gap: 8,
             window_gap: 8,
+            hide: None,
         };
         let scale = Scale::from_120ths(scale).unwrap_or(Scale::ONE);
         let geometry = Geometry::new(&placement, None, scale);
@@ -259,6 +260,7 @@ mod tests {
                 max_scale: 1.0,
                 edge_gap: 8,
                 window_gap: 8,
+                hide: None,
             };
             let geometry = Geometry::new(&placement, None, Scale::ONE);
             let Placed { bar, items } = placed(&geometry, geometry.size, Scale::ONE, Pose::REST);
@@ -290,6 +292,7 @@ mod tests {
             max_scale: 77.0 / 48.0,
             edge_gap: 8,
             window_gap: 8,
+            hide: None,
         };
         Geometry::new(&placement, Some(span), scale)
     }
@@ -346,6 +349,7 @@ mod tests {
                     max_scale,
                     edge_gap: 8,
                     window_gap: 8,
+                    hide: None,
                 };
                 let geometry = Geometry::new(&placement, None, scale);
                 let pose = Pose {

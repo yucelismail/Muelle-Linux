@@ -4,7 +4,7 @@
 |---|---|
 | **Document** | Plan for porting Muelle (the macOS-style dock and menu bar) to Linux |
 | **Owner** | Ismail |
-| **Plan version** | **0.3.5**, 2026-12-25 (section 0.2) |
+| **Plan version** | **0.3.6**, 2026-12-25 (section 0.2) |
 | **First written** | 2026-12-15 |
 | **Base version** | Written for Muelle 0.1.40 (Windows, commit `26c90aa`); features reviewed up to 0.1.50 and its unreleased changes on 2026-12-24 (section 9.1) |
 | **Status** | In use. Phases 0 to 2 are done, Phase 3 is in progress. What is decided is in section 0.1, what is built in section 20 |
@@ -71,6 +71,7 @@ One pull request raises it once, by its largest change, and adds a line here:
 | 0.3.3 | 2026-12-25 | In KDE a window goes into the dock also when Plasma's panel is there |
 | 0.3.4 | 2026-12-25 | Icons bounce, and a red dot asks for attention |
 | 0.3.5 | 2026-12-25 | In KDE the dock has KWin use Magic Lamp as long as it is there |
+| 0.3.6 | 2026-12-25 | The dock can hide by itself, brought forward from Phase 4 (section 20, e) |
 | 0.3.2 | 2026-12-25 | A click starts an app; apps start as systemd services, not scopes |
 | 0.3.1 | 2026-12-24 | In KDE a window is minimized into its icon in the dock |
 | 0.3.0 | 2026-12-24 | Phase 2 done and Phase 3 in progress; a GNOME extension accepted (D-19); D-20; the files as they are now (section 8); features of Muelle up to 0.1.50 and after; version numbers for the plan |
@@ -612,6 +613,7 @@ windock/
 │  ├─ test-filters.sh · test-click.sh # which windows a dock leaves out, and what a click does
 │  ├─ test-launch.sh                 # what a click starts
 │  ├─ test-bounce.sh                 # how often icons bounce, and until when
+│  ├─ test-hide.sh                   # when a dock that hides comes and goes
 │  ├─ test-minimize.sh               # where KWin minimizes the windows to
 │  ├─ test-effect.sh                 # and with which animation
 │  └─ test-apps.sh                   # apps that are installed or removed, and what is saved
@@ -1444,6 +1446,8 @@ Program: `spikes/linux`, binary `e-edge`, checked by `spikes/linux/e-edge-test.s
 - KWin's own way, `kde_screen_edge_manager_v1` (what it offers for auto-hide panels), works for an unprivileged client: KWin hides and shows the dock surface itself and no trigger is needed. It wants the pointer to keep pushing (5 of 5 visits with continued motion, about 95 ms after the first touch; 0 of 5 with a single push) and does nothing over a fullscreen window. The protocol file says regular clients must not use it and that it may change incompatibly.
 
 Proposed for Phase 4: the trigger surface as tested, for all three compositors, with exclusive zone −1, 1 px thick and as long as the dock. Layer `top`: it keeps the dock hidden over fullscreen windows without knowing about them, as on Windows, except on Hyprland, where a trigger created while a window is fullscreen still wakes the dock. With another panel on the same edge, `top` depends on which one mapped last; either `overlay` plus the fullscreen state from the window list (spikes c and d), or the panel takeover (f), solves that. The dock must take the pointer's place from the trigger when it appears (no motion, no enter on Sway and Hyprland). KWin's protocol stays an option, not the base. A shared edge between outputs needs a thicker trigger or stays unsupported. Not tested: a real Plasma session and a real mouse, touch, dragging a file onto the hidden dock (drag and drop has its own enter event), left and right edges, outputs side by side, scaling and several outputs on KWin, whether the dock is visible in the composited picture (only the frame callback was measured), the slide-in animation.
+
+**Built so (2026-12-25), other than proposed above:** there is no second surface. The hidden dock keeps its own, with nothing on it, and takes the pointer only in a strip at the edge, as long as the bar and 2 px deep as on Windows. So the pointer need not go from one surface to another, which Sway and Hyprland do only once it moves. Where a panel takes part of the screen on that axis the strip is 6 px deep, as nothing stops the pointer there; that is measured when the dock starts and each time it has hidden. A panel that comes while the dock is hidden is noticed after the next time. The slide is drawn on the surface, which neither moves nor changes its size. With the window list the dock knows of a window that fills the screen, so it also stays away on Hyprland. `autoHide` works; `smartHide` alone changes nothing yet. Checked by `scripts/linux/test-hide.sh` in Sway and in virtual KWin.
 
 #### (f) Panel takeover (2026-12-18)
 

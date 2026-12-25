@@ -3,7 +3,7 @@
 //! the window's corner (see `icons`). Plasma's own panel begins in the corner of
 //! the screen, and the dock in the middle of its edge: windows on the left
 //! would minimize into the panel. So a surface that begins at the left end of
-//! the screen, as high as the dock, names the same places.
+//! the screen, near the height of the dock, names the same places.
 //!
 //! It never gets a buffer: it is not seen, takes no input and costs no memory.
 
@@ -36,12 +36,14 @@ impl Anchor {
         matches!(edge, DockEdge::Bottom | DockEdge::Right)
     }
 
-    /// The output has this logical size; `zone` is what the dock reserves.
+    /// The output has this logical size, and the dock's surface that of `dock`;
+    /// `zone` is what it reserves.
     pub fn new(
         layer: LayerSurface,
         output: WlOutput,
         edge: DockEdge,
         output_size: (i32, i32),
+        dock: (u32, u32),
         zone: i32,
     ) -> Self {
         // On the same side as the dock and in its middle, KWin places it right
@@ -63,7 +65,7 @@ impl Anchor {
             answered: None,
             offset: None,
         };
-        anchor.fit(edge, output_size, zone);
+        anchor.fit(edge, output_size, dock, zone);
         anchor
     }
 
@@ -77,8 +79,8 @@ impl Anchor {
 
     /// Takes the size for this output and dock. The surface stays the same
     /// one: a new one would come after panels that are younger than the dock.
-    pub fn fit(&mut self, edge: DockEdge, output_size: (i32, i32), zone: i32) {
-        let size = size(edge, output_size, zone);
+    pub fn fit(&mut self, edge: DockEdge, output_size: (i32, i32), dock: (u32, u32), zone: i32) {
+        let size = size(edge, output_size, dock, zone);
         if let Some(layer) = &self.layer
             && size != self.size
         {
@@ -122,13 +124,20 @@ fn answer(configured: (u32, u32), wanted: (u32, u32)) -> (u32, u32) {
 }
 
 /// From the left end of the output to the other, or to the dock on the right.
-/// At the bottom it is no higher than the dock.
-fn size(edge: DockEdge, (width, height): (i32, i32), zone: i32) -> (u32, u32) {
+/// At the bottom it lies above what the dock reserves. A dock that reserves
+/// nothing is itself where the anchor is, which then has to be as high: no
+/// place can be named before its corner.
+fn size(edge: DockEdge, (width, height): (i32, i32), dock: (u32, u32), zone: i32) -> (u32, u32) {
     let whole = |length: i32| length.max(1).cast_unsigned();
     if edge.is_vertical() {
         (whole(width.saturating_sub(zone)), whole(height))
     } else {
-        (whole(width), 1)
+        let high = if zone > 0 {
+            1
+        } else {
+            dock.1.saturating_add(1)
+        };
+        (whole(width), high)
     }
 }
 
@@ -179,13 +188,15 @@ mod tests {
 
     #[test]
     fn both_surfaces_name_the_same_place() {
-        let (output, zone) = ((1920, 1080), 84);
+        let output = (1920, 1080);
         // Another panel of 44 is before the dock.
-        for (edge, dock) in [
-            (DockEdge::Bottom, (400, 120)),
-            (DockEdge::Right, (120, 400)),
+        for (edge, dock, zone) in [
+            (DockEdge::Bottom, (400, 120), 84),
+            (DockEdge::Right, (120, 400), 84),
+            (DockEdge::Bottom, (400, 120), 0),
+            (DockEdge::Right, (120, 400), 0),
         ] {
-            let anchor = size(edge, output, zone);
+            let anchor = size(edge, output, dock, zone);
             let whole = (i64::from(output.0), i64::from(output.1));
             let of_dock = corner(edge, whole, dock, 44);
             // One less for the margin.
@@ -203,9 +214,9 @@ mod tests {
     #[test]
     fn it_begins_at_the_left_end() {
         let output = (1920, 1080);
-        assert_eq!(size(DockEdge::Bottom, output, 84), (1920, 1));
-        assert_eq!(size(DockEdge::Right, output, 84), (1836, 1080));
-        assert_eq!(size(DockEdge::Right, (50, 0), 84), (1, 1));
+        assert_eq!(size(DockEdge::Bottom, output, (400, 120), 84), (1920, 1));
+        assert_eq!(size(DockEdge::Right, output, (120, 400), 84), (1836, 1080));
+        assert_eq!(size(DockEdge::Right, (50, 0), (120, 400), 84), (1, 1));
     }
 
     #[test]

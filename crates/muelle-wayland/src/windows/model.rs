@@ -52,6 +52,8 @@ pub struct State {
     pub minimized: bool,
     /// It asks to be looked at.
     pub attention: bool,
+    /// It fills the screen, over docks and panels.
+    pub fullscreen: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

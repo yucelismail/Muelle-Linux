@@ -134,6 +134,7 @@ mod tests {
             max_scale: 77.0 / 48.0,
             edge_gap: 8,
             window_gap: 8,
+            hide: None,
         };
         let geometry = Geometry::new(&placement, None, Scale::ONE);
         Targets::new(&geometry, &placement.keys, geometry.size)

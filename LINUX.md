@@ -29,6 +29,7 @@ What works today:
 - a click to start an app or switch to it, and the middle button for one more
   window;
 - icons that grow smoothly under the pointer, with the name of the app above;
+- a dock that hides, and comes when the pointer rests at the edge (`autoHide`);
 - no CPU use and no wake-ups while nothing happens.
 
 We test it in a headless Sway on every change, and have tried it by hand in a
@@ -42,7 +43,7 @@ seen parts of it. Everything else is waiting for you.
 | Foundations | Shared code that builds and is tested on both systems | Done |
 | The dock you see | Glass, theme, magnification, icons, labels | Done; a comparison with the Windows dock is left |
 | Live apps | Start, switch and minimize apps; running dots; pins | Open apps and their dots are there, and a click starts an app, switches to it or minimizes it; closing and pinning are next |
-| Living on your desktop | Auto-hide, on each display only its own open apps, start at sign-in, a safe way back | Planned |
+| Living on your desktop | Auto-hide, on each display only its own open apps, start at sign-in, a safe way back | The dock can hide; only when a window needs the room is next |
 | Beta | Menus, drag and drop, Settings, packages | Planned |
 | After the beta | Menu bar, window previews, search, widgets, more desktops | Planned |
 

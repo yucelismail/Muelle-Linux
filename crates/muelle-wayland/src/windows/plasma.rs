@@ -85,6 +85,7 @@ fn read(flags: u32) -> (State, bool) {
         active: has(Flag::Active),
         minimized: has(Flag::Minimized),
         attention: has(Flag::DemandsAttention),
+        fullscreen: has(Flag::Fullscreen),
     };
     (state, has(Flag::Skiptaskbar))
 }
@@ -257,14 +258,16 @@ mod tests {
         let none = State::default();
         assert_eq!(read(0), (none, false));
         assert_eq!(read(0x1000), (none, true));
-        // Maximized, fullscreen and keep above are not for the dock.
-        assert_eq!(read(0x4 | 0x8 | 0x10), (none, false));
+        // Maximized and keep above are not for the dock.
+        assert_eq!(read(0x4 | 0x10), (none, false));
+        assert!(read(0x8).0.fullscreen);
         let all = State {
             active: true,
             minimized: true,
             attention: true,
+            fullscreen: true,
         };
         assert_eq!(read(u32::MAX), (all, true));
-        assert_eq!(read(0x1 | 0x2 | 0x80), (all, false));
+        assert_eq!(read(0x1 | 0x2 | 0x8 | 0x80), (all, false));
     }
 }
