@@ -3,6 +3,7 @@
 //! of Sway, Hyprland and others. On the dock's own connection and thread; the
 //! dock works without either, and then knows of no windows.
 
+mod cover;
 mod model;
 mod plasma;
 mod wlr;
@@ -23,6 +24,7 @@ use wayland_client::{
 use wayland_protocols_plasma::plasma_window_management::client::org_kde_plasma_window::OrgKdePlasmaWindow;
 use wayland_protocols_wlr::foreign_toplevel::v1::client::zwlr_foreign_toplevel_handle_v1::ZwlrForeignToplevelHandleV1;
 
+pub(crate) use self::cover::Spot;
 pub use self::model::{News, State, Window, WindowId};
 use self::{
     model::{Model, Place},
@@ -242,6 +244,17 @@ impl Windows {
         self.outputs_changed();
     }
 
+    /// Whether windows are where a dock is, see `cover::covers`. `place` is
+    /// that of the output and of the bar.
+    pub(crate) fn cover(&self, place: Option<(Spot, Spot)>, was: bool) -> bool {
+        cover::covers(self.model.front(), self.model.shown(), place, was)
+    }
+
+    /// Whether it is known at all which windows there are.
+    pub(crate) const fn are_told(&self) -> bool {
+        self.backend.is_some()
+    }
+
     /// Everything that is new since the last time.
     pub(crate) fn take_news(&mut self, outputs: &OutputState) -> Option<News> {
         self.model.take_news(|place| names(place, outputs))
@@ -253,10 +266,10 @@ fn names(place: &Place, outputs: &OutputState) -> Vec<String> {
     let on = |output: &WlOutput| match place {
         Place::Unknown => false,
         Place::On(outputs) => outputs.contains(&output.id()),
-        Place::Middle(x, y) => outputs.info(output).is_some_and(|info| {
+        Place::Frame(spot) => outputs.info(output).is_some_and(|info| {
             info.logical_position
                 .zip(info.logical_size)
-                .is_some_and(|area| holds(area, (*x, *y)))
+                .is_some_and(|area| holds(area, spot.middle()))
         }),
     };
     let there = outputs.outputs().filter(on);
