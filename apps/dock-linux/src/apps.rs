@@ -229,6 +229,7 @@ pub struct Open<'a> {
     /// The names of the outputs it is on; none if that is not known.
     pub outputs: &'a [String],
     pub attention: bool,
+    pub minimized: bool,
 }
 
 /// An open window whose app has been found.
@@ -239,6 +240,7 @@ struct Owned {
     here: bool,
     outputs: Vec<String>,
     attention: bool,
+    minimized: bool,
 }
 
 /// What has already been told about a window by `Apps::take_calls`.
@@ -247,6 +249,7 @@ struct Told {
     /// Whether it is the first one of its app.
     opened: bool,
     attention: bool,
+    minimized: bool,
 }
 
 /// Something for which an icon bounces: an app, and the outputs its window is
@@ -260,6 +263,8 @@ pub struct Calls {
     pub opened: Vec<Call>,
     /// Apps of which a window asks for attention.
     pub asking: Vec<Call>,
+    /// Apps of which a window has just been minimized.
+    pub minimized: Vec<Call>,
 }
 
 impl Owned {
@@ -449,6 +454,7 @@ impl Apps {
                 here: open.here || self.other_desktops,
                 outputs: open.outputs.to_vec(),
                 attention: open.attention,
+                minimized: open.minimized,
             });
         }
         self.make_room(&owners);
@@ -474,6 +480,7 @@ impl Apps {
             let told = |owner: &Owned| Told {
                 opened: true,
                 attention: owner.attention,
+                minimized: owner.minimized,
             };
             let all = owners.iter().map(|owner| (owner.number, told(owner)));
             self.told = Some(all.collect());
@@ -505,9 +512,14 @@ impl Apps {
             if owner.here && !was.attention && owner.attention {
                 self.calls.asking.push(call());
             }
+            // One that opens so was never seen.
+            if owner.here && was.opened && !was.minimized && owner.minimized {
+                self.calls.minimized.push(call());
+            }
             let now = Told {
                 opened: true,
                 attention: owner.attention,
+                minimized: owner.minimized,
             };
             told.insert(owner.number, now);
         }

@@ -31,6 +31,8 @@ What works today:
 - icons that grow smoothly under the pointer, with the name of the app above;
 - a dock that hides, and comes when the pointer rests at the edge (`autoHide`),
   or only while a window is where the dock is (`smartHide`, as a new dock does);
+  it also comes for a moment when an app asks for attention or a window is
+  minimized;
 - no CPU use and no wake-ups while nothing happens.
 
 We test it in a headless Sway on every change, and have tried it by hand in a

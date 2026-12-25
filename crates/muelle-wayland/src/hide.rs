@@ -40,6 +40,8 @@ pub(crate) struct Hide {
     resting: Vec<Rest>,
     /// When it goes, if nothing keeps it until then.
     leaves: Option<Instant>,
+    /// Until then it stays, though nothing keeps it.
+    peeks: Option<Instant>,
     /// The buttons that went down on the dock, each with its pointer.
     pressing: Vec<(u32, u32)>,
 }
@@ -57,6 +59,7 @@ impl Hide {
             slide: Spring::at(at, how.map_or(1.0, |how| how.speed)),
             resting: Vec::new(),
             leaves: None,
+            peeks: None,
             pressing: Vec::new(),
         }
     }
@@ -73,7 +76,7 @@ impl Hide {
     /// something keeps it, and comes back when that is over.
     pub fn cover(&mut self, now: Instant, covered: bool) {
         if self.smart && covered && !self.covered {
-            self.leaves = Some(now);
+            self.leaves = Some(self.after_peek(now, Duration::ZERO));
         }
         self.covered = covered;
     }
@@ -163,13 +166,39 @@ impl Hide {
         self.resting.clear();
     }
 
+    /// Comes back for something else than a pointer. Returns one that waits at
+    /// the edge: it may not move again.
+    fn come(&mut self) -> Option<Rest> {
+        let rest = self.resting.last().copied();
+        self.show();
+        rest.filter(|_| !self.is_pressed())
+    }
+
+    /// Comes for a while, to show something. One that is there stays as it is,
+    /// and none comes under a button.
+    /// `filled` and what it returns are those of `decide`.
+    pub fn peek(&mut self, now: Instant, lasts: Duration, filled: bool) -> Option<Rest> {
+        if !self.goes() || filled || self.is_pressed() {
+            return None;
+        }
+        self.peeks = Some(now + lasts);
+        self.come()
+    }
+
+    /// `delay` from now, but not before `DELAY` after a peek.
+    fn after_peek(&self, now: Instant, delay: Duration) -> Instant {
+        let peeks = self.peeks.map(|until| until + DELAY);
+        peeks.map_or(now + delay, |until| until.max(now + delay))
+    }
+
     /// Starts or ends the time after which it goes, but does not let it go.
     /// `kept`: a pointer is on the dock.
     pub fn watch(&mut self, now: Instant, kept: bool) {
         if self.is_wanted() || self.goes() || kept || self.is_pressed() {
             self.leaves = None;
         } else {
-            self.leaves.get_or_insert(now + DELAY);
+            let leaves = self.after_peek(now, DELAY);
+            self.leaves.get_or_insert(leaves);
         }
     }
 
@@ -182,14 +211,13 @@ impl Hide {
         }
         if self.is_wanted() && self.goes() {
             // It comes to a pointer that may not move again.
-            let rest = self.resting.last().copied();
-            self.show();
-            return rest.filter(|_| !self.is_pressed());
+            return self.come();
         }
         if !self.goes() {
             self.watch(now, kept);
             if self.leaves.take_if(|at| now >= *at).is_some() {
                 self.slide.target = 1.0;
+                self.peeks = None;
             }
             return None;
         }
@@ -452,6 +480,60 @@ mod tests {
         hide.cover(after(now, 510), false);
         hide.decide(after(now, 510), false, false);
         assert!(!hide.goes() && hide.next().is_none());
+    }
+
+    #[test]
+    fn it_peeks_for_a_while() {
+        let now = Instant::now();
+        let second = Duration::from_secs(1);
+        let mut hide = Hide::new(ALWAYS);
+        // Not over a window that fills the screen.
+        assert_eq!(hide.peek(now, second, true), None);
+        assert!(hide.goes());
+        hide.at_edge(1, AT, now);
+        hide.pressed(1, 272);
+        assert_eq!(hide.peek(now, second, false), None);
+        assert!(hide.goes());
+        hide.released(1, 272);
+        assert!(hide.peek(now, second, false).is_some());
+        assert!(!hide.goes());
+        hide.decide(now, false, false);
+        assert_eq!(hide.next(), Some(after(now, 1300)));
+        // The next one does not make it longer, a visit no shorter.
+        hide.peek(after(now, 500), second, false);
+        hide.decide(after(now, 600), true, false);
+        assert_eq!(hide.next(), None);
+        hide.decide(after(now, 700), false, false);
+        assert_eq!(hide.next(), Some(after(now, 1300)));
+        hide.decide(after(now, 1300), false, false);
+        assert!(hide.goes());
+        // It is over: the pointer brings it for the usual time.
+        settle(&mut hide);
+        hide.at_edge(1, AT, after(now, 1400));
+        hide.decide(after(now, 1580), false, false);
+        hide.decide(after(now, 1600), false, false);
+        assert_eq!(hide.next(), Some(after(now, 1900)));
+    }
+
+    #[test]
+    fn a_window_does_not_end_a_peek() {
+        let now = Instant::now();
+        let mut hide = Hide::new(Some(Hiding {
+            speed: 36.0,
+            smart: true,
+        }));
+        hide.cover(now, true);
+        hide.decide(now, false, false);
+        hide.peek(now, Duration::from_secs(1), false);
+        hide.cover(after(now, 100), false);
+        hide.decide(after(now, 100), false, false);
+        hide.cover(after(now, 200), true);
+        hide.decide(after(now, 200), false, false);
+        assert_eq!(hide.next(), Some(after(now, 1300)));
+        // One that never hides.
+        let mut stays = Hide::new(None);
+        assert_eq!(stays.peek(now, Duration::from_secs(1), false), None);
+        assert_eq!(stays.next(), None);
     }
 
     #[test]

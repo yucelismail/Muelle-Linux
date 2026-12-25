@@ -80,6 +80,7 @@ fn window(number: u64, app_id: &str, pid: Option<u32>) -> Open<'_> {
         here: true,
         outputs: &[],
         attention: false,
+        minimized: false,
     }
 }
 
@@ -566,7 +567,7 @@ fn calls(apps: &mut Apps, windows: &[(u64, &str)]) -> (String, String) {
         }
     });
     apps.follow(windows);
-    let Calls { opened, asking } = apps.take_calls();
+    let Calls { opened, asking, .. } = apps.take_calls();
     let names = |calls: Vec<Call>| calls.into_iter().map(|(app, _)| app).collect();
     (names(opened), names(asking))
 }
@@ -619,6 +620,35 @@ fn only_the_first_window_opens_an_app() {
     assert_eq!(calls(&mut apps, &both), call("", ""));
     calls(&mut apps, &[(1, "A")]);
     assert_eq!(calls(&mut apps, &[(1, "A"), (6, "B")]), call("B", ""));
+}
+
+#[test]
+fn a_window_that_was_open_is_minimized_once() {
+    let mut apps = listed("AB");
+    let outputs = ["left".to_owned()];
+    let mut minimized = |windows: &[(u64, bool, bool)]| {
+        let windows = windows.iter().map(|&(number, minimized, here)| Open {
+            minimized,
+            here,
+            outputs: &outputs,
+            ..window(number, "A", None)
+        });
+        apps.follow(windows);
+        apps.take_calls().minimized
+    };
+    let call = [("A".to_owned(), outputs.to_vec())];
+    // Those of the start, and one that opens so.
+    assert_eq!(minimized(&[(1, true, true), (2, false, true)]), []);
+    let three = [(1, true, true), (2, false, true), (3, true, true)];
+    assert_eq!(minimized(&three), []);
+    assert_eq!(minimized(&[(1, true, true), (2, true, true)]), call);
+    assert_eq!(minimized(&[(1, true, true), (2, true, true)]), []);
+    assert_eq!(minimized(&[(1, false, true), (2, true, true)]), []);
+    assert_eq!(minimized(&[(1, true, true), (2, true, true)]), call);
+    // On another desktop, and then on this one.
+    assert_eq!(minimized(&[(1, false, false)]), []);
+    assert_eq!(minimized(&[(1, true, false)]), []);
+    assert_eq!(minimized(&[(1, true, true)]), []);
 }
 
 #[test]
