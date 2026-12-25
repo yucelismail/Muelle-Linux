@@ -20,7 +20,7 @@ use calloop::{
 use muelle_config::{Appearance, Config, DockPosition, Look};
 use muelle_core::{frame::DockEdge, layout::Metrics};
 use muelle_wayland::{
-    Button, Canvas, Click, Draw, Hiding, Item, Key, LabelCanvas, Labels, Options, PixelOrder,
+    Button, Canvas, Click, Draw, Hiding, Item, Key, LabelCanvas, Labels, Options, Peek, PixelOrder,
     Placement, Shell, WindowId, Windows, WithToken,
 };
 use muelle_xdg::{BaseDirs, IconDirs, Locale};
@@ -28,7 +28,7 @@ use muelle_xdg::{BaseDirs, IconDirs, Locale};
 use crate::{
     apps::{Apps, Open, Slot},
     badge,
-    bounce::Bounces,
+    bounce::{self, Bounces},
     click::{self, Able, Action},
     icon::{gallery::Gallery, process},
     label::{
@@ -134,6 +134,8 @@ fn show(event_loop: &mut EventLoop<'static, Shell>, signals: Signals) -> Result<
         clicked: RefCell::new(None),
         launches,
         bounces,
+        peeks: RefCell::default(),
+        landing: landing(&config),
         starter,
     });
     show_icons(event_loop, pinged, Rc::clone(&live))?;
@@ -153,7 +155,7 @@ fn show(event_loop: &mut EventLoop<'static, Shell>, signals: Signals) -> Result<
     let items_by_output = live.apps.borrow().differ_by_output();
     let clicks = Rc::clone(&live);
     let owners = Rc::clone(&live);
-    let bouncing = Rc::clone(&live);
+    let (bouncing, peeking) = (Rc::clone(&live), Rc::clone(&live));
     let options = Options {
         every_output: config.dock_all_displays,
         placement: {
@@ -189,6 +191,7 @@ fn show(event_loop: &mut EventLoop<'static, Shell>, signals: Signals) -> Result<
         click: Box::new(move |windows, click| clicks.click(windows, click)),
         windows_in: Box::new(move |windows, output, tell| owners.windows_in(windows, output, tell)),
         lifts: Box::new(move |output, now| bouncing.lifts(output, now)),
+        peeks: Box::new(move || peeking.peeks.take()),
         hold: follows.then_some(THEME_WAIT),
         log: log::line,
     };
@@ -203,6 +206,18 @@ fn show(event_loop: &mut EventLoop<'static, Shell>, signals: Signals) -> Result<
     store.borrow_mut().finish();
     worker.worker.borrow_mut().finish();
     Ok(result?)
+}
+
+/// How long a hidden dock is out for a window that is minimized: until that has
+/// arrived, and a moment to see it there (`MINIMIZE_PEEK_HOLD` of
+/// `apps/dock/src/app/activation.rs`).
+fn landing(config: &Config) -> Duration {
+    let flight = if config.genie {
+        config.genie_speed.seconds()
+    } else {
+        0.0
+    };
+    Duration::from_secs_f32(flight + 0.8)
 }
 
 /// What is in the docks, and its pictures.
@@ -220,6 +235,10 @@ struct Live {
     clicked: RefCell<Option<(Key, Instant)>>,
     launches: Rc<RefCell<Launches>>,
     bounces: Rc<RefCell<Bounces>>,
+    /// What the docks are still to come out for.
+    peeks: RefCell<Vec<Peek>>,
+    /// How long they do for a window that is minimized.
+    landing: Duration,
     starter: Starter,
 }
 
@@ -303,6 +322,7 @@ impl Live {
             outputs: &window.outputs,
             // The two may change one after the other.
             attention: window.state.attention && !window.state.active,
+            minimized: window.state.minimized,
         });
         let changed = self.apps.borrow_mut().follow(open);
         let apps = self.apps.borrow();
@@ -325,6 +345,17 @@ impl Live {
             bounces.land(app, now);
         }
         drop(bounces);
+        // Where the icons bounce, or where the window goes to.
+        let by_output = self.apps.borrow().differ_by_output();
+        let asking = calls.asking.into_iter().map(|(_, outputs)| Peek {
+            outputs: if by_output { outputs } else { Vec::new() },
+            lasts: bounce::attention(),
+        });
+        let minimized = calls.minimized.into_iter().map(|(_, outputs)| Peek {
+            outputs,
+            lasts: self.landing,
+        });
+        self.peeks.borrow_mut().extend(asking.chain(minimized));
         let asks = self.apps.borrow_mut().take_asks();
         let mut worker = self.worker.borrow_mut();
         worker.ask(asks);
@@ -968,6 +999,8 @@ mod tests {
             clicked: RefCell::new(None),
             launches: Rc::default(),
             bounces: Rc::default(),
+            peeks: RefCell::default(),
+            landing: Duration::ZERO,
             starter: Starter::default(),
             worker: RefCell::new(Worker::new(
                 BaseDirs::new(|_| None, None),

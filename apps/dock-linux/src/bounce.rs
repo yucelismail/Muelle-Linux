@@ -52,6 +52,11 @@ pub struct Bounces {
     calm: Option<Instant>,
 }
 
+/// How long an icon bounces for attention.
+pub fn attention() -> Duration {
+    Duration::from_secs_f32(f32::from(ATTENTION_HOPS) * HOP_SECONDS)
+}
+
 impl Bounces {
     pub fn new(on_open: bool, by_output: bool) -> Self {
         Self {

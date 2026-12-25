@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# A dock that hides by itself (`autoHide`, `smartHide`), in a compositor of its own without
-# a screen: when it comes and goes, that it keeps no space free and costs
+# A dock that hides by itself (`autoHide`, `smartHide`), in a compositor of its
+# own without a screen: when it comes and goes, that it keeps no space free and costs
 # nothing while it is away.
 #
 # Usage, after
@@ -12,8 +12,8 @@
 #                                              # and where it believes the icons
 #                                              # to be
 #
-# The parts are bottom, left, right, smart, panel (KWin), and cases and lasts
-# (Sway);
+# The parts are bottom, left, right, smart, peek and panel (KWin), and
+# cases and lasts (Sway);
 # without one all are run. They may run at the same time.
 #
 # Environment: IDLE (seconds in which nothing may happen, 3), TIMES (how often
@@ -22,7 +22,7 @@
 set -euo pipefail
 
 TIMES=${TIMES:-15} PART=${2:-all}
-[[ $PART =~ ^(all|bottom|left|right|smart|panel|cases|lasts)$ ]] || {
+[[ $PART =~ ^(all|bottom|left|right|smart|peek|panel|cases|lasts)$ ]] || {
   echo "unknown part $PART" >&2
   exit 2
 }
@@ -47,18 +47,26 @@ ends() {
   alive || fail "the dock is gone"
   stop_dock
 }
-# Where the surface takes the pointer now: x, y, width and height.
+# Where the surface takes the pointer now: x, y, width and height. With `times`
+# for how many ms the dock at the bottom was last out.
 input() {
-  python3 - "$WORK/dock.log" <<'PY'
+  python3 - "$WORK/dock.log" "${1:-}" <<'PY'
 import re, sys
-# The blur has regions too.
-regions, last = {}, ""
+# The blur has regions too, and labels have an empty one.
+regions, last, came, out = {}, "", None, 0
 for line in open(sys.argv[1], errors="replace"):
-    if match := re.search(r"wl_region[@#](\d+)\.add\(([^)]*)", line):
+    if match := re.search(r"create_region\(wl_region[@#](\d+)", line):
+        regions.pop(match[1], None)
+    elif match := re.search(r"wl_region[@#](\d+)\.add\(([^)]*)", line):
         regions[match[1]] = match[2].replace(",", "")
     elif match := re.search(r"set_input_region\(wl_region[@#](\d+)", line):
-        last = regions.get(match[1], "")
-print(last)
+        last = regions.get(match[1], last)
+        now = float(re.search(r"\[ *([\d.]+)\]", line)[1])
+        if not re.search(r" [26]$", last):
+            came = came or now
+        elif came:
+            came, out = None, now - came
+print(round(out) if sys.argv[2] else last)
 PY
 }
 # Another dock stands for a panel.
@@ -214,6 +222,71 @@ if [[ $KIND == kwin ]]; then
     no_panel
     tell "close blue"
     pointer move 640 200
+  fi
+  if wanted peek; then
+    asks() { script "find('$1').demandsAttention = ${2:-true};"; }
+    # It takes the pointer for about so many ms, by the times in its log: a
+    # busy machine sees it late. The slide away comes on top.
+    out_for() {
+      local ms
+      comes_back
+      goes_away
+      ms=$(input times)
+      ((ms > $1 - 100 && ms < $1 + 900)) || fail "it was out for $ms ms, not $1"
+    }
+    begin "peek: it comes while an app asks for attention, and goes"
+    tell "open blue"
+    expect true print "String(!!find('blue'))"
+    script "workspace.activeWindow = find('blue');"
+    start "$(hiding bottom)"
+    stays_away
+    asks red
+    out_for 2400
+    rests
+    expect_idle
+    begin "peek: not again while it asks"
+    asks red
+    stays_away
+    begin "peek: a pointer that comes meanwhile keeps it"
+    asks red false
+    asks red
+    comes_back
+    pointer move 640 $((H - 30))
+    sleep 3
+    out_now || fail "it went from under the pointer"
+    pointer move 640 200
+    goes_away
+    begin "peek: it takes in a window that is minimized, and goes"
+    script "find('blue').minimized = true;"
+    out_for 1450
+    script "find('blue').minimized = false;"
+    stays_away
+    begin "peek: not over a window that fills the screen"
+    script "find('blue').fullScreen = true; workspace.activeWindow = find('blue');"
+    asks red false
+    asks red
+    stays_away
+    script "find('blue').fullScreen = false;"
+    stays_away
+    begin "peek: a window that leaves the full screen for the dock"
+    script "find('blue').fullScreen = true; workspace.activeWindow = find('blue');"
+    stays_away
+    script "find('blue').minimized = true;"
+    out_for 1450
+    rests
+    expect_idle
+    ends
+    begin "peek: over the window for which it hides"
+    script "find('blue').fullScreen = false; find('blue').minimized = false; workspace.activeWindow = find('blue');"
+    script "find('blue').frameGeometry = { x: 600, y: 650, width: 64, height: 64 };"
+    asks red false
+    start "$(smart)"
+    stays_away
+    asks red
+    out_for 2400
+    ends
+    asks red false
+    tell "close blue"
   fi
   if ! wanted panel; then
     echo "$CASES cases passed ($KIND)"

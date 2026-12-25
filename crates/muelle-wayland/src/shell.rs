@@ -62,7 +62,7 @@ use crate::{
     canvas::{Area, Canvas, Draw, Lifts, Placed, placed, raised},
     frames::{Frames, Motion},
     geometry::{Geometry, Hiding, Placement, SHADOW_ROOM, oriented},
-    hide::{Hide, slid, slide_pixels},
+    hide::{Hide, Rest, slid, slide_pixels},
     hover::{Hover, Pose},
     icons::{Teller, Told as IconsTold},
     label::{self, Change, Label, Labels, Shown, Tools},
@@ -120,6 +120,17 @@ pub type PlacementFor = Box<dyn Fn(Option<&str>) -> Placement>;
 /// Returns whether the docks now have other items, as `Shell::rearrange`.
 pub type FollowWindows = Box<dyn FnMut(&Windows, &News) -> bool>;
 
+/// Something for which a hidden dock comes out for a while.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Peek {
+    /// The docks that do, by the names of their outputs; none for all.
+    pub outputs: Vec<String>,
+    pub lasts: Duration,
+}
+
+/// Takes what is new since the last time. Asked after each round of events.
+pub type Peeks = Box<dyn FnMut() -> Vec<Peek>>;
+
 pub struct Options {
     /// A dock on every output. Otherwise there is one, and the compositor
     /// chooses its output.
@@ -137,6 +148,7 @@ pub struct Options {
     pub click: OnClick,
     pub windows_in: WindowsIn,
     pub lifts: Lifts,
+    pub peeks: Peeks,
     /// The first drawing waits until [`Shell::release`], but no longer than
     /// this; everything else goes on meanwhile.
     pub hold: Option<Duration>,
@@ -887,9 +899,29 @@ impl Shell {
             dock.hide.skip();
         }
         if let Some(rest) = rest {
-            // It rests: nothing more may be heard of it.
-            let surface = dock.layer.wl_surface().clone();
-            self.pointer_at(&surface, rest.pointer, true, rest.at);
+            self.meet(index, rest);
+        }
+    }
+
+    /// Tells the dock of the pointer to which it comes. That rests: nothing
+    /// more may be heard of it.
+    fn meet(&mut self, index: usize, rest: Rest) {
+        let surface = self.docks[index].layer.wl_surface().clone();
+        self.pointer_at(&surface, rest.pointer, true, rest.at);
+    }
+
+    fn peek(&mut self, peek: &Peek) {
+        let now = Instant::now();
+        for index in 0..self.docks.len() {
+            let filled = self.is_filled(index);
+            let dock = &mut self.docks[index];
+            let is_named = |name| peek.outputs.contains(name);
+            if !peek.outputs.is_empty() && !dock.name.as_ref().is_none_or(is_named) {
+                continue;
+            }
+            if let Some(rest) = dock.hide.peek(now, peek.lasts, filled) {
+                self.meet(index, rest);
+            }
         }
     }
 
@@ -901,7 +933,7 @@ impl Shell {
         };
         self.windows.iter().any(|(_, window)| {
             let state = window.state;
-            state.active && state.fullscreen && window.outputs.contains(name)
+            state.active && !state.minimized && state.fullscreen && window.outputs.contains(name)
         })
     }
 
@@ -1321,6 +1353,9 @@ impl Shell {
             }
         }
         self.name_docks();
+        for peek in (self.options.peeks)() {
+            self.peek(&peek);
+        }
         self.hide_docks();
         for index in 0..self.docks.len() {
             if self.stopping {

@@ -28,5 +28,7 @@ pub use canvas::{Area, Canvas, Draw, Item, Lifts, PixelOrder};
 pub use geometry::{Hiding, Placement};
 pub use label::{LabelCanvas, Labels};
 pub use press::{Button, Click, Key};
-pub use shell::{Error, FollowWindows, OnClick, Options, PlacementFor, Shell, WindowsIn};
+pub use shell::{
+    Error, FollowWindows, OnClick, Options, Peek, Peeks, PlacementFor, Shell, WindowsIn,
+};
 pub use windows::{Abilities, News, State, Window, WindowId, Windows};
