@@ -5,6 +5,7 @@
 #![cfg(target_os = "linux")]
 
 mod activation;
+mod anchor;
 mod blur;
 mod canvas;
 mod frames;

@@ -238,6 +238,115 @@ place red 10 10
 sleep 0.4
 [[ $(icon red) == "$one" ]] || fail "it went to $(icon red)"
 ends
+# Another dock stands for the panel of Plasma: longer, so that its corner is more
+# to the left. Its icons are larger too.
+panel() {
+  mkdir -p "$WORK/panel/muelle"
+  # A dock adds to it.
+  rm -f "$WORK/panel/muelle/muelle.log"
+  printf '%s\n' '{"pinned": ["0.desktop", "1.desktop", "2.desktop", "3.desktop", "4.desktop", "5.desktop"],
+    "iconSize": 96, "dockAllDisplays": true}' >"$WORK/panel/muelle/config.json"
+  isolated_bg "${OWN_HOME[@]}" "${PLAIN[@]}" XDG_CONFIG_HOME="$WORK/panel" XDG_STATE_HOME="$WORK/panel" \
+    WAYLAND_DISPLAY="$DISPLAY_SOCKET" "$BIN" 2>/dev/null
+  PANEL=$ISO_LAST
+  is_there() { [[ $(grep -c "dock shown" "$WORK/panel/muelle/muelle.log") == 2 ]]; }
+  eventually is_there || fail "there is no panel"
+}
+no_panel() {
+  kill "$PANEL"
+  wait "$PANEL" || fail "the panel failed"
+}
+# A window next to the dock has the dock's own place; one far from it the same.
+same_from() { # near x and y, then far ones
+  local place x y
+  place red "$1" "$2"
+  is_small() { [[ $(icon red) == *" 48 48" ]]; }
+  eventually is_small || fail "the icon is not in the dock but at $(icon red)"
+  # The places of a dock that has just moved come a moment later.
+  sleep 0.4
+  read -r x y _ < <(icon red)
+  for place in "${@:3}"; do
+    # shellcheck disable=SC2086 # two words
+    place red $place
+    expect_at red "$x" "$y"
+  done
+}
+ALL="{$PINS, \"showRecents\": false, \"dockAllDisplays\": true"
+
+begin "a panel in the corner is no nearer than the dock"
+panel
+start "$ALL}" 2
+same_from "$RED" $((H / 2)) "0 0" "10 $((H / 2))" "$((W - 80)) 10" "300 10"
+same_from $((W + RED)) $((H / 2)) "$W 0" "$((W + 10)) $((H / 2))"
+
+begin "nor after the dock has become longer, and shorter again"
+at=$(icon red)
+opens open blue
+goes() { [[ $(icon red) != "$at" ]]; }
+eventually goes || fail "the icon did not move"
+same_from "$RED" $((H / 2)) "0 0" "10 $((H / 2))"
+at=$(icon red)
+tell "close blue"
+expect false print "String(!!$(window blue))"
+eventually goes || fail "the icon did not move back"
+same_from "$RED" $((H / 2)) "0 0" "10 $((H / 2))"
+ends
+
+begin "nor for a single dock, on the output that KWin chooses"
+start "{$PINS, \"showRecents\": false}"
+# Its output is known once there is something on it.
+is_beside() {
+  for base in 0 "$W"; do
+    place red $((base + RED)) $((H / 2))
+    [[ $(icon red) != *" 48 48" ]] || return 0
+  done
+  return 1
+}
+eventually is_beside || fail "no output has the dock"
+same_from $((base + RED)) $((H / 2)) "$base 0" "$((base + 10)) $((H / 2))"
+ends
+
+begin "nor for a dock on the right"
+# In the lower half a panel at the bottom may be nearer.
+start "$ALL, \"dockPosition\": \"right\"}" 2
+same_from $((W - 80)) 200 "0 0" "300 10" "10 60"
+ends
+no_panel
+
+begin "a panel that comes later lies between the dock and the windows"
+start "$ALL}" 2
+panel
+same_from "$RED" $((H - 66)) "0 $((H - 66))"
+
+begin "another panel that goes and comes is nothing to the dock"
+before=$(requests)
+answers() { grep -c "ack_configure(" "$WORK/dock.log" || true; }
+answered=$(answers)
+no_panel
+panel
+sleep 0.4
+[[ $(requests) == "$before" ]] || fail "$(($(requests) - before)) requests for nothing"
+[[ $(answers) == "$answered" ]] || fail "KWin asked $(($(answers) - answered)) times"
+anchors() { grep -c 'get_layer_surface(.*"muelle-anchor"' "$WORK/dock.log" || true; }
+[[ $(anchors) == 2 ]] || fail "$(anchors) anchors instead of 2"
+
+if command -v kscreen-doctor >/dev/null; then
+  begin "the output gets another scale"
+  scale=1.25
+  [[ $KWIN_SCALE == 1 ]] || scale=1
+  isolated "${OWN_HOME[@]}" DBUS_SESSION_BUS_ADDRESS="$BUS" WAYLAND_DISPLAY="$DISPLAY_SOCKET" \
+    kscreen-doctor "output.Virtual-0.scale.$scale" >"$WORK/kscreen.log" 2>&1 || true
+  read -r w h < <(python3 -c "print(int(1280 / $scale), int(720 / $scale))")
+  expect "$w" print "workspace.screens.find((s) => s.name == 'Virtual-0').geometry.width"
+  resized() { grep -q "layer_surface_v1[@#][0-9]*\.set_size($w, 1)" "$WORK/dock.log"; }
+  eventually resized || fail "the anchor is not as long as the output"
+  same_from $((w / 2 - 54)) $((h - 66)) "0 $((h - 66))"
+  [[ $(anchors) == 2 ]] || fail "$(anchors) anchors instead of 2"
+else
+  echo "not tested: another scale, there is no kscreen-doctor" >&2
+fi
+ends
+no_panel
 kill "$WINDOWS"
 
 echo "$CASES cases passed"
