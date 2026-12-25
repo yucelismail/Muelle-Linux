@@ -6,6 +6,10 @@ mod app;
 #[cfg(target_os = "linux")]
 mod apps;
 #[cfg(target_os = "linux")]
+mod badge;
+#[cfg(target_os = "linux")]
+mod bounce;
+#[cfg(target_os = "linux")]
 mod click;
 #[cfg(target_os = "linux")]
 mod first;

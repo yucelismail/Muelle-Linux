@@ -3,7 +3,7 @@
 //! made here, so that a place and its picture cannot drift apart.
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap},
     ffi::OsStr,
     sync::Arc,
     time::{Duration, Instant},
@@ -33,7 +33,10 @@ pub enum Slot {
     /// A gray box: a group, whose picture comes later, or the room of one
     /// icon in a dock that would have none.
     Box {
+        /// Of the group.
+        id: Option<Arc<str>>,
         running: bool,
+        attention: bool,
     },
     App {
         id: Arc<str>,
@@ -42,6 +45,8 @@ pub enum Slot {
         /// What the label says; empty for none.
         name: Arc<str>,
         running: bool,
+        /// One of its windows asks for it.
+        attention: bool,
     },
 }
 
@@ -137,7 +142,7 @@ impl Catalog {
     }
 
     /// `None` for an app that has no place in the dock.
-    fn slot(&self, id: &str, running: bool) -> Option<Slot> {
+    fn slot(&self, id: &str, running: bool, attention: bool) -> Option<Slot> {
         if let Some(app) = self.apps.get(id) {
             // Its window is there, whatever became of the program.
             return (app.installed || running).then(|| Slot::App {
@@ -145,6 +150,7 @@ impl Catalog {
                 icon: app.icon.clone(),
                 name: Arc::clone(&app.name),
                 running,
+                attention,
             });
         }
         let name = match id.strip_prefix(UNMATCHED) {
@@ -157,6 +163,7 @@ impl Catalog {
             icon: Some(PROGRAM_ICON.into()),
             name: name.into(),
             running,
+            attention,
         })
     }
 }
@@ -203,6 +210,14 @@ struct Origin {
     asked: Option<Instant>,
 }
 
+impl Origin {
+    /// Whether there may soon be an answer.
+    fn is_asked(&self, now: Instant) -> bool {
+        let asked = self.asked;
+        asked.is_some_and(|asked| now.duration_since(asked) < ANSWERED_WITHIN)
+    }
+}
+
 /// An open window.
 #[derive(Clone, Copy, Debug)]
 pub struct Open<'a> {
@@ -213,6 +228,7 @@ pub struct Open<'a> {
     pub here: bool,
     /// The names of the outputs it is on; none if that is not known.
     pub outputs: &'a [String],
+    pub attention: bool,
 }
 
 /// An open window whose app has been found.
@@ -222,6 +238,28 @@ struct Owned {
     /// As far as the settings leave out other desktops.
     here: bool,
     outputs: Vec<String>,
+    attention: bool,
+}
+
+/// What has already been told about a window by `Apps::take_calls`.
+#[derive(Clone, Copy, Default)]
+struct Told {
+    /// Whether it is the first one of its app.
+    opened: bool,
+    attention: bool,
+}
+
+/// Something for which an icon bounces: an app, and the outputs its window is
+/// on; none if that is not known.
+pub type Call = (String, Vec<String>);
+
+/// What is new since the windows of the start.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Calls {
+    /// Apps that have their first window.
+    pub opened: Vec<Call>,
+    /// Apps of which a window asks for attention.
+    pub asking: Vec<Call>,
 }
 
 impl Owned {
@@ -264,6 +302,11 @@ pub struct Apps {
     by_output: bool,
     windows: Vec<Owned>,
     shown: Shown,
+    /// Whether the open windows are all known, and then what has been told of
+    /// each. `None` until they are followed with all apps known.
+    listed: bool,
+    told: Option<HashMap<u64, Told>>,
+    calls: Calls,
 }
 
 impl Apps {
@@ -283,6 +326,9 @@ impl Apps {
             by_output: config.dock_apps == DockApps::Display,
             windows: Vec::new(),
             shown: Shown::default(),
+            listed: false,
+            told: None,
+            calls: Calls::default(),
         };
         apps.shown = apps.arranged(&[]);
         apps
@@ -322,16 +368,27 @@ impl Apps {
     }
 
     /// `follow` then takes what has changed. Returns whether there is anything:
-    /// the process can be read and the window is still there, whose number
-    /// does not come again, though that of the process may.
+    /// the window is still there, whose number does not come again, though that
+    /// of the process may, and either it was waited for or can be read.
     pub fn set_process(&mut self, number: u64, pid: u32, process: Option<Process>) -> bool {
         let origin = self.origins.get_mut(&number);
         let Some(origin) = origin.filter(|origin| origin.pid == pid) else {
             return false;
         };
-        origin.asked = None;
         origin.process = process;
-        origin.process.is_some()
+        // Without a process the window's app is final now, too.
+        origin.asked.take().is_some() || origin.process.is_some()
+    }
+
+    /// From now on `follow` gets all windows that are open. Those of the next
+    /// time are the ones of the start.
+    pub const fn windows_are_listed(&mut self) {
+        self.listed = true;
+    }
+
+    /// What the last calls of `follow` have found, each once.
+    pub fn take_calls(&mut self) -> Calls {
+        std::mem::take(&mut self.calls)
     }
 
     /// All apps cannot be known: windows are shown without.
@@ -391,9 +448,11 @@ impl Apps {
                 ),
                 here: open.here || self.other_desktops,
                 outputs: open.outputs.to_vec(),
+                attention: open.attention,
             });
         }
         self.make_room(&owners);
+        self.call(&owners);
         let catalog = &self.catalog;
         self.roster
             .sync_with_recent(owners.iter().map(|owner| owner.app.as_str()), |id| {
@@ -404,6 +463,55 @@ impl Apps {
         self.shown = shown;
         self.windows = owners;
         changed
+    }
+
+    /// Finds what is new about these windows.
+    fn call(&mut self, owners: &[Owned]) {
+        if !self.listed {
+            return;
+        }
+        let Some(before) = self.told.take() else {
+            let told = |owner: &Owned| Told {
+                opened: true,
+                attention: owner.attention,
+            };
+            let all = owners.iter().map(|owner| (owner.number, told(owner)));
+            self.told = Some(all.collect());
+            return;
+        };
+        let now = Instant::now();
+        let mut told: HashMap<u64, Told> = owners
+            .iter()
+            .map(|owner| (owner.number, before.get(&owner.number).copied()))
+            .map(|(number, known)| (number, known.unwrap_or_default()))
+            .collect();
+        for owner in owners {
+            // Its app may turn out to be another one.
+            let origin = self.origins.get(&owner.number);
+            if origin.is_some_and(|origin| origin.is_asked(now)) {
+                continue;
+            }
+            let was = told.get(&owner.number).copied().unwrap_or_default();
+            let mut others = owners.iter().filter(|other| other.app == owner.app);
+            let is_first = !others.any(|other| {
+                let known = |told: &Told| told.opened;
+                other.number != owner.number && told.get(&other.number).is_some_and(known)
+            });
+            let call = || (owner.app.clone(), owner.outputs.clone());
+            // Going to another desktop is no news of what is there.
+            if owner.here && !was.opened && is_first {
+                self.calls.opened.push(call());
+            }
+            if owner.here && !was.attention && owner.attention {
+                self.calls.asking.push(call());
+            }
+            let now = Told {
+                opened: true,
+                attention: owner.attention,
+            };
+            told.insert(owner.number, now);
+        }
+        self.told = Some(told);
     }
 
     /// Forgets last used apps that are no longer installed, but only as many
@@ -467,11 +575,8 @@ impl Apps {
     /// Whether it is known which windows are whose, as far as that is soon to
     /// be known.
     pub fn knows_windows(&self, now: Instant) -> bool {
-        let is_asked = |origin: &Origin| {
-            let asked = origin.asked;
-            asked.is_some_and(|asked| now.duration_since(asked) < ANSWERED_WITHIN)
-        };
-        self.catalog.matcher.is_some() && !self.origins.values().any(is_asked)
+        let mut origins = self.origins.values();
+        self.catalog.matcher.is_some() && !origins.any(|origin| origin.is_asked(now))
     }
 
     /// The lowest number above this one of a window of this app, wherever that
@@ -488,6 +593,34 @@ impl Apps {
     pub fn to_start(&self, app: &str) -> Option<(Arc<str>, Option<Command>)> {
         let app = self.catalog.apps.get(app)?;
         Some((Arc::clone(&app.name), app.command.clone()))
+    }
+
+    /// For each item of the dock on this output the largest that `of` knows of
+    /// its app, or of those of the group. `None` if it knows none of them.
+    pub fn lifts(
+        &self,
+        output: Option<&str>,
+        of: impl Fn(&str) -> Option<f32>,
+    ) -> Option<Vec<f32>> {
+        let mut any = false;
+        let lifts = self.list(output).iter().map(|slot| {
+            let lift = match slot {
+                Slot::App { id, .. } => of(id),
+                Slot::Box { id: Some(id), .. } => {
+                    let apps = self
+                        .roster
+                        .group(id)
+                        .into_iter()
+                        .flat_map(|group| &group.apps);
+                    apps.filter_map(|app| of(app)).reduce(f32::max)
+                }
+                Slot::Separator | Slot::Box { id: None, .. } => None,
+            };
+            any |= lift.is_some();
+            lift.unwrap_or(0.0)
+        });
+        let lifts = lifts.collect();
+        any.then_some(lifts)
     }
 
     /// The icons of all apps that are or may soon be in a dock, each once.
@@ -545,7 +678,11 @@ impl Apps {
     /// what is pinned, what else is open, what was open last. Only these
     /// windows count, as in `filter_entries` of `apps/dock/src/app/display_apps.rs`.
     fn listed<'a>(&self, windows: impl Iterator<Item = &'a Owned>) -> Vec<Slot> {
-        let open: HashSet<&str> = windows.map(|window| window.app.as_str()).collect();
+        // Whether one of the windows asks for attention.
+        let mut open: HashMap<&str, bool> = HashMap::new();
+        for window in windows {
+            *open.entry(&window.app).or_default() |= window.attention;
+        }
         let mut list = Vec::new();
         let pinned = self.roster.pinned().len();
         for (index, app) in self.roster.apps().iter().enumerate() {
@@ -555,14 +692,22 @@ impl Apps {
             let slot = if is_separator_id(&app.id) {
                 Some(Slot::Separator)
             } else if let Some(group) = self.roster.group(&app.id) {
-                let running = group.apps.iter().any(|app| open.contains(app.as_str()));
-                Some(Slot::Box { running })
+                let apps = || group.apps.iter().filter_map(|app| open.get(app.as_str()));
+                Some(Slot::Box {
+                    id: Some(group.id.as_str().into()),
+                    running: apps().next().is_some(),
+                    attention: apps().any(|&asks| asks),
+                })
             } else {
-                let running = open.contains(app.id.as_str());
+                let window = open.get(app.id.as_str());
+                let running = window.is_some();
                 // One that is not pinned is only there for its windows.
                 let has_place = running || index < pinned;
                 has_place
-                    .then(|| self.catalog.slot(&app.id, running))
+                    .then(|| {
+                        let attention = window.is_some_and(|&asks| asks);
+                        self.catalog.slot(&app.id, running, attention)
+                    })
                     .flatten()
             };
             list.extend(slot);
@@ -570,7 +715,7 @@ impl Apps {
         if self.show_recents {
             list.push(Slot::Separator);
             let recent = self.roster.recent().iter();
-            list.extend(recent.filter_map(|id| self.catalog.slot(id, false)));
+            list.extend(recent.filter_map(|id| self.catalog.slot(id, false, false)));
         }
         // What is not shown may leave a separator with nothing to separate.
         let mut after_separator = true;
@@ -584,7 +729,11 @@ impl Apps {
             list.pop();
         }
         if list.is_empty() {
-            list.push(Slot::Box { running: false });
+            list.push(Slot::Box {
+                id: None,
+                running: false,
+                attention: false,
+            });
         }
         list
     }

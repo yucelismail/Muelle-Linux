@@ -90,9 +90,14 @@ impl Launches {
         launches.any(|launch| &*launch.app == app && !launch.is_another)
     }
 
-    /// It does not start: the next click tries again.
-    pub fn failed(&mut self, number: u64) {
-        self.under_way.retain(|launch| launch.number != number);
+    /// It does not start: the next click tries again. Returns the app, unless
+    /// that is over or another launch of it is still under way.
+    pub fn failed(&mut self, number: u64) -> Option<Key> {
+        let mut launches = self.under_way.iter();
+        let index = launches.position(|launch| launch.number == number)?;
+        let app = self.under_way.remove(index).app;
+        let others = self.under_way.iter().any(|launch| launch.app == app);
+        (!others).then_some(app)
     }
 
     /// Whether the window for which the app was started has only just come.
@@ -103,9 +108,10 @@ impl Launches {
 
     /// Those with a new window are there: each window ends one launch, the
     /// oldest first. `next` tells the number of an app's first window after the
-    /// one with this number.
-    pub fn follow(&mut self, next: impl Fn(&str, u64) -> Option<u64>, now: Instant) {
+    /// one with this number. Returns the apps of these windows.
+    pub fn follow(&mut self, next: impl Fn(&str, u64) -> Option<u64>, now: Instant) -> Vec<Key> {
         self.forget_old(now);
+        let mut there = Vec::new();
         let mut index = 0;
         while let Some(launch) = self.under_way.get(index) {
             let Some(window) = next(&launch.app, launch.window) else {
@@ -119,8 +125,10 @@ impl Launches {
                     later.is_another = true;
                 }
             }
+            there.push(Key::clone(&app));
             self.come.push((app, now));
         }
+        there
     }
 
     fn forget_old(&mut self, now: Instant) {
@@ -292,7 +300,7 @@ mod tests {
         let mut launches = Launches::default();
         let first = launches.begin(&a, 0, start);
         assert!(launches.has("a", start) && !launches.has("b", start));
-        launches.failed(first);
+        assert_eq!(launches.failed(first).as_deref(), Some("a"));
         assert!(!launches.has("a", start));
 
         // An older window of the app is not the new one, nor is another's.
@@ -300,15 +308,19 @@ mod tests {
         launches.begin(&b, 0, start);
         launches.follow(windows(&[("a", 3)]), start);
         assert!(launches.has("a", start) && launches.has("b", start));
-        launches.follow(windows(&[("a", 3), ("a", 4)]), start);
+        let there = launches.follow(windows(&[("a", 3), ("a", 4)]), start);
+        assert_eq!(there, [Key::clone(&a)]);
         assert!(!launches.has("a", start) && launches.has("b", start));
 
         // The failure of one that is over does not end the next one.
         let old = launches.begin(&a, 4, start);
         launches.follow(windows(&[("a", 5)]), start);
         launches.begin(&a, 5, start);
-        launches.failed(old);
+        assert_eq!(launches.failed(old), None);
         assert!(launches.has("a", start));
+        // Nor one of two that are under way.
+        let second = launches.begin(&a, 5, start);
+        assert_eq!(launches.failed(second), None);
 
         let later = start + LONGEST;
         assert!(launches.has("a", later - Duration::from_millis(1)));

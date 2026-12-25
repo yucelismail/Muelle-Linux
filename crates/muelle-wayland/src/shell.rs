@@ -59,7 +59,7 @@ use crate::{
     activation::{Activation, WithToken},
     anchor::Anchor,
     blur::{Blur, Effect, rounded},
-    canvas::{Area, Canvas, Draw, Item, Placed, placed},
+    canvas::{Area, Canvas, Draw, Lifts, Placed, placed, raised},
     frames::{Frames, Motion},
     geometry::{Geometry, Placement, SHADOW_ROOM, oriented},
     hover::{Hover, Pose},
@@ -126,6 +126,7 @@ pub struct Options {
     pub windows: FollowWindows,
     pub click: OnClick,
     pub windows_in: WindowsIn,
+    pub lifts: Lifts,
     /// The first drawing waits until [`Shell::release`], but no longer than
     /// this; everything else goes on meanwhile.
     pub hold: Option<Duration>,
@@ -336,6 +337,9 @@ struct Dock {
     clock: Option<Instant>,
     /// The compositor will say when the next frame may come.
     waiting: bool,
+    /// Something was bouncing when it was last drawn. One more frame then
+    /// shows it where it belongs.
+    bounced: bool,
     /// There was no buffer to draw into; the next frame tries again.
     postponed: bool,
     created: Instant,
@@ -374,9 +378,10 @@ impl Dock {
         !self.changes() && self.drawn.as_ref().is_some_and(fits)
     }
 
-    /// Whether magnification has something to draw, and may.
-    fn animates(&self) -> bool {
-        let wants = self.moved || self.hover.is_moving() || self.postponed;
+    /// Whether magnification or a bounce has something to draw, and may.
+    fn animates(&self, lifts: &Lifts) -> bool {
+        let bounces = || self.bounced || lifts(self.name.as_deref(), Instant::now()).is_some();
+        let wants = self.moved || self.hover.is_moving() || self.postponed || bounces();
         // Without a buffer the dock is not there yet.
         wants && !self.waiting && self.drawn.is_some()
     }
@@ -954,6 +959,7 @@ impl Shell {
             motion: Motion::new(),
             clock: None,
             waiting: false,
+            bounced: false,
             postponed: false,
             created: Instant::now(),
             shown: false,
@@ -1122,13 +1128,13 @@ impl Shell {
             if dock.phase != Phase::Ready {
                 continue;
             }
-            let draws = (dock.due || dock.animates()) && !self.held();
+            let draws = (dock.due || dock.animates(&self.options.lifts)) && !self.held();
             // Not held: this takes a dock that has been drawn.
             let relabels = self.capabilities.subcompositor.is_some()
                 && self.docks[index].relabels(self.label_version, &mut *self.options.labels);
             if draws || relabels {
                 self.draw_or_fail(index);
-                if self.catch_up(index) && self.docks[index].animates() {
+                if self.catch_up(index) && self.docks[index].animates(&self.options.lifts) {
                     self.draw_or_fail(index);
                 }
             } else if !self.docks[index].waiting {
@@ -1369,7 +1375,9 @@ impl Shell {
             blur: capabilities.blur.protocol().is_some(),
         };
         let input = dock.geometry.input_area(drawn.size, dock.grows());
-        if dock.drawn == Some(drawn) && dock.told.input == Some(input) {
+        let lifts = (options.lifts)(dock.name.as_deref(), Instant::now());
+        let is_still = lifts.is_none() && !dock.bounced;
+        if is_still && dock.drawn == Some(drawn) && dock.told.input == Some(input) {
             dock.postponed = false;
             // While a frame is on its way, the label waits for it.
             let (label, _hidden) = if dock.waiting {
@@ -1406,7 +1414,7 @@ impl Shell {
         // Within the limits of `Scale::buffer`.
         let (width, height) = (columns.cast_signed(), rows.cast_signed());
         let surface = &dock.layer.wl_surface().clone();
-        let at_rest = drawn.pose == Pose::REST && !dock.grows();
+        let at_rest = drawn.pose == Pose::REST && !dock.grows() && lifts.is_none();
         let mut resting = None;
         let (buffer, pixels) = if at_rest {
             let (buffer, pixels) = pool
@@ -1435,9 +1443,16 @@ impl Shell {
             free
         };
         dock.postponed = false;
+        dock.bounced = lifts.is_some();
         let Placed { bar, items } = placed(&dock.geometry, drawn.size, drawn.scale, drawn.pose);
         let sides = dock.geometry.icon_sides();
         let factor = drawn.scale.factor() as f32;
+        let raised = raised(
+            dock.placement.edge,
+            &items,
+            lifts.as_deref().unwrap_or_default(),
+            dock.geometry.bounce() * factor,
+        );
         let radius = (options.draw)(Canvas {
             output: dock.name.as_deref(),
             pixels,
@@ -1445,6 +1460,7 @@ impl Shell {
             height: rows,
             bar,
             items: &items,
+            raised: &raised,
             icon_sides: (
                 (sides.0 * factor).round().max(1.0) as u32,
                 (sides.1 * factor).ceil() as u32,
@@ -1492,7 +1508,7 @@ impl Shell {
             width: columns,
             height: rows,
         };
-        let painted = painted(bar, &items, drawn.scale, whole);
+        let painted = painted(bar, &raised, drawn.scale, whole);
         let damage = match &dock.drawn {
             Some(last) if last.is_like(&drawn) => joined(painted, dock.painted),
             _ => whole,
@@ -1611,11 +1627,11 @@ fn relabel(
 
 /// The part of a buffer that a dock fills: the bar with its shadow, and the
 /// icons that rise above it.
-fn painted(bar: Area, items: &[(Item, Rect)], scale: Scale, whole: Area) -> Area {
+fn painted(bar: Area, items: &[Rect], scale: Scale, whole: Area) -> Area {
     let room = scale.pixels(SHADOW_ROOM);
     let (mut left, mut top) = (bar.x.saturating_sub(room), bar.y.saturating_sub(room));
     let (mut right, mut bottom) = (bar.x + bar.width + room, bar.y + bar.height + room);
-    for (_, rect) in items {
+    for rect in items {
         left = left.min(rect.x.max(0.0) as u32);
         top = top.min(rect.y.max(0.0) as u32);
         // One more: the edge of a picture may be spread over two pixels.
@@ -1904,8 +1920,7 @@ mod tests {
             width: 77.0,
             height: 77.0,
         };
-        let items = [(Item::Icon { running: false }, icon)];
-        let risen = painted(bar, &items, Scale::ONE, WHOLE);
+        let risen = painted(bar, &[icon], Scale::ONE, WHOLE);
         assert_eq!(
             (risen.x, risen.y, risen.width, risen.height),
             (0, 4, 869, 123)
@@ -1913,7 +1928,7 @@ mod tests {
         assert_eq!(joined(rest, risen), risen);
         // An icon past the end of the buffer.
         let past = Rect { x: 2000.0, ..icon };
-        let items = [(Item::Icon { running: false }, past)];
+        let items = [past];
         assert_eq!(painted(bar, &items, Scale::ONE, WHOLE).width, 924 - 55);
         let tiny = Area {
             width: 1,

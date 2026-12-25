@@ -79,6 +79,7 @@ fn window(number: u64, app_id: &str, pid: Option<u32>) -> Open<'_> {
         pid,
         here: true,
         outputs: &[],
+        attention: false,
     }
 }
 
@@ -92,7 +93,7 @@ fn shown_on(apps: &Apps, output: Option<&str>) -> String {
     for slot in apps.list(output) {
         let (text, running) = match slot {
             Slot::Separator => ("|", false),
-            Slot::Box { running } => ("g", *running),
+            Slot::Box { running, .. } => ("g", *running),
             Slot::App {
                 id, icon, running, ..
             } => {
@@ -543,10 +544,165 @@ fn while_a_process_is_looked_up_any_app_may_be_open() {
     assert!(!apps.knows_windows(Instant::now()));
     // The answer may take long.
     assert!(apps.knows_windows(start + ANSWERED_WITHIN * 2));
-    // One that cannot be read is an answer too, and is not asked for again.
+    // One that cannot be read is an answer too, once, and is not asked for
+    // again.
+    assert!(apps.set_process(1, 7, None));
     assert!(!apps.set_process(1, 7, None));
     assert!(apps.knows_windows(Instant::now()));
     apps.take_asks();
     apps.follow([window(1, "nobody", Some(7))].into_iter());
     assert!(apps.knows_windows(Instant::now()) && apps.take_asks().is_empty());
+}
+
+/// `*` stands for a window that asks for attention, `-` for one on another
+/// desktop. The rest is the app, `!` for one whose process is looked up.
+fn calls(apps: &mut Apps, windows: &[(u64, &str)]) -> (String, String) {
+    let windows = windows.iter().map(|&(number, text)| {
+        let app_id = text.trim_end_matches(['*', '-', '!']);
+        Open {
+            here: !text.contains('-'),
+            attention: text.contains('*'),
+            ..window(number, app_id, text.contains('!').then_some(7))
+        }
+    });
+    apps.follow(windows);
+    let Calls { opened, asking } = apps.take_calls();
+    let names = |calls: Vec<Call>| calls.into_iter().map(|(app, _)| app).collect();
+    (names(opened), names(asking))
+}
+
+fn call(opened: &str, asking: &str) -> (String, String) {
+    (opened.into(), asking.into())
+}
+
+/// Whether each item has the red dot.
+fn dots(apps: &Apps) -> Vec<bool> {
+    let dot = |slot: &Slot| match slot {
+        Slot::Separator => None,
+        Slot::Box { attention, .. } | Slot::App { attention, .. } => Some(*attention),
+    };
+    apps.list(None).iter().filter_map(dot).collect()
+}
+
+fn listed(pinned: &str) -> Apps {
+    let mut apps = apps(pinned, "");
+    apps.windows_are_listed();
+    apps
+}
+
+#[test]
+fn the_windows_of_the_start_are_no_news() {
+    // The apps may be known before the windows, or after them.
+    let mut early = apps("AB", "");
+    assert_eq!(calls(&mut early, &[]), call("", ""));
+    early.windows_are_listed();
+    let mut late = start(&config("AB", ""));
+    late.windows_are_listed();
+    assert_eq!(calls(&mut late, &[(1, "A"), (2, "B*")]), call("", ""));
+    late.set_catalog(all());
+    for mut apps in [early, late] {
+        assert_eq!(calls(&mut apps, &[(1, "A"), (2, "B*")]), call("", ""));
+        assert_eq!(dots(&apps), [false, true]);
+        assert_eq!(calls(&mut apps, &[(1, "A"), (2, "B")]), call("", ""));
+        // But when it asks again, it is.
+        assert_eq!(calls(&mut apps, &[(1, "A"), (2, "B*")]), call("", "B"));
+    }
+}
+
+#[test]
+fn only_the_first_window_opens_an_app() {
+    let mut apps = listed("AB");
+    calls(&mut apps, &[(1, "A")]);
+    assert_eq!(calls(&mut apps, &[(1, "A"), (2, "A")]), call("", ""));
+    let both = [(1, "A"), (2, "A"), (3, "B"), (4, "B"), (5, "C")];
+    assert_eq!(calls(&mut apps, &both), call("BC", ""));
+    assert_eq!(calls(&mut apps, &both), call("", ""));
+    calls(&mut apps, &[(1, "A")]);
+    assert_eq!(calls(&mut apps, &[(1, "A"), (6, "B")]), call("B", ""));
+}
+
+#[test]
+fn a_window_calls_once_until_it_has_been_seen() {
+    let mut apps = listed("AB");
+    calls(&mut apps, &[(1, "A"), (2, "A")]);
+    assert_eq!(calls(&mut apps, &[(1, "A*"), (2, "A")]), call("", "A"));
+    assert_eq!(dots(&apps), [true, false]);
+    assert_eq!(calls(&mut apps, &[(1, "A*"), (2, "A")]), call("", ""));
+    // Another window of the app calls for itself.
+    assert_eq!(calls(&mut apps, &[(1, "A*"), (2, "A*")]), call("", "A"));
+    calls(&mut apps, &[(1, "A"), (2, "A*")]);
+    assert_eq!(dots(&apps), [true, false]);
+    calls(&mut apps, &[(1, "A")]);
+    assert_eq!(dots(&apps), [false, false]);
+    // KWin keeps the window of a new app back: it opens and calls.
+    assert_eq!(calls(&mut apps, &[(1, "A"), (3, "B*")]), call("B", "B"));
+}
+
+#[test]
+fn going_to_another_desktop_calls_nobody() {
+    let mut apps = listed("A");
+    calls(&mut apps, &[]);
+    assert_eq!(calls(&mut apps, &[(1, "A-*"), (2, "C-")]), call("", ""));
+    assert_eq!(dots(&apps), [false]);
+    assert_eq!(calls(&mut apps, &[(1, "A*"), (2, "C")]), call("", ""));
+    assert_eq!(dots(&apps), [true, false]);
+    // What opens here while the app is open there is not its first window.
+    let windows = [(1, "A-"), (2, "C-"), (3, "C")];
+    assert_eq!(calls(&mut apps, &windows), call("", ""));
+}
+
+#[test]
+fn a_window_calls_when_its_app_is_known() {
+    let odd = "muelle:unmatched:odd";
+    // With an answer that helps nobody.
+    let mut apps = listed("A");
+    calls(&mut apps, &[]);
+    assert_eq!(calls(&mut apps, &[(1, "odd!*")]), call("", ""));
+    assert!(apps.set_process(1, 7, None));
+    assert_eq!(calls(&mut apps, &[(1, "odd!*")]), call(odd, odd));
+    assert_eq!(calls(&mut apps, &[(1, "odd!*")]), call("", ""));
+    // Of the start, though its app is found only now.
+    let mut apps = listed("A");
+    assert_eq!(calls(&mut apps, &[(1, "odd!*")]), call("", ""));
+    assert!(apps.set_process(1, 7, None));
+    assert_eq!(calls(&mut apps, &[(1, "odd!*")]), call("", ""));
+    assert_eq!(dots(&apps), [false, true]);
+}
+
+#[test]
+fn a_window_that_moves_to_another_output_is_not_new() {
+    let mut config = config("A", "");
+    config.dock_apps = DockApps::Display;
+    let mut apps = with(config);
+    apps.windows_are_listed();
+    open_at(&mut apps, &[]);
+    open_at(&mut apps, &[("A", true, &["DP-1"])]);
+    let opened = vec![("A".to_owned(), vec!["DP-1".to_owned()])];
+    let expected = Calls {
+        opened,
+        ..Calls::default()
+    };
+    assert_eq!(apps.take_calls(), expected);
+    open_at(&mut apps, &[("A", true, &["DP-2"])]);
+    assert_eq!(apps.take_calls(), Calls::default());
+}
+
+#[test]
+fn a_group_calls_and_bounces_for_its_apps() {
+    let mut apps = listed("A|g");
+    calls(&mut apps, &[]);
+    calls(&mut apps, &[(1, "Y"), (2, "Z*")]);
+    assert_eq!(dots(&apps), [false, true]);
+    let lifts = |of: &dyn Fn(&str) -> Option<f32>| apps.lifts(None, of);
+    let group = |app: &str| match app {
+        "Y" => Some(0.2),
+        "Z" => Some(0.7),
+        _ => None,
+    };
+    assert_eq!(lifts(&group), Some(vec![0.0, 0.0, 0.7]));
+    // On the bar in the middle of its bounces.
+    let down = |app: &str| (app == "A").then_some(0.0);
+    assert_eq!(lifts(&down), Some(vec![0.0, 0.0, 0.0]));
+    let elsewhere = |app: &str| (app == "B").then_some(0.5);
+    assert_eq!(lifts(&elsewhere), None);
 }

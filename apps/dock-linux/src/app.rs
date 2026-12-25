@@ -27,6 +27,8 @@ use muelle_xdg::{BaseDirs, IconDirs, Locale};
 
 use crate::{
     apps::{Apps, Open, Slot},
+    badge,
+    bounce::Bounces,
     click::{self, Able, Action},
     icon::{gallery::Gallery, process},
     label::{
@@ -107,6 +109,8 @@ fn show(event_loop: &mut EventLoop<'static, Shell>, signals: Signals) -> Result<
     let gallery = Gallery::new(apps.icons(), icon_dirs, ping, process::request, log::line);
     let gallery = Rc::new(RefCell::new(gallery));
     let launches = Rc::new(RefCell::new(Launches::default()));
+    let bounces = Bounces::new(config.bounce_on_open, apps.differ_by_output());
+    let bounces = Rc::new(RefCell::new(bounces));
     // Before the compositor is asked: the answer may then be there for the
     // first drawing, which waits only a moment for it.
     #[cfg(feature = "dbus")]
@@ -115,7 +119,7 @@ fn show(event_loop: &mut EventLoop<'static, Shell>, signals: Signals) -> Result<
         appearance,
         Rc::clone(&desktop),
         &gallery,
-        &launches,
+        (&launches, &bounces),
     )?;
     #[cfg(not(feature = "dbus"))]
     let (follows, starter) = (false, Starter::default());
@@ -129,6 +133,7 @@ fn show(event_loop: &mut EventLoop<'static, Shell>, signals: Signals) -> Result<
         settling: Cell::new(None),
         clicked: RefCell::new(None),
         launches,
+        bounces,
         starter,
     });
     show_icons(event_loop, pinged, Rc::clone(&live))?;
@@ -144,6 +149,7 @@ fn show(event_loop: &mut EventLoop<'static, Shell>, signals: Signals) -> Result<
     let items_by_output = live.apps.borrow().differ_by_output();
     let clicks = Rc::clone(&live);
     let owners = Rc::clone(&live);
+    let bouncing = Rc::clone(&live);
     let options = Options {
         every_output: config.dock_all_displays,
         placement: {
@@ -160,6 +166,8 @@ fn show(event_loop: &mut EventLoop<'static, Shell>, signals: Signals) -> Result<
         windows: Box::new(move |windows, news| {
             if news.first {
                 log::line(&format!("windows at the start: {}", windows.iter().count()));
+                live.apps.borrow_mut().windows_are_listed();
+                live.bounces.borrow_mut().started(Instant::now());
             }
             // Nothing else about them is shown yet.
             let shown = [&news.opened, &news.closed, &news.changed];
@@ -168,6 +176,7 @@ fn show(event_loop: &mut EventLoop<'static, Shell>, signals: Signals) -> Result<
         }),
         click: Box::new(move |windows, click| clicks.click(windows, click)),
         windows_in: Box::new(move |windows, output, tell| owners.windows_in(windows, output, tell)),
+        lifts: Box::new(move |output, now| bouncing.lifts(output, now)),
         hold: follows.then_some(THEME_WAIT),
         log: log::line,
     };
@@ -194,6 +203,7 @@ struct Live {
     /// The app whose click was last followed, and when.
     clicked: RefCell<Option<(Key, Instant)>>,
     launches: Rc<RefCell<Launches>>,
+    bounces: Rc<RefCell<Bounces>>,
     starter: Starter,
 }
 
@@ -275,12 +285,30 @@ impl Live {
             pid: window.pid,
             here: windows.is_here(window),
             outputs: &window.outputs,
+            // The two may change one after the other.
+            attention: window.state.attention && !window.state.active,
         });
         let changed = self.apps.borrow_mut().follow(open);
         let apps = self.apps.borrow();
         let next = |app: &str, after| apps.window_after(app, after);
-        self.launches.borrow_mut().follow(next, Instant::now());
+        let now = Instant::now();
+        let there = self.launches.borrow_mut().follow(next, now);
         drop(apps);
+        let calls = self.apps.borrow_mut().take_calls();
+        let mut bounces = self.bounces.borrow_mut();
+        // First, as they are more than the one hop of a new app.
+        for (app, outputs) in &calls.asking {
+            bounces.asks(app, outputs, now);
+        }
+        for (app, outputs) in &calls.opened {
+            if !there.iter().any(|come| **come == **app) {
+                bounces.opened(app, outputs, now);
+            }
+        }
+        for app in &there {
+            bounces.land(app, now);
+        }
+        drop(bounces);
         let asks = self.apps.borrow_mut().take_asks();
         let mut worker = self.worker.borrow_mut();
         worker.ask(asks);
@@ -297,6 +325,17 @@ impl Live {
             self.tidy_later();
         }
         changed
+    }
+
+    /// How high the icons of the dock on this output are, if any bounces.
+    fn lifts(&self, output: Option<&str>, now: Instant) -> Option<Vec<f32>> {
+        let mut bounces = self.bounces.borrow_mut();
+        if bounces.is_empty() {
+            return None;
+        }
+        bounces.forget_old(now);
+        let apps = self.apps.borrow();
+        apps.lifts(output, |app| bounces.lift(app, output, now))
     }
 
     /// Tells the windows that count in the dock on this output, with their apps.
@@ -317,7 +356,7 @@ impl Live {
     fn click(self: &Rc<Self>, windows: &Windows, click: &Click) -> Option<WithToken> {
         let now = Instant::now();
         if click.button == Button::Middle {
-            return self.start(windows, &click.key, now);
+            return self.start(windows, click, now);
         }
         if self.launches.borrow_mut().has_just_come(&click.key, now) {
             return None;
@@ -339,7 +378,7 @@ impl Live {
             return if wait {
                 None
             } else {
-                self.start(windows, &click.key, now)
+                self.start(windows, click, now)
             };
         }
         // Those of which no place is known have not been active: they are
@@ -383,7 +422,8 @@ impl Live {
     }
 
     /// Starts an app as soon as there is a token, or none in time.
-    fn start(self: &Rc<Self>, windows: &Windows, key: &Key, now: Instant) -> Option<WithToken> {
+    fn start(self: &Rc<Self>, windows: &Windows, click: &Click, now: Instant) -> Option<WithToken> {
+        let key = &click.key;
         let apps = self.apps.borrow();
         let (name, command) = apps.to_start(key)?;
         let Some(command) = command else {
@@ -395,6 +435,10 @@ impl Live {
             .launches
             .borrow_mut()
             .begin(key, window.unwrap_or(0), now);
+        let (output, running) = (click.output.as_deref(), apps.window_after(key, 0).is_some());
+        let mut bounces = self.bounces.borrow_mut();
+        bounces.launch(key, output, running, now);
+        drop(bounces);
         // The second click of two does not try again what has failed at once.
         self.clicked.replace(Some((Arc::clone(key), now)));
         let (live, key) = (Rc::clone(self), Arc::clone(key));
@@ -402,9 +446,16 @@ impl Live {
             let with = if token.is_some() { "with" } else { "without" };
             log::line(&format!("starting an application {with} a token"));
             if !live.starter.start(number, &key, &name, command, token) {
-                live.launches.borrow_mut().failed(number);
+                failed(&live.launches, &live.bounces, number);
             }
         }))
+    }
+}
+
+/// A launch comes to nothing.
+fn failed(launches: &RefCell<Launches>, bounces: &RefCell<Bounces>, number: u64) {
+    if let Some(app) = launches.borrow_mut().failed(number) {
+        bounces.borrow_mut().land(&app, Instant::now());
     }
 }
 
@@ -633,7 +684,7 @@ fn drawing(appearance: Appearance, desktop: Rc<Desktop>, live: Rc<Live>) -> Draw
         }
         let apps = live.apps.borrow();
         let slots = apps.list(canvas.output);
-        for (index, (&(_, place), slot)) in canvas.items.iter().zip(slots).enumerate() {
+        for (index, (&place, slot)) in canvas.raised.iter().zip(slots).enumerate() {
             if *slot != Slot::Separator {
                 let place = Place {
                     x: place.x,
@@ -650,6 +701,11 @@ fn drawing(appearance: Appearance, desktop: Rc<Desktop>, live: Rc<Live>) -> Draw
                     .or_else(|| trials.get(index))
                     .unwrap_or_else(|| neutral(&mut boxes, sides));
                 picture.draw(&mut target, place);
+                if let Slot::App { attention, .. } | Slot::Box { attention, .. } = slot
+                    && *attention
+                {
+                    badge::draw(&mut target, place, scene.scale, look.light);
+                }
             }
         }
         look.glass
@@ -724,7 +780,7 @@ fn use_bus(
     appearance: Appearance,
     desktop: Rc<Desktop>,
     gallery: &Rc<RefCell<Gallery>>,
-    launches: &Rc<RefCell<Launches>>,
+    (launches, bounces): (&Rc<RefCell<Launches>>, &Rc<RefCell<Bounces>>),
 ) -> Result<(bool, Starter)> {
     let bus = muelle_desktop::Bus::session();
     let follows = bus.is_some();
@@ -759,17 +815,17 @@ fn use_bus(
             return Ok((false, Starter::default()));
         }
     };
-    let launches = Rc::clone(launches);
-    let (failed, failures) = channel();
+    let (launches, bounces) = (Rc::clone(launches), Rc::clone(bounces));
+    let (sender, failures) = channel();
     event_loop
         .handle()
         .insert_source(failures, move |event, (), _| {
             if let Event::Msg(number) = event {
-                launches.borrow_mut().failed(number);
+                failed(&launches, &bounces, number);
             }
         })
         .map_err(|error| anyhow!("cannot watch for apps that do not start: {error}"))?;
-    Ok((follows, Starter::new(launcher, failed)))
+    Ok((follows, Starter::new(launcher, sender)))
 }
 
 #[cfg(feature = "dbus")]
@@ -796,7 +852,7 @@ fn placement(config: &Config, slots: &[Slot], output: Option<&str>) -> Placement
     let (gap, padding) = config.dock_density.spacing();
     let items = slots.iter().map(|slot| match slot {
         Slot::Separator => Item::Separator,
-        Slot::Box { running } | Slot::App { running, .. } => Item::Icon {
+        Slot::Box { running, .. } | Slot::App { running, .. } => Item::Icon {
             running: *running && config.show_indicators,
         },
     });
@@ -889,6 +945,7 @@ mod tests {
             settling: Cell::new(None),
             clicked: RefCell::new(None),
             launches: Rc::default(),
+            bounces: Rc::default(),
             starter: Starter::default(),
             worker: RefCell::new(Worker::new(
                 BaseDirs::new(|_| None, None),
@@ -917,6 +974,7 @@ mod tests {
             height: 170,
             bar,
             items: &[],
+            raised: &[],
             icon_sides: (48, 77),
             edge: DockEdge::Bottom,
             scale: 1.0,
@@ -972,6 +1030,14 @@ mod tests {
         );
     }
 
+    const fn group(running: bool) -> Slot {
+        Slot::Box {
+            id: None,
+            running,
+            attention: false,
+        }
+    }
+
     #[test]
     fn the_dock_has_a_place_for_every_slot() {
         let config = Config::default();
@@ -980,8 +1046,9 @@ mod tests {
             icon: None,
             name: "A".into(),
             running: true,
+            attention: false,
         };
-        let slots = [app, Slot::Separator, Slot::Box { running: false }];
+        let slots = [app, Slot::Separator, group(false)];
         let placement = placement(&config, &slots, None);
         let metrics = Metrics {
             edge_padding: 9.0,
@@ -999,7 +1066,7 @@ mod tests {
     #[test]
     fn the_dots_have_room_only_when_they_are_wanted() {
         let mut config = Config::default();
-        let open = [Slot::Box { running: true }];
+        let open = [group(true)];
         let shown = |config: &Config| {
             let placement = placement(config, &open, None);
             (placement.metrics.edge_padding, placement.items[0])

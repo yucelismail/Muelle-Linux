@@ -90,6 +90,15 @@ pub const fn label(light: bool) -> (Color, Color) {
     }
 }
 
+/// The dot of an app that asks for attention, and the line around it.
+pub const fn attention(light: bool) -> (Color, Color) {
+    if light {
+        (rgba(255, 59, 48, 255), white(245))
+    } else {
+        (rgba(255, 69, 58, 255), rgba(38, 38, 40, 245))
+    }
+}
+
 /// What the dock is drawn for. Unlike on Windows every theme is opaque where
 /// nothing blurs what is behind it, and with high contrast.
 pub fn look(choice: Appearance, system_light: bool, high_contrast: bool, blur: bool) -> Look {
