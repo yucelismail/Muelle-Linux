@@ -146,6 +146,10 @@ fn show(event_loop: &mut EventLoop<'static, Shell>, signals: Signals) -> Result<
         desktop: Rc::clone(&desktop),
     };
     let other_desktops = config.show_other_workspaces;
+    #[cfg(feature = "dbus")]
+    let lamp = Rc::new(RefCell::new(None));
+    #[cfg(feature = "dbus")]
+    let (own_lamp, genie) = (Rc::clone(&lamp), config.genie);
     let items_by_output = live.apps.borrow().differ_by_output();
     let clicks = Rc::clone(&live);
     let owners = Rc::clone(&live);
@@ -168,11 +172,19 @@ fn show(event_loop: &mut EventLoop<'static, Shell>, signals: Signals) -> Result<
                 log::line(&format!("windows at the start: {}", windows.iter().count()));
                 live.apps.borrow_mut().windows_are_listed();
                 live.bounces.borrow_mut().started(Instant::now());
+                // Only the compositor that shows the dock is meant, and of
+                // those only KWin minimizes.
+                #[cfg(feature = "dbus")]
+                if genie && windows.abilities().minimize {
+                    own_lamp.replace(live.starter.magic_lamp());
+                }
             }
             // Nothing else about them is shown yet.
             let shown = [&news.opened, &news.closed, &news.changed];
             let shown = shown.iter().any(|ids| !ids.is_empty());
-            (shown || (news.desktop && !other_desktops)) && live.follow(windows)
+            // Also when the first list is empty: what opens next is new.
+            let follows = news.first || shown || (news.desktop && !other_desktops);
+            follows && live.follow(windows)
         }),
         click: Box::new(move |windows, click| clicks.click(windows, click)),
         windows_in: Box::new(move |windows, output, tell| owners.windows_in(windows, output, tell)),
@@ -182,6 +194,10 @@ fn show(event_loop: &mut EventLoop<'static, Shell>, signals: Signals) -> Result<
     };
     let result =
         Shell::connect(&event_loop.handle(), options).and_then(|shell| shell.run(event_loop));
+    #[cfg(feature = "dbus")]
+    if let Some(lamp) = lamp.take() {
+        lamp.end();
+    }
     // The event loop keeps it, so its end would not come by itself.
     gallery.borrow_mut().finish();
     store.borrow_mut().finish();
@@ -454,8 +470,9 @@ impl Live {
 
 /// A launch comes to nothing.
 fn failed(launches: &RefCell<Launches>, bounces: &RefCell<Bounces>, number: u64) {
-    if let Some(app) = launches.borrow_mut().failed(number) {
-        bounces.borrow_mut().land(&app, Instant::now());
+    let now = Instant::now();
+    if let Some(app) = launches.borrow_mut().failed(number, now) {
+        bounces.borrow_mut().land(&app, now);
     }
 }
 

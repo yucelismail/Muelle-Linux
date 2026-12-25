@@ -163,7 +163,7 @@ print(json.dumps({"pinned": [name + ".desktop" for name in sys.argv[1:]]}))' "$@
 printf '%s\n' '#!/bin/sh' "echo \"\$DISPLAY \$XAUTHORITY\" >$WORK/display" >"$WORK/tell-display"
 chmod +x "$WORK/tell-display"
 if [[ $KIND == kwin ]]; then
-  KWIN_ENV=(KWIN_WAYLAND_NO_PERMISSION_CHECKS=1)
+  KWIN_ENV=(KWIN_WAYLAND_NO_PERMISSION_CHECKS=1 KWIN_SCREENSHOT_NO_PERMISSION_CHECKS=1)
   if [[ -n ${KWIN_FOCUS:-} ]]; then
     printf '%s\n' '[Windows]' "FocusStealingPreventionLevel=$KWIN_FOCUS" >"$WORK/home/kwinrc"
   fi

@@ -4,7 +4,7 @@
 |---|---|
 | **Document** | Plan for porting Muelle (the macOS-style dock and menu bar) to Linux |
 | **Owner** | Ismail |
-| **Plan version** | **0.3.4**, 2026-12-25 (section 0.2) |
+| **Plan version** | **0.3.5**, 2026-12-25 (section 0.2) |
 | **First written** | 2026-12-15 |
 | **Base version** | Written for Muelle 0.1.40 (Windows, commit `26c90aa`); features reviewed up to 0.1.50 and its unreleased changes on 2026-12-24 (section 9.1) |
 | **Status** | In use. Phases 0 to 2 are done, Phase 3 is in progress. What is decided is in section 0.1, what is built in section 20 |
@@ -70,6 +70,7 @@ One pull request raises it once, by its largest change, and adds a line here:
 |---|---|---|
 | 0.3.3 | 2026-12-25 | In KDE a window goes into the dock also when Plasma's panel is there |
 | 0.3.4 | 2026-12-25 | Icons bounce, and a red dot asks for attention |
+| 0.3.5 | 2026-12-25 | In KDE the dock has KWin use Magic Lamp as long as it is there |
 | 0.3.2 | 2026-12-25 | A click starts an app; apps start as systemd services, not scopes |
 | 0.3.1 | 2026-12-24 | In KDE a window is minimized into its icon in the dock |
 | 0.3.0 | 2026-12-24 | Phase 2 done and Phase 3 in progress; a GNOME extension accepted (D-19); D-20; the files as they are now (section 8); features of Muelle up to 0.1.50 and after; version numbers for the plan |
@@ -612,6 +613,7 @@ windock/
 │  ├─ test-launch.sh                 # what a click starts
 │  ├─ test-bounce.sh                 # how often icons bounce, and until when
 │  ├─ test-minimize.sh               # where KWin minimizes the windows to
+│  ├─ test-effect.sh                 # and with which animation
 │  └─ test-apps.sh                   # apps that are installed or removed, and what is saved
 ├─ spikes/linux/                     # Phase 0 prototypes, a crate of their own
 └─ .github/workflows/
@@ -1955,9 +1957,21 @@ As on Windows: an icon rises by half its size, 0.7 s for each hop, and always en
 
 Measured with `measure.sh --bus`, 30 windows, 20 s of rest: no CPU time and no wake-ups, 6.84 MiB of private memory (1.07 without the program's own file). The program has 6.94 MiB.
 
-`scripts/linux/test-bounce.sh` counts the hops, and passes in headless Sway 1.11 (13 cases) and in virtual KWin 6.6.7 (16 cases).
+`scripts/linux/test-bounce.sh` counts the hops, and passes in headless Sway 1.11 (15 cases) and in virtual KWin 6.6.7 (17 cases).
 
 Not tried: a real Plasma session, and two outputs with their own apps on a screen (there are tests of the logic).
+
+#### Windows flow into the dock (2026-12-25)
+
+What the Genie does on Windows, KWin does itself with its effect "Magic Lamp": no program can move the window of another one in Wayland. KWin's default is "Squash". With `genie` on, as it is by default, the dock asks KWin over D-Bus to use Magic Lamp instead (`crates/muelle-desktop/src/effect.rs`), on the thread and the connection that are there for the theme.
+
+- **The user's choice counts:** only the default is replaced. Nothing changes if Magic Lamp is in use already, or if neither of the two is.
+- **Only while the dock is there:** KWin's settings file is not touched. At its end the dock puts Squash back, unless somebody has changed it meanwhile, and waits 0.3 s in all at most. After a crash Magic Lamp stays until the next session.
+- **`genieSpeed` does nothing:** how long it takes is a setting of KWin (about 0.25 s by default), which is the user's.
+
+`scripts/linux/test-effect.sh` passes in virtual KWin 6.6.7 (11 cases), and pictures taken there show the window flow into the icon. The program has 6.97 MiB (7.310 MB, 10 KB more than the goal of 7.3 MB).
+
+Not tried: a real Plasma session.
 
 ## 21. Glossary
 
