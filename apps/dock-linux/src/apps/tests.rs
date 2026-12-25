@@ -645,6 +645,10 @@ fn a_window_that_was_open_is_minimized_once() {
     assert_eq!(minimized(&[(1, true, true), (2, true, true)]), []);
     assert_eq!(minimized(&[(1, false, true), (2, true, true)]), []);
     assert_eq!(minimized(&[(1, true, true), (2, true, true)]), call);
+    // On another desktop, and then on this one.
+    assert_eq!(minimized(&[(1, false, false)]), []);
+    assert_eq!(minimized(&[(1, true, false)]), []);
+    assert_eq!(minimized(&[(1, true, true)]), []);
 }
 
 #[test]

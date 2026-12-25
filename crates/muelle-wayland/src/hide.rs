@@ -174,10 +174,11 @@ impl Hide {
         rest.filter(|_| !self.is_pressed())
     }
 
-    /// Comes for a while, to show something. One that is there stays as it is.
+    /// Comes for a while, to show something. One that is there stays as it is,
+    /// and none comes under a button.
     /// `filled` and what it returns are those of `decide`.
     pub fn peek(&mut self, now: Instant, lasts: Duration, filled: bool) -> Option<Rest> {
-        if !self.goes() || filled {
+        if !self.goes() || filled || self.is_pressed() {
             return None;
         }
         self.peeks = Some(now + lasts);
@@ -490,6 +491,10 @@ mod tests {
         assert_eq!(hide.peek(now, second, true), None);
         assert!(hide.goes());
         hide.at_edge(1, AT, now);
+        hide.pressed(1, 272);
+        assert_eq!(hide.peek(now, second, false), None);
+        assert!(hide.goes());
+        hide.released(1, 272);
         assert!(hide.peek(now, second, false).is_some());
         assert!(!hide.goes());
         hide.decide(now, false, false);

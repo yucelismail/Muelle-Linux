@@ -919,7 +919,11 @@ impl Shell {
             if !peek.outputs.is_empty() && !dock.name.as_ref().is_none_or(is_named) {
                 continue;
             }
-            if let Some(rest) = dock.hide.peek(now, peek.lasts, filled) {
+            let rest = dock.hide.peek(now, peek.lasts, filled);
+            if dock.drawn.is_none() {
+                dock.hide.skip();
+            }
+            if let Some(rest) = rest {
                 self.meet(index, rest);
             }
         }
@@ -1353,10 +1357,11 @@ impl Shell {
             }
         }
         self.name_docks();
+        self.hide_docks();
+        // After that: a dock that comes or goes anyway is no longer as it was.
         for peek in (self.options.peeks)() {
             self.peek(&peek);
         }
-        self.hide_docks();
         for index in 0..self.docks.len() {
             if self.stopping {
                 return;

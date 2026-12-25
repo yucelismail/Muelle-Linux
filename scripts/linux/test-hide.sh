@@ -60,11 +60,13 @@ for line in open(sys.argv[1], errors="replace"):
     elif match := re.search(r"wl_region[@#](\d+)\.add\(([^)]*)", line):
         regions[match[1]] = match[2].replace(",", "")
     elif match := re.search(r"set_input_region\(wl_region[@#](\d+)", line):
-        last = regions.get(match[1], last)
+        if match[1] not in regions:
+            continue
+        last = regions[match[1]]
         now = float(re.search(r"\[ *([\d.]+)\]", line)[1])
         if not re.search(r" [26]$", last):
-            came = came or now
-        elif came:
+            came = now if came is None else came
+        elif came is not None:
             came, out = None, now - came
 print(round(out) if sys.argv[2] else last)
 PY

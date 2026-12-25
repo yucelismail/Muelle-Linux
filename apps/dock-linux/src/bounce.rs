@@ -90,6 +90,19 @@ impl Bounces {
     /// A window on these outputs asks for attention.
     pub fn asks(&mut self, app: &str, outputs: &[String], now: Instant) {
         self.begin(app, outputs, ATTENTION_HOPS, false, now);
+        // Another of its windows may have been first, elsewhere.
+        let Some(bounce) = self.all.get_mut(app) else {
+            return;
+        };
+        if outputs.is_empty() {
+            bounce.outputs = None;
+        } else if let Some(on) = &mut bounce.outputs {
+            for output in outputs {
+                if !on.contains(output) {
+                    on.push(output.clone());
+                }
+            }
+        }
     }
 
     /// The app is there, or does not start: its icon comes down.
@@ -233,6 +246,20 @@ mod tests {
         assert!(!bounces.is_empty());
         bounces.opened("a", &[], start + CALM);
         assert!(bounces.lift("a", None, start + CALM).is_some());
+    }
+
+    #[test]
+    fn one_that_asks_elsewhere_bounces_there_too() {
+        let now = Instant::now();
+        let mut bounces = Bounces::new(true, true);
+        let on = |bounces: &Bounces, output| bounces.lift("a", Some(output), now).is_some();
+        bounces.asks("a", &["DP-1".to_owned()], now);
+        assert!(on(&bounces, "DP-1") && !on(&bounces, "DP-2"));
+        bounces.asks("a", &["DP-2".to_owned()], now);
+        assert!(on(&bounces, "DP-1") && on(&bounces, "DP-2"));
+        assert!(!on(&bounces, "DP-3"));
+        bounces.asks("a", &[], now);
+        assert!(on(&bounces, "DP-3"));
     }
 
     #[test]
