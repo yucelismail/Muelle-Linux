@@ -36,6 +36,10 @@ fn request(path: &Path, sides: Sides, stop: &AtomicBool) -> Result<Pair, Failure
             }
             thread::sleep(Duration::from_millis(1));
         },
+        // Whatever it is told, as on a server that is gone.
+        Some(b'~') => loop {
+            thread::sleep(Duration::from_secs(1));
+        },
         Some(&gray) => gray,
     };
     let pixels = |side: usize| vec![[gray, gray, gray, 255]; side * side];
@@ -352,6 +356,29 @@ fn nothing_is_forgotten_between_new_pictures_and_their_drawing() -> TestResult {
     gallery.turn += 1;
     assert!(!gallery.forget_unused(before));
     assert_eq!(gallery.sets.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn nothing_is_forgotten_while_no_dock_is_drawn() -> TestResult {
+    let icons = Icons::new(&[("hicolor/48/a.png", "A")])?;
+    let mut gallery = icons.gallery(&["a"])?;
+    gallery.need(SMALL);
+    assert!(until(&mut gallery, &[SMALL], Gallery::is_idle));
+    gallery.set_icons(vec!["a".into()]);
+    assert!(gallery.forget_unused(gallery.turn()));
+    assert!(gallery.picture("a", SMALL).is_some());
+    Ok(())
+}
+
+#[test]
+fn a_file_that_does_not_answer_does_not_hold_up_the_end() -> TestResult {
+    let icons = Icons::new(&[("hicolor/48/a.png", "~")])?;
+    let mut gallery = icons.gallery(&["a"])?;
+    gallery.need(SMALL);
+    let start = Instant::now();
+    gallery.finish();
+    assert!(start.elapsed() < helper::END_WAIT * 2);
     Ok(())
 }
 

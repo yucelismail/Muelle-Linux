@@ -230,6 +230,15 @@ ends
 begin "without the dock there is no icon"
 expect none icon red
 
+begin "the windows of a group have its icon"
+start "{\"pinned\": [\"yellow.desktop\", \"muelle:group:1\"], \"showRecents\": false, \"dockAllDisplays\": true,
+  \"groups\": [{\"id\": \"muelle:group:1\", \"apps\": [\"red.desktop\", \"blue.desktop\"]}]}" 2
+expect_at red $YELLOW $ROW
+expect_at r2 $YELLOW $ROW
+expect_at yellow $RED $ROW
+ends
+expect none icon red
+
 begin "docks on a side"
 start "{$PINS, \"showRecents\": false, \"dockAllDisplays\": true, \"dockPosition\": \"left\"}" 2
 # The dot is on the side of the edge.

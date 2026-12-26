@@ -433,6 +433,22 @@ if wanted cases; then
   expect "red yellow blue" dock
   away
   hidden
+  begin "what it shows is kept while it is away, also when a window opens"
+  drawn() { grep -c "icons shown\|labels ready" "$LOG" || true; }
+  before=$(drawn)
+  ((before > 0)) || fail "nothing was drawn"
+  # The last steps of the slide are too small to be seen.
+  sleep 0.5
+  tell "open yellow"
+  # A second after that it lets go of what no dock shows.
+  sleep 1.6
+  to_edge bottom
+  is_out
+  sleep 0.8
+  [[ $(drawn) == "$before" ]] || fail "it was all drawn anew: $(grep "icons shown\|labels ready" "$LOG")"
+  tell "close yellow"
+  away
+  hidden
   ends
 
   begin "at scale 1.25"

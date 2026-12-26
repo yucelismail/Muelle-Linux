@@ -7,7 +7,7 @@ use std::{
     io::{self, Read},
     process::{Child, Command, ExitStatus, Stdio},
     sync::atomic::{AtomicBool, Ordering},
-    thread,
+    thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
@@ -21,6 +21,26 @@ use rustix::{
 
 /// How long a request to stop may go unseen.
 const GLANCE: Duration = Duration::from_millis(100);
+
+/// How long the end of the dock waits for each of its threads. A folder can be
+/// huge, or on a server that does not answer.
+pub const END_WAIT: Duration = Duration::from_secs(2);
+
+/// Waits for a thread that was told to stop, but not for ever: one that is left
+/// behind ends with the program, and what it has started ends with it.
+pub fn end(thread: JoinHandle<()>, what: &str, log: fn(&str)) {
+    let start = Instant::now();
+    while !thread.is_finished() && start.elapsed() < END_WAIT {
+        thread::sleep(Duration::from_millis(2));
+    }
+    if thread.is_finished() {
+        let _ = thread.join();
+    } else {
+        log(&format!(
+            "the thread for the {what} does not end; it is left behind"
+        ));
+    }
+}
 
 /// What a process may use.
 #[derive(Clone, Copy, Debug)]

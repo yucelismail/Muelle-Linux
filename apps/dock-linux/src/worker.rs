@@ -13,7 +13,6 @@ use std::{
         mpsc::{Receiver, Sender, channel},
     },
     thread::{self, JoinHandle},
-    time::{Duration, Instant},
 };
 
 use calloop::ping::Ping;
@@ -22,14 +21,11 @@ use muelle_xdg::{BaseDirs, Locale};
 
 use crate::{
     apps::{Catalog, Lists},
-    first,
+    first, helper,
     proc::{self, Process},
     watch::{self, Watches},
 };
 
-/// How long the end of the dock waits for the thread. A folder can be huge, or
-/// on a server that does not answer.
-const END_WAIT: Duration = Duration::from_secs(2);
 /// More windows than that are not open at once.
 const MOST_ASKS: usize = 512;
 
@@ -262,17 +258,8 @@ impl Worker {
     pub fn finish(&mut self) {
         if let Some(running) = self.running.take() {
             running.stop.store(true, Ordering::Relaxed);
-            let start = Instant::now();
-            while !running.thread.is_finished() && start.elapsed() < END_WAIT {
-                thread::sleep(Duration::from_millis(2));
-            }
-            if running.thread.is_finished() {
-                let _ = running.thread.join();
-            } else {
-                // It ends with the program. The lock of the settings keeps
-                // the two apart.
-                (self.context.log)("the worker does not end; it is left behind");
-            }
+            // One that is left behind is kept apart by the lock of the settings.
+            helper::end(running.thread, "apps", self.context.log);
         }
         for message in self.messages.try_iter() {
             if let Message::Saved(lists) = message {

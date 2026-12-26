@@ -589,6 +589,11 @@ impl Apps {
             .map(|window| (window.app.as_str(), window.number))
     }
 
+    /// The item that stands for this app: the group it is in, or itself.
+    pub fn item_of<'a>(&'a self, app: &'a str) -> &'a str {
+        self.roster.group_of(app).map_or(app, |group| &group.id)
+    }
+
     /// Whether it is known which windows are whose, as far as that is soon to
     /// be known.
     pub fn knows_windows(&self, now: Instant) -> bool {

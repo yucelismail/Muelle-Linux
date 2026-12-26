@@ -387,6 +387,10 @@ fn a_group_has_the_dot_of_its_apps() {
     assert!(open(&mut apps, &["Z"]));
     assert_eq!(shown(&apps), "Ag.");
     assert!(!open(&mut apps, &["Z", "Y"]));
+    // And their windows its place.
+    let items = apps.windows_in(None).map(|(app, _)| apps.item_of(app));
+    assert_eq!(items.collect::<Vec<_>>(), ["muelle:group:1"; 2]);
+    assert_eq!(apps.item_of("A"), "A");
 }
 
 /// Each with its app ID, whether it is on the desktop that is shown, and its

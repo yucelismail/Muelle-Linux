@@ -42,6 +42,7 @@ echo " token:\${XDG_ACTIVATION_TOKEN:+yes} old:\${DESKTOP_STARTUP_ID:+yes}" >>"$
 cat "$WORK/line.\$\$" >>"$STARTS"
 count=\$(wc -l <"$STARTS")
 sleep "\$(cat "$WORK/delay")"
+[[ ! -e "$WORK/single" ]] || exit 0
 exec "$CLIENT" "\$1" "\$1\$count"
 APP
 chmod +x "$PROGRAM"
@@ -190,6 +191,19 @@ expect "red$((before + 1))" names
 nothing_open
 click red
 expect "red$((before + 2))" names
+nothing_open
+
+begin "and at once if it was asked for one more window, and opened none"
+before=$(starts)
+click red
+expect "red$((before + 1))" names
+touch "$WORK/single"
+click red middle-
+expect $((before + 2)) starts
+rm "$WORK/single"
+nothing_open
+click red
+expect "red$((before + 3))" names
 nothing_open
 
 # KWin would minimize the window. Sway cannot, so there this only sees that
