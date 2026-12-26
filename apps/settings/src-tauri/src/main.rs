@@ -10,6 +10,10 @@
 #[cfg(windows)]
 mod diagnostics;
 #[cfg(windows)]
+mod mascot_gallery;
+#[cfg(windows)]
+mod mascot_maker;
+#[cfg(windows)]
 mod navigation;
 #[cfg(windows)]
 mod search;
@@ -508,7 +512,15 @@ fn main() {
                 if weather {
                     app.state::<navigation::Navigation>().request_weather();
                 }
+                let linked = mascot_gallery::linked_from(args.iter().cloned());
+                let shows_mascot = linked.is_some();
+                if let Some(id) = linked {
+                    app.state::<mascot_gallery::Linked>().set(id);
+                }
                 show_window(app, navigation::display_point(&args));
+                if shows_mascot {
+                    let _ = app.emit(mascot_gallery::EVENT, ());
+                }
                 // A window just opened reads the section for itself.
                 if let Some(section) = section {
                     let _ = app.emit("show-section", section);
@@ -523,9 +535,14 @@ fn main() {
         .manage(navigation::Navigation::new(
             env::args().any(|arg| arg == navigation::WEATHER_ARG),
         ))
+        .manage(mascot_maker::Making::default())
+        .manage(mascot_gallery::Linked::default())
         .manage(weather::LocationRequest::default())
         .manage(weather_cities::CitySearch::default())
         .setup(move |app| {
+            if let Some(id) = mascot_gallery::linked_from(env::args()) {
+                app.state::<mascot_gallery::Linked>().set(id);
+            }
             if background {
                 tauri::async_runtime::spawn(update_in_background(app.handle().clone()));
             } else {
@@ -550,6 +567,17 @@ fn main() {
             pick_clock_target,
             pick_menu_icon,
             menu_icon_preview,
+            mascot_maker::mascot_makers,
+            mascot_maker::create_mascot,
+            mascot_maker::cancel_mascot,
+            mascot_maker::read_mascot,
+            mascot_maker::mascot_instructions,
+            mascot_maker::mascot_correction,
+            mascot_gallery::publish_mascot,
+            mascot_gallery::unpublish_mascot,
+            mascot_gallery::published_mascot,
+            mascot_gallery::open_mascot_gallery,
+            mascot_gallery::linked_mascot,
             check_update,
             install_update,
             open_release_notes,

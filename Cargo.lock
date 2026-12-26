@@ -2567,7 +2567,7 @@ dependencies = [
 
 [[package]]
 name = "muelle"
-version = "0.1.53"
+version = "0.1.54"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2590,7 +2590,7 @@ dependencies = [
 
 [[package]]
 name = "muelle-config"
-version = "0.1.53"
+version = "0.1.54"
 dependencies = [
  "muelle-xdg",
  "serde",
@@ -2600,11 +2600,11 @@ dependencies = [
 
 [[package]]
 name = "muelle-core"
-version = "0.1.53"
+version = "0.1.54"
 
 [[package]]
 name = "muelle-desktop"
-version = "0.1.53"
+version = "0.1.54"
 dependencies = [
  "async-channel",
  "async-io",
@@ -2616,7 +2616,7 @@ dependencies = [
 
 [[package]]
 name = "muelle-hook"
-version = "0.1.53"
+version = "0.1.54"
 dependencies = [
  "windows",
  "winresource",
@@ -2624,7 +2624,7 @@ dependencies = [
 
 [[package]]
 name = "muelle-linux"
-version = "0.1.53"
+version = "0.1.54"
 dependencies = [
  "anyhow",
  "calloop",
@@ -2645,7 +2645,7 @@ dependencies = [
 
 [[package]]
 name = "muelle-search"
-version = "0.1.53"
+version = "0.1.54"
 dependencies = [
  "muelle-config",
  "muelle-shell",
@@ -2655,7 +2655,7 @@ dependencies = [
 
 [[package]]
 name = "muelle-settings"
-version = "0.1.53"
+version = "0.1.54"
 dependencies = [
  "base64 0.23.1",
  "muelle-config",
@@ -2677,7 +2677,7 @@ dependencies = [
 
 [[package]]
 name = "muelle-shell"
-version = "0.1.53"
+version = "0.1.54"
 dependencies = [
  "muelle-config",
  "serde",
@@ -2689,7 +2689,7 @@ dependencies = [
 
 [[package]]
 name = "muelle-wayland"
-version = "0.1.53"
+version = "0.1.54"
 dependencies = [
  "calloop",
  "calloop-wayland-source",
@@ -2703,7 +2703,7 @@ dependencies = [
 
 [[package]]
 name = "muelle-weather"
-version = "0.1.53"
+version = "0.1.54"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -2715,7 +2715,7 @@ dependencies = [
 
 [[package]]
 name = "muelle-xdg"
-version = "0.1.53"
+version = "0.1.54"
 dependencies = [
  "rustix",
  "thiserror 2.0.21",

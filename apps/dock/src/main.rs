@@ -110,8 +110,6 @@ mod tray;
 mod usage;
 #[cfg(windows)]
 mod weather;
-#[cfg(windows)]
-mod worker_job;
 
 #[cfg(windows)]
 use std::env;
