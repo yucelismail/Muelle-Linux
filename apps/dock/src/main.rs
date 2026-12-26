@@ -67,6 +67,8 @@ mod guard;
 #[cfg(windows)]
 mod holiday;
 #[cfg(windows)]
+mod jump_lists;
+#[cfg(windows)]
 mod mascot;
 #[cfg(windows)]
 mod media;

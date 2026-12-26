@@ -6,6 +6,70 @@ copies the section of the version being published into the GitHub release.
 Cada versión lista sus cambios en inglés y en español. El flujo de publicación
 copia la sección de la versión que se publica a la release de GitHub.
 
+## [Unreleased]
+
+### English
+
+- If Windows loses the space reserved for the always-visible menu bar, Muelle
+  requests it again so the bar does not cover maximized windows' title bars.
+
+### Español
+
+- Si Windows pierde el espacio reservado para la barra de menús siempre visible,
+  Muelle vuelve a pedirlo para que no tape el título de las ventanas maximizadas.
+
+## [0.1.53]
+
+### English
+
+- The postcards, and the Dock's media, AI usage and volume panels, no longer
+  stay open over other windows when Windows does not give them the keyboard:
+  they close, and the day's postcard waits for another click (#353).
+- Those panels, the shelf and the menu bar's music panel also close when a
+  Windows panel such as Quick Settings does not make way for them (#354).
+- In Launchpad, Enter opens the category card under the pointer and the left
+  and right arrows go to the one beside it. Enter also goes back from a
+  category's heading (#355).
+- With animations off, the mascot puts its laptop away as soon as a focus
+  session ends, and takes it out as soon as one starts (#356).
+- Launchpad no longer recommends the same new app twice (#357).
+- Quick Settings and the notification center are no longer cut off when opened
+  from the menu bar of a display with a different scale from the main one. The
+  notification center also goes back to the main display when it closes, where
+  Win+N opens it (#308).
+- An app's right-click menu in Launchpad now looks and works like Start's: with
+  icons and in sections. It can also move a pinned app to the front, left or
+  right, and pin an app to the Dock or unpin it.
+- An app's right-click menu in the Dock opens sooner, and the Dock no longer
+  waits for Windows to list the app's recent files: if it takes too long, the
+  menu opens without them.
+
+### Español
+
+- Las postales, y los paneles multimedia, de uso de IA y de volumen del Dock,
+  ya no se quedan abiertos sobre otras ventanas cuando Windows no les da el
+  teclado: se cierran, y la postal del día espera otro clic (#353).
+- Esos paneles, la estantería y el panel de música de la barra superior también
+  se cierran cuando un panel de Windows, como la configuración rápida, no les
+  deja paso (#354).
+- En Launchpad, Intro abre la tarjeta de categoría bajo el puntero, y las
+  flechas izquierda y derecha van a la de al lado. Intro también vuelve atrás
+  desde el título de una categoría (#355).
+- Con las animaciones desactivadas, la mascota guarda su portátil en cuanto
+  termina una sesión de concentración, y lo saca en cuanto empieza (#356).
+- Launchpad ya no recomienda dos veces la misma app nueva (#357).
+- La configuración rápida y el centro de notificaciones ya no salen cortados al
+  abrirlos desde la barra superior de una pantalla con otra escala que la
+  principal. Además, el centro de notificaciones vuelve a la pantalla principal
+  al cerrarse, que es donde lo abre Win+N (#308).
+- El menú de clic derecho de una app en Launchpad ahora se parece al de Inicio y
+  funciona como él: con iconos y por secciones. También permite mover una app
+  anclada al principio, a la izquierda o a la derecha, y anclar una app al Dock
+  o desanclarla.
+- El menú de clic derecho de una app del Dock se abre antes, y el Dock ya no
+  espera a que Windows entregue la lista de archivos recientes de la app: si
+  tarda demasiado, el menú se abre sin ella.
+
 ## [0.1.52]
 
 ### English
