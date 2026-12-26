@@ -198,6 +198,7 @@ mod tests {
             };
             let drawn = placed(&targets.geometry, targets.size, Scale::ONE, pose).items;
             let (told, rest) = (targets.icons(pose), targets.icons(Pose::REST));
+            assert_eq!(told.len(), 2, "{edge:?}");
             for ((key, icon), index) in told.iter().zip([0, 3]) {
                 let rect = drawn[index].1;
                 let near = |told: u32, drawn: f32| (told as f32 - drawn).abs() <= 0.5;

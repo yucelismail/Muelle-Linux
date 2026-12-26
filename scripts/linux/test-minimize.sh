@@ -96,10 +96,7 @@ place red 10 10
 expect_at red $RED $ROW
 
 begin "a magnified icon is told as it is seen, from either surface"
-rests
-before=$(requests)
-((before >= 3)) || fail "the requests are not in the log: $before"
-# Larger, its lower side where it was, and the pointer still over its middle.
+# Larger, its lower side where it was, and still around the one at rest.
 is_large() { # window, x of the corner at rest
   local x y width height
   read -r x y width height < <(icon "$1") || true
@@ -107,15 +104,30 @@ is_large() { # window, x of the corner at rest
   ((y + height - ROW - 48 <= 1 && ROW + 48 - y - height <= 1)) || return
   ((x < $2 && x + width > $2 + 48))
 }
+# In the corner, where the anchor is nearer at every scale.
+place yellow 0 0
+rests
+before=$(requests)
 pointer move $((YELLOW + 24)) $((ROW + 24))
 eventually is_large yellow "$YELLOW" || fail "the icon of yellow is at $(icon yellow)"
 # Once it has all its size.
 rests
 large=$(icon yellow)
+# With each frame, not only once: three windows and two surfaces make six.
+((before >= 3 && $(requests) - before > 8)) || fail "$(($(requests) - before)) requests, after $before"
 # From next to the dock, whose own surface is nearer than the anchor.
 place yellow $((W / 2 - 60)) $((H - 140))
 sleep 0.4
-[[ $(icon yellow) == "$large" ]] || fail "from the dock $(icon yellow), from the anchor $large"
+same_place() { # two of what `icon` prints; half a pixel may be rounded either way
+  local a b i
+  read -ra a <<<"$1"
+  read -ra b <<<"$2"
+  ((${#a[@]} == 4 && ${#b[@]} == 4)) || return
+  for i in 0 1 2 3; do
+    ((a[i] - b[i] <= 1 && b[i] - a[i] <= 1)) || return
+  done
+}
+same_place "$(icon yellow)" "$large" || fail "from the dock $(icon yellow), from the anchor $large"
 place yellow 200 10
 pointer move $((RED + 24)) $((ROW + 24))
 eventually is_large red "$RED" || fail "the icon of red is at $(icon red)"
@@ -128,8 +140,6 @@ expect_at yellow $YELLOW $ROW
 begin "nothing is told twice"
 rests
 before=$(requests)
-drawn=$(drawings)
-grows() { (($(drawings) > drawn)); }
 other="workspace.windowList().filter((w) => w.caption == 'other').length"
 tell "title red other"
 expect 1 print "$other"
@@ -207,6 +217,7 @@ expect_idle
 
 begin "an app that closes stays as the last used one, and moves no icon"
 drawn=$(drawings)
+grows() { (($(drawings) > drawn)); }
 tell "close blue"
 expect false print "String(!!$(window blue))"
 # Its dot goes: the dock has heard of it.
@@ -234,6 +245,18 @@ expect 2 print "workspace.windowList().filter((w) => w.dock).length"
 ends
 start "{$PINS, \"showRecents\": false, \"dockAllDisplays\": true, \"dockPosition\": \"right\"}" 2
 expect_at red $((2 * W - SIDE - 48)) $UPPER
+expect_at yellow $((W - SIDE - 48)) $((UPPER + 60))
+# There it grows to the left.
+pointer move $((W - SIDE - 24)) $((UPPER + 84))
+is_wide() {
+  local x y width height
+  read -r x y width height < <(icon yellow) || true
+  [[ -n $height ]] && ((width > 70 && height > 70)) || return
+  ((x + width - W + SIDE <= 1 && W - SIDE - x - width <= 1)) || return
+  ((y < UPPER + 60 && y + height > UPPER + 108))
+}
+eventually is_wide || fail "the icon of yellow is at $(icon yellow)"
+pointer move $((W / 2)) 100
 expect_at yellow $((W - SIDE - 48)) $((UPPER + 60))
 ends
 
@@ -365,7 +388,7 @@ if command -v kscreen-doctor >/dev/null; then
     kscreen-doctor "output.Virtual-0.scale.$scale" >"$WORK/kscreen.log" 2>&1 || true
   read -r w h < <(python3 -c "print(int(1280 / $scale), int(720 / $scale))")
   expect "$w" print "workspace.screens.find((s) => s.name == 'Virtual-0').geometry.width"
-  resized() { grep -q "layer_surface_v1[@#][0-9]*\.set_size($w, [0-9]*)" "$WORK/dock.log"; }
+  resized() { grep -q "layer_surface_v1[@#][0-9]*\.set_size($w, [0-9][0-9]" "$WORK/dock.log"; }
   eventually resized || fail "the anchor is not as long as the output"
   same_from $((w / 2 - 54)) $((h - 66)) "0 $((h - 66))"
   [[ $(anchors) == 2 ]] || fail "$(anchors) anchors instead of 2"

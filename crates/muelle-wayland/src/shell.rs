@@ -1675,7 +1675,9 @@ impl Shell {
         let drawn = Drawn {
             size: dock.size,
             bar: dock.geometry.bar(dock.size),
-            pose: dock.hover.pose(),
+            // Magnification stands still while the dock is away. Its icons are
+            // told of at rest then, where a window finds them.
+            pose: if away { Pose::REST } else { dock.hover.pose() },
             // Not a newer one: `settle` first finds the size for that.
             scale: dock.fitted.scale,
             version: *version,

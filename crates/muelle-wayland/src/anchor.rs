@@ -203,8 +203,8 @@ mod tests {
             };
             assert_eq!(on_screen(of_anchor, icon), on_screen(of_dock, ICON));
             assert_eq!((icon.width, icon.height), (48, 48));
-            // As high as a magnified icon may be.
-            let top = Area { y: 0, ..ICON };
+            // As far from the edge as a magnified icon may be.
+            let top = Area { x: 0, y: 0, ..ICON };
             let told = moved(top, offset(edge, dock, zone, anchor));
             assert_eq!(on_screen(of_anchor, told), on_screen(of_dock, top));
             assert!((-44..=1).contains(&of_anchor.0), "{of_anchor:?}");
