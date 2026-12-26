@@ -677,6 +677,8 @@ impl PopupHandler for Shell {
                 menu.layout.rows = layout.rows;
                 menu.highlighted = None;
                 menu.pressed = None;
+                // Its number may now be that of another row.
+                self.chosen = None;
             }
             // It is to be answered with a drawing, also of the same size.
             menu.drawn = None;
