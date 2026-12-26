@@ -13,9 +13,9 @@ pub(crate) struct Teller<'a, S> {
     pub surface: S,
     /// The connector name of its output, if known.
     pub output: Option<String>,
-    /// Its items and where they are on the surface at rest. `None` while they
-    /// are about to change: then it keeps what it has told of the windows that
-    /// it still has.
+    /// Its items and where they are on the surface, magnified or not. `None`
+    /// while they are about to change: then it keeps what it has told of the
+    /// windows that it still has.
     pub icons: Option<Vec<(&'a Key, Area)>>,
 }
 

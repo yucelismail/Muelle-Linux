@@ -95,15 +95,41 @@ expect_at red $((W + RED)) $ROW
 place red 10 10
 expect_at red $RED $ROW
 
-begin "magnification moves nothing, and nothing is told twice"
+begin "a magnified icon is told as it is seen, from either surface"
 rests
 before=$(requests)
 ((before >= 3)) || fail "the requests are not in the log: $before"
-drawn=$(drawings)
-pointer move $((RED + 24)) $((ROW + 24))
+# Larger, its lower side where it was, and the pointer still over its middle.
+is_large() { # window, x of the corner at rest
+  local x y width height
+  read -r x y width height < <(icon "$1") || true
+  [[ -n $height ]] && ((width > 70 && height > 70)) || return
+  ((y + height - ROW - 48 <= 1 && ROW + 48 - y - height <= 1)) || return
+  ((x < $2 && x + width > $2 + 48))
+}
 pointer move $((YELLOW + 24)) $((ROW + 24))
+eventually is_large yellow "$YELLOW" || fail "the icon of yellow is at $(icon yellow)"
+# Once it has all its size.
+rests
+large=$(icon yellow)
+# From next to the dock, whose own surface is nearer than the anchor.
+place yellow $((W / 2 - 60)) $((H - 140))
+sleep 0.4
+[[ $(icon yellow) == "$large" ]] || fail "from the dock $(icon yellow), from the anchor $large"
+place yellow 200 10
+pointer move $((RED + 24)) $((ROW + 24))
+eventually is_large red "$RED" || fail "the icon of red is at $(icon red)"
+
+begin "and at rest where it was"
+pointer move $((W / 2)) 100
+expect_at red $RED $ROW
+expect_at yellow $YELLOW $ROW
+
+begin "nothing is told twice"
+rests
+before=$(requests)
+drawn=$(drawings)
 grows() { (($(drawings) > drawn)); }
-eventually grows || fail "the dock was not magnified"
 other="workspace.windowList().filter((w) => w.caption == 'other').length"
 tell "title red other"
 expect 1 print "$other"
@@ -115,7 +141,6 @@ place r2 120 40
 sleep 0.4
 [[ $(requests) == "$before" ]] || fail "$(($(requests) - before)) requests for nothing"
 expect_at red $RED $ROW
-pointer move $((W / 2)) 100
 
 begin "minimized windows keep it, and come back"
 script "$(window red).minimized = true;"
@@ -340,7 +365,7 @@ if command -v kscreen-doctor >/dev/null; then
     kscreen-doctor "output.Virtual-0.scale.$scale" >"$WORK/kscreen.log" 2>&1 || true
   read -r w h < <(python3 -c "print(int(1280 / $scale), int(720 / $scale))")
   expect "$w" print "workspace.screens.find((s) => s.name == 'Virtual-0').geometry.width"
-  resized() { grep -q "layer_surface_v1[@#][0-9]*\.set_size($w, 1)" "$WORK/dock.log"; }
+  resized() { grep -q "layer_surface_v1[@#][0-9]*\.set_size($w, [0-9]*)" "$WORK/dock.log"; }
   eventually resized || fail "the anchor is not as long as the output"
   same_from $((w / 2 - 54)) $((h - 66)) "0 $((h - 66))"
   [[ $(anchors) == 2 ]] || fail "$(anchors) anchors instead of 2"

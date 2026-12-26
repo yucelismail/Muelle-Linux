@@ -124,20 +124,16 @@ fn answer(configured: (u32, u32), wanted: (u32, u32)) -> (u32, u32) {
 }
 
 /// From the left end of the output to the other, or to the dock on the right.
-/// At the bottom it lies above what the dock reserves. A dock that reserves
-/// nothing is itself where the anchor is, which then has to be as high: no
-/// place can be named before its corner.
+/// At the bottom it lies above what the dock reserves, and begins where the
+/// dock's surface does: no place can be named before its corner, and a
+/// magnified icon is higher than what is reserved.
 fn size(edge: DockEdge, (width, height): (i32, i32), dock: (u32, u32), zone: i32) -> (u32, u32) {
     let whole = |length: i32| length.max(1).cast_unsigned();
     if edge.is_vertical() {
         (whole(width.saturating_sub(zone)), whole(height))
     } else {
-        let high = if zone > 0 {
-            1
-        } else {
-            dock.1.saturating_add(1)
-        };
-        (whole(width), high)
+        let above = dock.1.saturating_sub(zone.max(0).cast_unsigned());
+        (whole(width), above.saturating_add(1))
     }
 }
 
@@ -207,6 +203,10 @@ mod tests {
             };
             assert_eq!(on_screen(of_anchor, icon), on_screen(of_dock, ICON));
             assert_eq!((icon.width, icon.height), (48, 48));
+            // As high as a magnified icon may be.
+            let top = Area { y: 0, ..ICON };
+            let told = moved(top, offset(edge, dock, zone, anchor));
+            assert_eq!(on_screen(of_anchor, told), on_screen(of_dock, top));
             assert!((-44..=1).contains(&of_anchor.0), "{of_anchor:?}");
         }
     }
@@ -214,7 +214,8 @@ mod tests {
     #[test]
     fn it_begins_at_the_left_end() {
         let output = (1920, 1080);
-        assert_eq!(size(DockEdge::Bottom, output, (400, 120), 84), (1920, 1));
+        assert_eq!(size(DockEdge::Bottom, output, (400, 120), 84), (1920, 37));
+        assert_eq!(size(DockEdge::Bottom, output, (400, 80), 84), (1920, 1));
         assert_eq!(size(DockEdge::Right, output, (120, 400), 84), (1836, 1080));
         assert_eq!(size(DockEdge::Right, (50, 0), (120, 400), 84), (1, 1));
     }
