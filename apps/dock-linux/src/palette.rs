@@ -1,6 +1,6 @@
 //! The colors of the dock's plate. The numbers are those of `Theme::new` and
-//! the lens tables above it in `apps/dock/src/scene.rs`; what only menus and
-//! panels use is left out.
+//! the lens tables above it in `apps/dock/src/scene.rs`; what only panels use
+//! is left out.
 
 use muelle_config::{Appearance, Glass, Look, Material, resolve};
 
@@ -87,6 +87,37 @@ pub const fn label(light: bool) -> (Color, Color) {
         (rgba(245, 245, 247, 235), rgba(0, 0, 0, 224))
     } else {
         (rgba(33, 33, 36, 219), white(242))
+    }
+}
+
+/// Of a menu. It is opaque: nothing blurs what is behind it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MenuColors {
+    pub fill: Color,
+    pub rim: Color,
+    pub line: Color,
+    /// Under the row that the pointer is on.
+    pub highlight: Color,
+    pub ink: Color,
+}
+
+pub const fn menu(light: bool) -> MenuColors {
+    if light {
+        MenuColors {
+            fill: rgba(245, 245, 247, 255),
+            rim: rgba(200, 200, 204, 255),
+            line: rgba(0, 0, 0, 36),
+            highlight: rgba(0, 0, 0, 28),
+            ink: rgba(0, 0, 0, 224),
+        }
+    } else {
+        MenuColors {
+            fill: rgba(40, 40, 43, 255),
+            rim: rgba(76, 76, 80, 255),
+            line: white(40),
+            highlight: white(36),
+            ink: white(242),
+        }
     }
 }
 

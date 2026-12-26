@@ -25,6 +25,7 @@ mod launch;
 mod log;
 #[cfg(target_os = "linux")]
 mod memory;
+mod menu;
 #[cfg(target_os = "linux")]
 mod palette;
 #[cfg(target_os = "linux")]

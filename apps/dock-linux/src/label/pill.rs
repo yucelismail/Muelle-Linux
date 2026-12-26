@@ -117,15 +117,15 @@ const fn part(value: u8, by: u8) -> u8 {
     ((value as u16 * by as u16 + 127) / 255) as u8
 }
 
-fn scaled(color: [u8; 4], by: u8) -> [u8; 4] {
+pub fn scaled(color: [u8; 4], by: u8) -> [u8; 4] {
     color.map(|value| part(value, by))
 }
 
-fn premultiplied(Color([red, green, blue, alpha]): Color) -> [u8; 4] {
+pub fn premultiplied(Color([red, green, blue, alpha]): Color) -> [u8; 4] {
     scaled([red, green, blue, 255], alpha)
 }
 
-fn over(top: [u8; 4], below: [u8; 4]) -> [u8; 4] {
+pub fn over(top: [u8; 4], below: [u8; 4]) -> [u8; 4] {
     std::array::from_fn(|index| top[index].saturating_add(part(below[index], 255 - top[3])))
 }
 

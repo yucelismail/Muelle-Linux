@@ -19,19 +19,28 @@ use crate::{
 pub enum Button {
     Left,
     Middle,
+    Right,
 }
 
 impl Button {
-    pub(crate) const COUNT: usize = 2;
+    pub(crate) const COUNT: usize = 3;
 
     /// From `linux/input-event-codes.h`.
     pub(crate) const fn from_code(code: u32) -> Option<Self> {
         match code {
             0x110 => Some(Self::Left),
+            0x111 => Some(Self::Right),
             0x112 => Some(Self::Middle),
             _ => None,
         }
     }
+}
+
+/// What a button went down on.
+pub(crate) struct Pressed {
+    pub surface: WlSurface,
+    pub key: Key,
+    pub serial: u32,
 }
 
 /// Names an item for as long as it is in the dock, wherever it stands.
@@ -47,7 +56,8 @@ pub struct Click {
     pub seat: WlSeat,
     /// The dock's own.
     pub(crate) surface: WlSurface,
-    /// Of the release, by which the compositor knows the click.
+    /// By which the compositor knows the click: that of the release, but for
+    /// the right button that of the press.
     pub(crate) serial: u32,
 }
 

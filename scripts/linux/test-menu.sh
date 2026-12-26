@@ -1,0 +1,522 @@
+#!/usr/bin/env bash
+# The menu of an app in the built Linux dock, in a KWin of its own without a
+# screen: where it opens, when it goes, and what its rows do.
+#
+# Usage, after
+#   cargo build -p muelle-linux
+#   cargo build -p muelle-wayland --example client --example pointer
+#   scripts/linux/test-menu.sh [PART] [SCALE]
+#
+# The parts are place, close, hide, gone and rows; without one all are run. They
+# may run at the same time.
+#
+# Needs KWin, dbus-daemon and gdbus. In Sway there are no menus yet.
+#
+# Environment: IDLE (seconds in which nothing may happen, 3) and that of
+# harness.sh.
+# shellcheck disable=SC2329 # called by `eventually`
+set -euo pipefail
+
+command -v gdbus >/dev/null || {
+  echo "gdbus is not installed" >&2
+  exit 1
+}
+PART=${1:-all}
+[[ $PART =~ ^(all|place|close|hide|gone|rows)$ ]] || {
+  echo "unknown part $PART" >&2
+  exit 2
+}
+wanted() { [[ $PART == all || $PART == "$1" ]]; }
+# shellcheck disable=SC2034 # for live.sh
+KWIN_BUS=1 KWIN_FOCUS=4 KWIN_SCALE=${2:-1}
+set -- kwin
+# shellcheck source=scripts/linux/live.sh
+source "$(dirname "${BASH_SOURCE[0]}")/live.sh"
+
+read -r W H < <(python3 -c "print(int(1280 / $KWIN_SCALE), int(720 / $KWIN_SCALE))")
+start_pointer "$WORK" "$W" "$H"
+# For `drawings`. The names of the rows are to be known.
+# shellcheck disable=SC2034 # for harness.sh
+DOCK_ENV=(WAYLAND_DEBUG=1 LANGUAGE= LC_ALL=en_US.UTF-8)
+
+# What an app opens: a window called by the app and the count of starts.
+STARTS=$WORK/starts.log PROGRAM=$WORK/program
+: >"$STARTS"
+cat >"$PROGRAM" <<APP
+#!/bin/bash
+echo "\$1 token:\${XDG_ACTIVATION_TOKEN:+yes}" >>"$STARTS"
+exec "$CLIENT" "\$1" "\$1\$(wc -l <"$STARTS")"
+APP
+chmod +x "$PROGRAM"
+for name in red yellow blue; do
+  sed -i "s|^Exec=.*|Exec=\"$PROGRAM\" $name|" "$DATA/applications/$name.desktop"
+done
+
+window() { echo "workspace.windowList().find((w) => w.caption == '$1')"; }
+names() { print "workspace.windowList().map((w) => w.caption).filter((c) => /^(red|r2|yellow|blue|nobody)/.test(c)).sort().join(' ')"; }
+front() { print "workspace.activeWindow ? workspace.activeWindow.caption : ''"; }
+opens() { # words of `open` or `dialog`
+  tell "$*"
+  expect true print "String(!!$(window "${3:-$2}"))"
+}
+# x, y, width and height of the menu, as KWin has it, or `none`.
+menu() {
+  print "((w) => w ? [w.pos.x, w.pos.y, w.width, w.height].map(Math.round).join(' ') : 'none')(workspace.stackingOrder.filter((w) => w.popupWindow && !w.deleted).pop())"
+}
+count() { grep -c "$1" "$LOG" || true; }
+menus() { count "menu shown"; }
+closed() { count "menu closed"; }
+why() { grep "menu closed" "$LOG" | tail -n 1 | sed 's/.*menu closed: //'; }
+
+# The icons of the dock: `X` is the middle of the first one along the edge.
+EDGE=bottom X=$((W / 2 - 30))
+over() { # how far from the first one, along the edge
+  case $EDGE in
+    bottom) pointer move $((X + $1)) $((H - 41)) ;;
+    left) pointer move 41 $((H / 2 - 30 + $1)) ;;
+    right) pointer move $((W - 41)) $((H / 2 - 30 + $1)) ;;
+  esac
+}
+right() {
+  pointer right-press
+  pointer right-release
+}
+left() {
+  pointer press
+  pointer release
+}
+open_menu() { # as `over`
+  local before
+  before=$(menus)
+  over "$1"
+  # A click is for what is drawn: here the frame before may have a gap.
+  sleep 0.15
+  right
+  expect $((before + 1)) menus
+  read -r MX MY MW MH < <(menu)
+  [[ -n ${MH:-} ]] || fail "KWin has no menu"
+}
+# Rows are 26 high from 5 on, and those after the line 9 lower.
+point_at_row() { # number, 1 if it is after the line
+  local x=$((MX + 60)) y=$((MY + 18 + 26 * $1 + 9 * ${2:-0}))
+  # As from a mouse: the first event in a menu says only that it is there.
+  pointer move $((x - 2)) "$y"
+  pointer move "$x" "$y"
+}
+# To be called before what closes the menu.
+closing() { BEFORE=$(closed); }
+closes() { # why
+  expect $((BEFORE + 1)) closed
+  [[ $(why) == "$1" ]] || fail "closed: $(why), instead of: $1"
+  expect none menu
+}
+choose() { # as `point_at_row`
+  closing
+  point_at_row "$@"
+  left
+  closes "a row is chosen"
+}
+escape() {
+  closing
+  pointer key 1
+  closes "Escape"
+}
+start() { # settings
+  rm -f "$WORK/dock.log"
+  start_dock "$1"
+  expect 1 shown
+  # One that hides has none before it comes.
+  ready() { grep -q "labels ready" "$LOG"; }
+  [[ $1 == *autoHide* ]] || eventually ready || fail "there are no labels"
+  # Until all installed apps are known menus have fewer rows.
+  rests
+}
+ends() {
+  alive || fail "the dock is gone"
+  ! grep -qwE 'red[0-9]*|r2|yellow|blue|nobody' "$LOG" || fail "a name is in the log"
+  stop_dock
+}
+saved() { # which list
+  python3 -c '
+import json, sys
+print(*(name.removesuffix(".desktop") for name in json.load(open(sys.argv[1]))[sys.argv[2]]))' \
+    "$WORK/home/muelle/config.json" "$1"
+}
+away() { pointer move $((W / 2)) $((H / 4)); }
+starts() { wc -l <"$STARTS"; }
+PINS='"pinned": ["red.desktop", "yellow.desktop"]'
+
+if wanted place; then
+  for EDGE in bottom left right; do
+    begin "$EDGE: beside the icon, and on the screen"
+    start "{$PINS, \"showRecents\": false, \"dockPosition\": \"$EDGE\"}"
+    grep -q "at $KWIN_SCALE," "$LOG" || fail "the scale is not $KWIN_SCALE"
+    open_menu 0
+    # Two rows, and what is around them, perhaps some more for whole pixels.
+    ((MW >= 150 && MH >= 62 && MH <= 66)) || fail "it is $MW x $MH"
+    ((MX >= 0 && MY >= 0 && MX + MW <= W && MY + MH <= H)) || fail "it is at $MX $MY"
+    case $EDGE in
+      bottom) ((MY + MH < H - 65 && MY + MH > H - 150 && MX < X && MX + MW > X)) ;;
+      left) ((MX > 65 && MX < 150 && MY < H / 2 - 30 && MY + MH > H / 2 - 30)) ;;
+      right) ((MX + MW < W - 65 && MX + MW > W - 150 && MY < H / 2 - 30 && MY + MH > H / 2 - 30)) ;;
+    esac || fail "it is at $MX $MY, $MW x $MH"
+    closing
+    # Away from the menu and from the dock.
+    pointer move $((W / 2)) 20
+    left
+    closes "by the compositor"
+    ends
+  done
+  EDGE=bottom
+
+  begin "an icon that still grows: where the menu of the grown one is"
+  start "{$PINS, \"showRecents\": false}"
+  over 0
+  sleep 0.8
+  open_menu 0
+  slow="$MX $MY"
+  escape
+  away
+  rests
+  before=$(menus)
+  over 0
+  right
+  expect $((before + 1)) menus
+  read -r MX MY MW MH < <(menu)
+  [[ "$MX $MY" == "$slow" ]] || fail "at $MX $MY, and with time at $slow"
+  escape
+  ends
+
+  begin "without magnification 8 from the bar, over the middle of the icon"
+  start "{$PINS, \"showRecents\": false, \"magnification\": false}"
+  open_menu 0
+  gap=$((H - 74 - MY - MH)) side=$((2 * X - 2 * MX - MW))
+  ((gap >= 7 && gap <= 9)) || fail "$gap between the menu and the bar"
+  ((side >= -3 && side <= 3)) || fail "it is at $MX, $MW wide, not over $X"
+  escape
+  ends
+fi
+
+if wanted close; then
+  opens open red
+  start "{$PINS, \"showRecents\": false}"
+
+  begin "a press and a release on the same icon"
+  over 0
+  sleep 0.15
+  pointer right-press
+  over 60
+  pointer right-release
+  sleep 0.4
+  [[ $(menus) == 0 ]] || fail "it opened"
+  pointer right-press
+  sleep 0.2
+  [[ $(menus) == 0 ]] || fail "it opened before the release"
+  pointer right-release
+  expect 1 menus
+  escape
+
+  begin "another key is not for the menu"
+  open_menu 0
+  pointer key 30
+  sleep 0.3
+  [[ $(menu) != none ]] || fail "it closed: $(why)"
+  escape
+  # The keys are for the window again.
+  expect red front
+
+  begin "a click on its own icon closes it, and does nothing else"
+  open_menu 0
+  closing
+  over 0
+  left
+  closes "a click on the dock"
+  sleep 0.5
+  [[ $(front) == red && $(names) == red ]] || fail "in front: $(front); open: $(names)"
+
+  begin "a right click on its own icon too"
+  open_menu 0
+  closing
+  before=$(menus)
+  over 0
+  right
+  closes "a click on the dock"
+  sleep 0.4
+  [[ $(menus) == "$before" ]] || fail "another one opened"
+
+  begin "a right click on another icon opens the menu of that"
+  open_menu 0
+  first=$MX
+  open_menu 60
+  ((MX > first + 30)) || fail "it is at $MX, the first one was at $first"
+
+  begin "a click on another icon only closes it"
+  closing
+  over 0
+  left
+  closes "a click on the dock"
+  sleep 0.5
+  [[ $(names) == red && $(starts) == 0 ]] || fail "something started: $(names)"
+
+  begin "a click that is not on one row does nothing"
+  open_menu 0
+  # On the line, down on one row and up on another, and with another button.
+  pointer move $((MX + 60)) $((MY + 5 + 52 + 4))
+  left
+  point_at_row 0
+  pointer press
+  point_at_row 1
+  pointer release
+  point_at_row 0
+  right
+  sleep 0.4
+  [[ $(menu) != none && $(starts) == 0 ]] || fail "it closed: $(why)"
+  [[ $(saved pinned) == "red yellow" ]] || fail "pinned: $(saved pinned)"
+
+  begin "at rest with an open menu"
+  rests
+  expect_idle
+
+  begin "the row under the pointer is another picture, and only once"
+  attached() { grep -cE -- '-> wl_surface[@#][0-9]+\.attach\(' "$WORK/dock.log"; }
+  before=$(attached)
+  point_at_row 1
+  sleep 0.3
+  [[ $(attached) == $((before + 1)) ]] || fail "$(($(attached) - before)) pictures for one row"
+  pointer move $((MX + 80)) $((MY + 18 + 26 + 3))
+  sleep 0.3
+  [[ $(attached) == $((before + 1)) ]] || fail "$(($(attached) - before)) pictures for the same row"
+  escape
+
+  begin "the dock comes to rest after it"
+  away
+  rests
+  expect_idle
+
+  begin "many menus leave nothing behind"
+  round() {
+    local _
+    for _ in {1..12}; do
+      open_menu 0
+      escape
+    done
+    away
+    rests
+  }
+  round
+  read -r old_private old_shm old_files old_threads < <(held)
+  round
+  read -r private shm files threads < <(held)
+  ((private <= old_private + 400 && shm <= old_shm && files <= old_files && threads <= old_threads)) ||
+    fail "$private $shm KiB, $files files, $threads threads; before $old_private $old_shm $old_files $old_threads"
+  ends
+  tell "close red"
+fi
+
+if wanted hide; then
+  # Where the dock takes the pointer: a hidden one only has a line at the edge.
+  is_away() {
+    python3 - "$WORK/dock.log" <<'PY'
+import re, sys
+# The blur has regions too, and labels have an empty one.
+regions, last = {}, ""
+for line in open(sys.argv[1], errors="replace"):
+    if match := re.search(r"create_region\(wl_region[@#](\d+)", line):
+        regions.pop(match[1], None)
+    elif match := re.search(r"wl_region[@#](\d+)\.add\(([^)]*)", line):
+        regions[match[1]] = match[2].replace(",", "")
+    elif match := re.search(r"set_input_region\(wl_region[@#](\d+)", line):
+        last = regions.get(match[1], last)
+sys.exit(not re.search(r" [26]$", last))
+PY
+  }
+  is_out() { ! is_away; }
+  come() {
+    pointer move "$X" $((H - 1))
+    eventually is_out || fail "it does not come"
+    sleep 0.5
+  }
+
+  begin "a dock that hides stays while its menu is open"
+  start "{$PINS, \"showRecents\": false, \"autoHide\": true}"
+  away
+  eventually is_away || fail "it does not hide"
+  come
+  open_menu 0
+  point_at_row 0
+  sleep 1.5
+  is_out || fail "it went with an open menu"
+  away
+  sleep 1.5
+  is_out || fail "it went with an open menu"
+
+  begin "and goes when the menu has closed"
+  closing
+  left
+  closes "by the compositor"
+  eventually is_away || fail "it stays"
+
+  begin "but not while the pointer is on it"
+  come
+  open_menu 0
+  escape
+  sleep 1.5
+  is_out || fail "it went under the pointer"
+  away
+  eventually is_away || fail "it stays"
+
+  begin "hidden it costs nothing"
+  rests
+  expect_idle
+  ends
+fi
+
+if wanted gone; then
+  # With a line and blue after the two pins, which are 36 further to the left.
+  opens open blue
+  X=$((W / 2 - 66))
+  start "{$PINS, \"showRecents\": false}"
+
+  begin "the app of the menu goes away"
+  open_menu 132
+  closing
+  tell "close blue"
+  # KWin also closes it, as another window gets the keyboard.
+  expect $((BEFORE + 1)) closed
+  expect none menu
+
+  begin "another app comes, and the icon moves"
+  X=$((W / 2 - 30))
+  away
+  rests
+  open_menu 0
+  closing
+  opens open blue
+  expect $((BEFORE + 1)) closed
+  expect none menu
+
+  begin "one more window of an app is nothing to the menu"
+  X=$((W / 2 - 66))
+  away
+  rests
+  open_menu 0
+  opens open blue r2
+  sleep 0.4
+  [[ $(menu) != none ]] || fail "it closed: $(why)"
+
+  begin "the dock ends with an open menu"
+  ends
+  expect none menu
+
+  begin "menus while windows come and go"
+  start "{$PINS, \"showRecents\": false}"
+  tell "cycle green 20"
+  for _ in {1..8}; do
+    over 0
+    right
+    sleep 0.05
+  done
+  sleep 1
+  alive || fail "the dock is gone"
+  pointer key 1
+  expect none menu
+
+  if command -v kscreen-doctor >/dev/null; then
+    begin "the output gets another scale"
+    away
+    rests
+    open_menu 0
+    closing
+    scale=1.25
+    [[ $KWIN_SCALE == 1 ]] || scale=1
+    isolated "${OWN_HOME[@]}" DBUS_SESSION_BUS_ADDRESS="$BUS" WAYLAND_DISPLAY="$DISPLAY_SOCKET" \
+      kscreen-doctor "output.Virtual-0.scale.$scale" >"$WORK/kscreen.log" 2>&1 || true
+    expect $((BEFORE + 1)) closed
+    expect none menu
+  else
+    echo "not tested: another scale, there is no kscreen-doctor" >&2
+  fi
+  ends
+fi
+
+if wanted rows; then
+  X=$((W / 2 - 30))
+  start "{$PINS}"
+
+  begin "Open starts an app, whose window comes to the front"
+  open_menu 0
+  choose 0
+  expect red1 front
+  [[ $(cat "$STARTS") == "red token:yes" ]] || grep -q "no activation token in time" "$LOG" ||
+    fail "started as: $(cat "$STARTS")"
+
+  begin "New Window opens one more, in front of another app"
+  opens open yellow
+  script "workspace.activeWindow = $(window yellow);"
+  expect yellow front
+  rests
+  open_menu 0
+  ((MH > 90)) || fail "an open app has $MH"
+  choose 0
+  expect red2 front
+
+  begin "Quit closes all windows of the app, also those on another desktop"
+  opens open red r2
+  script "workspace.createDesktop(1, 'two');"
+  expect 2 print "workspace.desktops.length"
+  script "$(window r2).desktops = [workspace.desktops[1]];"
+  expect "r2 red1 red2 yellow" names
+  rests
+  open_menu 0
+  choose 2 1
+  expect yellow names
+
+  begin "Keep in Dock takes a pinned app out, and is saved"
+  rests
+  open_menu 0
+  ((MH < 70)) || fail "a closed app has $MH"
+  choose 1
+  expect yellow saved pinned
+
+  begin "an open app stays when it is taken out, and is put back"
+  # It is alone.
+  X=$((W / 2))
+  away
+  rests
+  open_menu 0
+  choose 1
+  expect "" saved pinned
+  away
+  rests
+  open_menu 0
+  ((MH > 90)) || fail "an open app has $MH"
+  choose 1
+  expect yellow saved pinned
+  expect yellow names
+
+  begin "Remove from Dock takes away an app that was open last"
+  opens open blue
+  tell "close blue"
+  expect yellow names
+  # It is saved with the next change at the latest.
+  away
+  rests
+  # Yellow, a line, and blue: each half of 36 + 60 + 1.
+  X=$((W / 2 + 36))
+  open_menu 0
+  ((MH > 85 && MH < 92)) || fail "a last used app has $MH"
+  choose 2
+  expect "" saved recent
+
+  begin "a window of no app has only Quit"
+  opens open nobody
+  away
+  rests
+  open_menu 0
+  ((MH < 42)) || fail "it has $MH"
+  choose 0
+  expect yellow names
+  ends
+fi
+
+echo "$CASES cases passed"

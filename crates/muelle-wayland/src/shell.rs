@@ -66,9 +66,10 @@ use crate::{
     hover::{Hover, Pose},
     icons::{Teller, Told as IconsTold},
     label::{self, Change, Label, Labels, Shown, Tools},
+    menu::{Dismissed, Menu, Menus, Popups, Spot as MenuSpot, grab_works},
     pixels::PixelFormat,
     pointer::Pointers,
-    press::{Click, Key, Targets},
+    press::{Button, Click, Key, Targets},
     retry::Retry,
     ring::Ring,
     scale::{Fractional, Scale},
@@ -146,6 +147,7 @@ pub struct Options {
     pub labels: Box<dyn Labels>,
     pub windows: FollowWindows,
     pub click: OnClick,
+    pub menus: Box<dyn Menus>,
     pub windows_in: WindowsIn,
     pub lifts: Lifts,
     pub peeks: Peeks,
@@ -167,16 +169,16 @@ pub type OnClick = Box<dyn FnMut(&Windows, &Click) -> Option<WithToken>>;
 pub type WindowsIn = Box<dyn Fn(&Windows, Option<&str>, &mut dyn FnMut(&str, WindowId))>;
 
 /// The protocols for fractional scales, when the compositor has both.
-struct FractionalScales {
-    viewporter: WpViewporter,
+pub(crate) struct FractionalScales {
+    pub viewporter: WpViewporter,
     manager: WpFractionalScaleManagerV1,
 }
 
 /// What the dock uses of what this compositor offers.
-struct Capabilities {
-    fractional: Option<FractionalScales>,
+pub(crate) struct Capabilities {
+    pub fractional: Option<FractionalScales>,
     blur: Blur,
-    pixels: PixelFormat,
+    pub pixels: PixelFormat,
     /// For the labels; there are none without it.
     subcompositor: Option<SubcompositorState>,
 }
@@ -264,12 +266,12 @@ struct Room {
 
 /// What a buffer was drawn for.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Drawn {
-    size: (u32, u32),
+pub(crate) struct Drawn {
+    pub size: (u32, u32),
     /// At rest.
     bar: Area,
-    pose: Pose,
-    scale: Scale,
+    pub pose: Pose,
+    pub scale: Scale,
     /// Counts the calls of `Shell::redraw`.
     version: u64,
     /// And those of `Shell::rearrange`.
@@ -312,30 +314,30 @@ struct Missed {
     at: (f64, f64),
 }
 
-struct Dock {
+pub(crate) struct Dock {
     /// These three go before the surface they belong to.
     label: Option<Label>,
     effect: Option<Effect>,
     fractional: Option<Fractional>,
-    layer: LayerSurface,
+    pub layer: LayerSurface,
     /// `None` when the compositor chose the output.
     output: Option<WlOutput>,
     /// Where the surface is.
     shown_on: Option<WlOutput>,
     /// The connector name of that output, or else of the last one.
-    name: Option<String>,
+    pub name: Option<String>,
     /// The output, with its logical size, whose edge was last measured.
     measured: Option<(WlOutput, (i32, i32))>,
     /// Measures the edge again while the dock stays as it is.
     probe: Option<LayerSurface>,
     /// Where the compositor needs it to find the icons.
     anchor: Option<Anchor>,
-    placement: Placement,
+    pub placement: Placement,
     /// For which `Shell::arrangement` that is.
-    arrangement: u64,
+    pub arrangement: u64,
     phase: Phase,
     room: Room,
-    geometry: Geometry,
+    pub geometry: Geometry,
     /// What `geometry` is for.
     fitted: Room,
     /// The surface's size as last configured.
@@ -343,7 +345,7 @@ struct Dock {
     /// To be drawn, or at least committed, by `settle`.
     due: bool,
     /// What is on the surface; nothing before the first drawing.
-    drawn: Option<Drawn>,
+    pub drawn: Option<Drawn>,
     /// The items of that drawing.
     targets: Option<Targets>,
     /// The part of the buffer that this one filled.
@@ -353,8 +355,11 @@ struct Dock {
     /// Those of the dock in motion.
     ring: Option<Ring>,
     told: Told,
-    hover: Hover,
-    hide: Hide,
+    pub hover: Hover,
+    pub hide: Hide,
+    /// The menu of one of its icons is open. It stands still for that long:
+    /// `Menu::pointers` has what it is not told.
+    pub menu: bool,
     /// How deep the screen is where the dock hides, without what panels take;
     /// once known.
     depth: Option<u32>,
@@ -400,6 +405,45 @@ impl Dock {
         self.fitted = self.room;
     }
 
+    /// Where the item is on the surface as it is.
+    pub fn spot_of(&self, key: &Key) -> Option<MenuSpot> {
+        self.next_spot(&self.placement, key)
+    }
+
+    /// And where it will be with this placement, in the room there is.
+    pub fn next_spot(&self, placement: &Placement, key: &Key) -> Option<MenuSpot> {
+        let mut keys = placement.keys.iter();
+        Some(MenuSpot {
+            index: keys.position(|other| other.as_ref() == Some(key))?,
+            size: Geometry::new(placement, self.room.span, self.room.scale).size,
+            scale: self.room.scale,
+        })
+    }
+
+    /// Whether it is not to go because of a pointer.
+    fn is_kept(&self) -> bool {
+        self.hover.is_inside() || self.menu
+    }
+
+    /// A pointer has left it.
+    pub fn left(&mut self, pointer: u32) {
+        let before = self.hover.along();
+        self.hover.left(pointer);
+        self.hide.left(pointer);
+        if self.missed.is_some_and(|missed| missed.pointer == pointer) {
+            self.missed = None;
+        }
+        if self.hover.along() != before {
+            self.motion.came();
+        }
+    }
+
+    /// Whether what is on the surface is all there is to be, but for what only
+    /// time changes.
+    pub fn is_current(&self) -> bool {
+        self.is_settled() && self.room == self.fitted
+    }
+
     /// Whether it goes from one size or output to another: what is on the
     /// surface may no longer fit its items.
     fn changes(&self) -> bool {
@@ -407,7 +451,7 @@ impl Dock {
     }
 
     /// Whether what is on the surface is what the compositor has room for.
-    fn is_settled(&self) -> bool {
+    pub fn is_settled(&self) -> bool {
         let fits = |drawn: &Drawn| drawn.size == self.size;
         !self.changes() && self.drawn.as_ref().is_some_and(fits)
     }
@@ -473,7 +517,7 @@ impl Dock {
 
     /// The label for what is on the surface.
     fn label(&self, version: u64, labels: &mut dyn Labels) -> Option<Shown> {
-        if !self.hide.is_out() {
+        if !self.hide.is_out() || self.menu {
             return None;
         }
         let drawn = self.drawn.as_ref()?;
@@ -568,33 +612,41 @@ enum Hold {
 
 /// The state behind the event loop.
 pub struct Shell {
-    options: Options,
+    /// Before the docks, on whose surface it is.
+    pub(crate) menu: Option<Menu>,
+    /// The row that was clicked, for `settle`.
+    pub(crate) chosen: Option<(usize, Click)>,
+    /// The last one, if the compositor closed it.
+    pub(crate) dismissed: Option<Dismissed>,
+    /// For menus. `None` where they would not work.
+    pub(crate) xdg: Option<Popups>,
+    pub(crate) options: Options,
     connection: Connection,
     pub(crate) qh: QueueHandle<Self>,
     pub(crate) handle: LoopHandle<'static, Self>,
     registry_state: RegistryState,
     output_state: OutputState,
-    compositor: CompositorState,
+    pub(crate) compositor: CompositorState,
     layer_shell: LayerShell,
-    shm: Shm,
+    pub(crate) shm: Shm,
     pool: SlotPool,
-    capabilities: Capabilities,
+    pub(crate) capabilities: Capabilities,
     pub(crate) pointers: Pointers,
     pub(crate) windows: Windows,
     pub(crate) activation: Activation,
     frames: Frames,
     /// Set once it is known what the compositor can do; no dock before that.
     started: bool,
-    docks: Vec<Dock>,
+    pub(crate) docks: Vec<Dock>,
     retry: Retry,
     retry_timer: Option<RegistrationToken>,
     /// For `Hide::next`, and when that is.
     wake: Option<(Instant, RegistrationToken)>,
-    version: u64,
+    pub(crate) version: u64,
     /// Counts the calls of `rearrange`.
-    arrangement: u64,
+    pub(crate) arrangement: u64,
     /// Counts the calls of `relabel`.
-    label_version: u64,
+    pub(crate) label_version: u64,
     /// For `settle`.
     clicks: Vec<Click>,
     /// The places of the icons that the compositor knows.
@@ -624,7 +676,15 @@ impl Shell {
         let pool = SlotPool::new(width as usize * height as usize * 4, &shm)
             .map_err(|error| Error::Draw(error.to_string()))?;
         let registry_state = RegistryState::new(&globals);
+        let grabs = globals.contents().with_list(|globals| {
+            grab_works(globals.iter().map(|global| global.interface.as_str()))
+        });
+        let xdg = grabs.then(|| Popups::bind(&globals, &qh)).flatten();
         let mut shell = Self {
+            menu: None,
+            chosen: None,
+            dismissed: None,
+            xdg,
             version: 0,
             arrangement: 0,
             label_version: 0,
@@ -669,6 +729,9 @@ impl Shell {
         if !shell.activation.is_there() {
             shell.log("no activation tokens: new windows may open behind others");
         }
+        if shell.xdg.is_none() {
+            shell.log("no menus in this compositor yet");
+        }
         shell.started = true;
         shell.add_missing(None);
         // Before that source, so that reading from the socket counts.
@@ -701,6 +764,7 @@ impl Shell {
                 self.frames.slept();
             }
         }
+        self.menu = None;
         self.docks.clear();
         let reports = [
             self.frames.report(),
@@ -779,6 +843,10 @@ impl Shell {
         let Some(index) = self.index_of(surface) else {
             return;
         };
+        if let Some(menu) = self.menu.as_mut().filter(|menu| menu.is_on(surface)) {
+            menu.keep(pointer, Some((entered, at)));
+            return;
+        }
         let dock = &mut self.docks[index];
         // Between two sizes nobody knows which one this place is for.
         if dock.phase != Phase::Ready || dock.drawn.is_none_or(|drawn| drawn.size != dock.size) {
@@ -854,16 +922,11 @@ impl Shell {
     /// A pointer has left the surface it was on, or is gone.
     pub(crate) fn pointer_left(&mut self, pointer: u32) {
         self.frames.begin();
-        for dock in &mut self.docks {
-            let before = dock.hover.along();
-            dock.hover.left(pointer);
-            dock.hide.left(pointer);
-            if dock.missed.is_some_and(|missed| missed.pointer == pointer) {
-                dock.missed = None;
-            }
-            if dock.hover.along() != before {
-                dock.motion.came();
-            }
+        if let Some(menu) = &mut self.menu {
+            menu.keep(pointer, None);
+        }
+        for dock in self.docks.iter_mut().filter(|dock| !dock.menu) {
+            dock.left(pointer);
         }
     }
 
@@ -893,7 +956,7 @@ impl Shell {
         let covered = self.docks[index].hide.is_smart() && self.is_covered(index);
         let dock = &mut self.docks[index];
         dock.hide.cover(now, covered);
-        let kept = dock.hover.is_inside();
+        let kept = dock.is_kept();
         let rest = dock.hide.decide(now, kept, filled);
         if dock.drawn.is_none() {
             dock.hide.skip();
@@ -979,8 +1042,13 @@ impl Shell {
         Some((output, dock.geometry.spot(output, taken)))
     }
 
+    /// Whether menus work in this compositor.
+    pub const fn has_menus(&self) -> bool {
+        self.xdg.is_some()
+    }
+
     /// What the settings say, as far as the compositor lets that be done.
-    fn placement(&self, output: Option<&str>) -> Placement {
+    pub(crate) fn placement(&self, output: Option<&str>) -> Placement {
         let placement = (self.options.placement)(output);
         // A dock that knows of no windows would lie on them.
         let hides = |how: &Hiding| !how.smart || self.windows.are_told();
@@ -1202,6 +1270,7 @@ impl Shell {
             probe: None,
             anchor: None,
             hide: Hide::new(placement.hide),
+            menu: false,
             depth: None,
             asked: true,
             placement,
@@ -1315,7 +1384,7 @@ impl Shell {
         known.unwrap_or(Scale::ONE)
     }
 
-    fn index_of(&self, surface: &WlSurface) -> Option<usize> {
+    pub(crate) fn index_of(&self, surface: &WlSurface) -> Option<usize> {
         self.docks
             .iter()
             .position(|dock| dock.layer.wl_surface() == surface)
@@ -1351,7 +1420,17 @@ impl Shell {
             self.name_docks();
             self.tell_icons();
         }
+        self.choose();
         for click in std::mem::take(&mut self.clicks) {
+            if self.menu.is_some()
+                && !self.menu_lets(&click.surface, Some(&click.key), Some(click.button))
+            {
+                continue;
+            }
+            if click.button == Button::Right {
+                self.open_menu(&click);
+                continue;
+            }
             if let Some(then) = (self.options.click)(&self.windows, &click) {
                 self.with_token(&click, then);
             }
@@ -1362,6 +1441,9 @@ impl Shell {
         for peek in (self.options.peeks)() {
             self.peek(&peek);
         }
+        // Before the docks are drawn: the one it was on may have to follow.
+        self.check_menu();
+        self.draw_menu();
         for index in 0..self.docks.len() {
             if self.stopping {
                 return;
@@ -1439,7 +1521,7 @@ impl Shell {
         // A pointer may be on another place of a dock that has just changed.
         let now = Instant::now();
         for dock in &mut self.docks {
-            dock.hide.watch(now, dock.hover.is_inside());
+            dock.hide.watch(now, dock.is_kept());
         }
         self.wake_for_docks();
         for dock in &mut self.docks {
@@ -2054,6 +2136,10 @@ impl LayerShellHandler for Shell {
         // Not put back at once: an output that goes away closes its surface
         // first, and `output_destroyed` then settles it.
         if let Some(index) = self.docks.iter().position(|dock| &dock.layer == layer) {
+            // Popups have to go before what they are on.
+            if self.docks[index].menu {
+                self.close_menu("its dock is gone");
+            }
             let dock = self.docks.swap_remove(index);
             // Another one may have to tell for it.
             self.icons_due = true;
@@ -2094,6 +2180,9 @@ impl LayerShellHandler for Shell {
 
 impl CompositorHandler for Shell {
     fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, surface: &WlSurface, _: u32) {
+        if self.is_menu(surface) {
+            return self.menu_framed();
+        }
         let Some(index) = self.index_of(surface) else {
             return;
         };
@@ -2175,6 +2264,7 @@ impl OutputHandler for Shell {
 
     fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, output: WlOutput) {
         self.windows.output_gone(&output);
+        self.close_menu("a screen is gone");
         self.docks
             .retain(|dock| dock.output.as_ref() != Some(&output));
         self.icons_due = true;

@@ -13,7 +13,7 @@ use muelle_config::{Config, DockApps, DockGroup};
 use muelle_core::roster::{Group, MAX_RECENT, Roster, is_group_id, is_separator_id};
 use muelle_xdg::{AppMatcher, DesktopEntry, matcher};
 
-use crate::{label::name, launch::Command, proc::Process};
+use crate::{label::name, launch::Command, menu, proc::Process};
 
 /// Before the app ID of windows that belong to no installed app. They have a
 /// place all the same (plan-linux.md D-16), but cannot be started again.
@@ -605,6 +605,45 @@ impl Apps {
     pub fn to_start(&self, app: &str) -> Option<(Arc<str>, Option<Command>)> {
         let app = self.catalog.apps.get(app)?;
         Some((Arc::clone(&app.name), app.command.clone()))
+    }
+
+    /// All windows of an app, also those that no dock counts.
+    pub fn all_windows_of<'a>(&'a self, app: &'a str) -> impl Iterator<Item = u64> + 'a {
+        let own = self.windows.iter().filter(move |window| window.app == app);
+        own.map(|window| window.number)
+    }
+
+    /// What the menu of an app is about; `None` if it has none.
+    pub fn menu_state(&self, app: &str) -> Option<menu::State> {
+        if is_separator_id(app) || is_group_id(app) {
+            return None;
+        }
+        let known = self.catalog.apps.get(app);
+        let pinned = self.roster.is_pinned(app);
+        // Before all apps are known, the lists may still be read anew.
+        let lists = known.filter(|_| self.catalog.matcher.is_some());
+        Some(menu::State {
+            starts: known.is_some_and(|app| app.command.is_some()),
+            open: self.all_windows_of(app).next().is_some(),
+            kept: lists.map(|_| pinned),
+            recent: lists.is_some() && self.roster.recent().iter().any(|recent| recent == app),
+        })
+    }
+
+    /// Has the app in the dock for good, or only as long as it is open.
+    /// `follow` then takes what has changed.
+    pub fn keep(&mut self, app: &str, keep: bool) {
+        if keep {
+            self.roster.pin(app);
+        } else {
+            self.roster.unpin(app);
+        }
+    }
+
+    /// Takes a last used app out of the dock. `follow` then takes what has
+    /// changed.
+    pub fn forget(&mut self, app: &str) {
+        self.roster.forget_recent(app);
     }
 
     /// For each item of the dock on this output the largest that `of` knows of

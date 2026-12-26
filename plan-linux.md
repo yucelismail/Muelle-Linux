@@ -4,7 +4,7 @@
 |---|---|
 | **Document** | Plan for porting Muelle (the macOS-style dock and menu bar) to Linux |
 | **Owner** | Ismail |
-| **Plan version** | **0.3.7**, 2026-12-26 (section 0.2) |
+| **Plan version** | **0.3.8**, 2026-12-26 (section 0.2) |
 | **First written** | 2026-12-15 |
 | **Base version** | Written for Muelle 0.1.40 (Windows, commit `26c90aa`); features reviewed up to 0.1.50 and its unreleased changes on 2026-12-24 (section 9.1) |
 | **Status** | In use. Phases 0 to 2 are done, Phase 3 is in progress. What is decided is in section 0.1, what is built in section 20 |
@@ -41,7 +41,7 @@ When two parts disagree, the decision log (section 19) wins, then the phase resu
 
 | Question | Answer | Decision |
 |---|---|---|
-| Can I use it as my dock? | Not yet. It shows your pinned and open apps, with a dot for the open ones, magnifies them, and a click starts an app, brings it to the front or minimizes it. It has no menus yet, and nothing can be pinned with the mouse. No package and no release date. | Section 20 |
+| Can I use it as my dock? | Not yet. It shows your pinned and open apps, with a dot for the open ones, magnifies them, and a click starts an app, brings it to the front or minimizes it. In KDE and Hyprland a right click opens the menu of an app, which pins it and quits it; Sway has no menus yet. No package and no release date. | Section 20 |
 | X11? | No. Wayland only for the beta. | D-01 |
 | Which desktops? | KDE Plasma 6 first. Then Hyprland, Sway, niri, COSMIC and similar. | D-02 |
 | GNOME? | After the beta, through a Shell extension. A community extension may come earlier: the maintainers accepted one that was offered in [#232](https://github.com/crafter-station/Muelle/issues/232), and its pull request has not arrived yet. | D-02, D-19 |
@@ -73,6 +73,7 @@ One pull request raises it once, by its largest change, and adds a line here:
 | 0.3.5 | 2026-12-25 | In KDE the dock has KWin use Magic Lamp as long as it is there |
 | 0.3.6 | 2026-12-25 | The dock can hide by itself, always or only for a window, brought forward from Phase 4 (section 20, e) |
 | 0.3.7 | 2026-12-26 | In KDE a window goes to the icon as it is seen, also under the pointer |
+| 0.3.8 | 2026-12-26 | A right click on an app opens its menu, in KDE and Hyprland, brought forward from Phase 5 |
 | 0.3.2 | 2026-12-25 | A click starts an app; apps start as systemd services, not scopes |
 | 0.3.1 | 2026-12-24 | In KDE a window is minimized into its icon in the dock |
 | 0.3.0 | 2026-12-24 | Phase 2 done and Phase 3 in progress; a GNOME extension accepted (D-19); D-20; the files as they are now (section 8); features of Muelle up to 0.1.50 and after; version numbers for the plan |
@@ -568,7 +569,7 @@ windock/
 │  │          later: trash, user dirs, recent files, autostart
 │  ├─ muelle-wayland/                # Linux compositor layer
 │  │  ├─ src/ lib.rs shell.rs geometry.rs scale.rs canvas.rs ring.rs pixels.rs frames.rs blur.rs
-│  │  │       pointer.rs press.rs activation.rs hover.rs icons.rs label.rs retry.rs
+│  │  │       pointer.rs press.rs activation.rs hover.rs icons.rs label.rs menu.rs retry.rs
 │  │  │       windows/{mod,model,plasma,wlr}.rs
 │  │  │       later: drag and drop, windows/cosmic.rs, capture (Phase 7)
 │  │  └─ examples/                   # client, pointer and windows, for the tests
@@ -581,8 +582,8 @@ windock/
 ├─ apps/
 │  ├─ dock-linux/                    # muelle-linux binary
 │  │  ├─ src/ main.rs app.rs apps.rs worker.rs watch.rs proc.rs first.rs plate.rs palette.rs
-│  │  │       click.rs launch.rs picture.rs icon.rs + icon/ label.rs + label/ helper.rs memory.rs log.rs
-│  │  │       later: menus, drag, visibility, menubar/ (Phase 6)
+│  │  │       click.rs launch.rs picture.rs icon.rs + icon/ label.rs + label/ menu.rs + menu/ helper.rs memory.rs log.rs
+│  │  │       later: drag, visibility, menubar/ (Phase 6)
 │  │  └─ tests/ program.rs plates/    # reference pictures at 1x, 1.25x and 2x
 │  ├─ dock-gnome/                    # COMMUNITY, when its pull request arrives: GNOME Shell extension (D-19), GJS, outside the Cargo workspace
 │  └─ settings/src-tauri/src/platform/{mod.rs, windows.rs, linux.rs}   # LATER (Phase 5): split
@@ -615,6 +616,7 @@ windock/
 │  ├─ test-launch.sh                 # what a click starts
 │  ├─ test-bounce.sh                 # how often icons bounce, and until when
 │  ├─ test-hide.sh                   # when a dock that hides comes and goes
+│  ├─ test-menu.sh                   # the menu of an app, in KWin
 │  ├─ test-minimize.sh               # where KWin minimizes the windows to
 │  ├─ test-effect.sh                 # and with which animation
 │  └─ test-apps.sh                   # apps that are installed or removed, and what is saved
@@ -1981,6 +1983,23 @@ What the Genie does on Windows, KWin does itself with its effect "Magic Lamp": n
 `scripts/linux/test-effect.sh` passes in virtual KWin 6.6.7 (11 cases), and pictures taken there show the window flow into the icon. The program has 6.97 MiB (7.310 MB, 10 KB more than the goal of 7.3 MB).
 
 Not tried: a real Plasma session.
+
+#### The menu of an app (2026-12-26)
+
+A right click on an app opens its menu, on release: "Open" or "New Window", "Keep in Dock" with a check mark, "Remove from Dock" for an app that is only there because it was used last, and "Quit", which asks all windows of the app to close, also those on other desktops and outputs. Quit never forces anything. The names are those of Windows, in the 14 languages, in the language of the settings or of the session; Arabic and Persian are written from the right. A window that belongs to no installed app has only "Quit", and a group has no menu yet.
+
+- **How:** an `xdg_popup` of the dock's surface with a grab, so the compositor places it, keeps it on the screen, and closes it at a click outside (`crates/muelle-wayland/src/menu.rs`, which knows rows only by number). The grab takes the serial of the press. What the rows are, and their drawing, is in `apps/dock-linux/src/menu.rs`; the names are drawn together with those of the apps, so they are there before the first menu.
+- **Where:** 8 px from the bar, or from the icon once it has grown. In KWin a menu may not reach into the space that the dock keeps free, or it is cut.
+- **While it is open** the dock stands still and does not hide. What its pointers do meanwhile counts once the menu has closed. The menu closes when its icon gets another place, for example because an app opens.
+- **A press on the dock** only closes the menu. A right click on another icon opens the menu of that one. In Hyprland it takes a second click: the dock is not told of the first one.
+- **Escape** closes it. KWin and Hyprland give the keys to the menu but do not close it themselves, so the dock listens to the keyboard while a menu is open, and only for that key. Arrow keys come with Phase 5.
+- **Only where the grab is known to work:** in KWin and Hyprland, told by the protocols they offer. After a menu in Sway the keys can go to the wrong window, so there, and in other compositors, a right click does nothing yet. They get a menu on a layer surface of its own.
+
+`scripts/linux/test-menu.sh` passes in virtual KWin 6.6.7 (33 cases, at scales 1, 1.25, 1.5 and 2). Tried by hand in a Hyprland inside of a virtual KWin, at scales 1 and 1.5: opening, choosing, Escape, a click outside, and the token that brings a new window to the front.
+
+In a release build in virtual KWin a menu is on the screen 10 ms after the click (median of 31, at most 19 ms). With an open menu and after it there is no CPU time and there are no wake-ups. The program has 7.43 MB, 0.09 MB more than before.
+
+Not tried: a real Plasma session, two outputs, and a menu by touch.
 
 ## 21. Glossary
 

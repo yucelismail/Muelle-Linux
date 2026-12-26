@@ -16,7 +16,7 @@ use wayland_client::{
 };
 
 use crate::{
-    press::{Button, Click, Key},
+    press::{Button, Click, Pressed},
     shell::Shell,
 };
 
@@ -26,7 +26,7 @@ struct Pointer {
     number: u32,
     themed: ThemedPointer,
     /// Where each button went down, while it is.
-    pressed: [Option<(WlSurface, Key)>; Button::COUNT],
+    pressed: [Option<Pressed>; Button::COUNT],
 }
 
 pub(crate) struct Pointers {
@@ -47,7 +47,7 @@ impl Pointers {
         }
     }
 
-    fn has(&self, seat: &WlSeat) -> bool {
+    pub fn has(&self, seat: &WlSeat) -> bool {
         self.known.iter().any(|pointer| &pointer.seat == seat)
     }
 
@@ -94,12 +94,44 @@ impl Shell {
         &mut self,
         number: u32,
         button: Button,
-        on: Option<(WlSurface, Key)>,
-    ) -> Option<(WlSeat, (WlSurface, Key))> {
+        on: Option<Pressed>,
+    ) -> Option<(WlSeat, Pressed)> {
         let mut known = self.pointers.known.iter_mut();
         let pointer = known.find(|pointer| pointer.number == number)?;
         let before = std::mem::replace(&mut pointer.pressed[button as usize], on)?;
         Some((pointer.seat.clone(), before))
+    }
+
+    fn on_menu(&mut self, event: &PointerEvent, number: u32) {
+        const LEFT: Option<Button> = Some(Button::Left);
+        match event.kind {
+            // Its place is not yet the pointer's in Hyprland.
+            PointerEventKind::Enter { .. } | PointerEventKind::Axis { .. } => {}
+            PointerEventKind::Motion { .. } => self.menu_pointed(event.position),
+            PointerEventKind::Leave { .. } => self.menu_left(),
+            PointerEventKind::Press { button, .. } => {
+                if Button::from_code(button) == LEFT {
+                    self.menu_pressed();
+                }
+            }
+            PointerEventKind::Release { button, serial, .. } => {
+                // It may have gone down on a dock.
+                self.button_up(number, button);
+                let known = &self.pointers.known;
+                let pointer = known.iter().find(|pointer| pointer.number == number);
+                let seat = pointer.map(|pointer| pointer.seat.clone());
+                if let Some(seat) = seat.filter(|_| Button::from_code(button) == LEFT) {
+                    self.menu_released(seat, event.position, serial);
+                }
+            }
+        }
+    }
+
+    /// The pointer of this seat is gone.
+    fn close_menu_of(&mut self, seat: &WlSeat) {
+        if self.menu.as_ref().is_some_and(|menu| &menu.seat == seat) {
+            self.close_menu("its pointer is gone");
+        }
     }
 }
 
@@ -130,6 +162,10 @@ impl PointerHandler for Shell {
             self.log(&failure);
         }
         for event in events {
+            if self.is_menu(&event.surface) {
+                self.on_menu(event, number);
+                continue;
+            }
             match event.kind {
                 PointerEventKind::Enter { .. } => {
                     self.pointer_at(&event.surface, number, true, event.position);
@@ -140,29 +176,42 @@ impl PointerHandler for Shell {
                 PointerEventKind::Leave { .. } => {
                     self.press(number, Button::Left, None);
                     self.press(number, Button::Middle, None);
+                    self.press(number, Button::Right, None);
                     self.pointer_left(number);
                 }
-                PointerEventKind::Press { button, .. } => {
+                PointerEventKind::Press { button, serial, .. } => {
                     self.button_down(&event.surface, number, button);
-                    let Some(button) = Button::from_code(button) else {
+                    let button = Button::from_code(button);
+                    let key = self.key_at(&event.surface, event.position);
+                    let counts = self.menu_lets(&event.surface, key.as_ref(), button);
+                    let Some(button) = button else {
                         continue;
                     };
-                    let key = self.key_at(&event.surface, event.position);
-                    self.press(number, button, key.map(|key| (event.surface.clone(), key)));
+                    let pressed = key.filter(|_| counts).map(|key| Pressed {
+                        surface: event.surface.clone(),
+                        key,
+                        serial,
+                    });
+                    self.press(number, button, pressed);
                 }
                 PointerEventKind::Release { button, serial, .. } => {
                     self.button_up(number, button);
                     let Some(button) = Button::from_code(button) else {
                         continue;
                     };
-                    let Some((seat, (surface, key))) = self.press(number, button, None) else {
+                    let Some((seat, pressed)) = self.press(number, button, None) else {
                         continue;
                     };
                     // As long as the button is down, all is told to the
                     // surface where that was, wherever the pointer is.
+                    let Pressed { surface, key, .. } = pressed;
                     if surface == event.surface
                         && self.key_at(&surface, event.position).as_ref() == Some(&key)
                     {
+                        let serial = match button {
+                            Button::Right => pressed.serial,
+                            Button::Left | Button::Middle => serial,
+                        };
                         self.clicked(Click {
                             key,
                             button,
@@ -208,6 +257,7 @@ impl SeatHandler for Shell {
         if capability == Capability::Pointer
             && let Some(number) = self.pointers.remove(&seat)
         {
+            self.close_menu_of(&seat);
             // It may be gone without having left.
             self.pointer_left(number);
         }
@@ -215,6 +265,7 @@ impl SeatHandler for Shell {
 
     fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, seat: WlSeat) {
         if let Some(number) = self.pointers.remove(&seat) {
+            self.close_menu_of(&seat);
             self.pointer_left(number);
         }
     }
