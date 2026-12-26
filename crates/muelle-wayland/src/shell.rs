@@ -1470,8 +1470,10 @@ impl Shell {
         let docks = self.docks.iter().map(|dock| Teller {
             surface: dock.layer.wl_surface().id(),
             output: dock.name.clone(),
-            icons: match &dock.targets {
-                Some(targets) if dock.is_settled() => Some(targets.icons()),
+            icons: match (&dock.targets, &dock.drawn) {
+                (Some(targets), Some(drawn)) if dock.is_settled() => {
+                    Some(targets.icons(drawn.pose))
+                }
                 _ => None,
             },
         });
@@ -1673,7 +1675,9 @@ impl Shell {
         let drawn = Drawn {
             size: dock.size,
             bar: dock.geometry.bar(dock.size),
-            pose: dock.hover.pose(),
+            // Magnification stands still while the dock is away. Its icons are
+            // told of at rest then, where a window finds them.
+            pose: if away { Pose::REST } else { dock.hover.pose() },
             // Not a newer one: `settle` first finds the size for that.
             scale: dock.fitted.scale,
             version: *version,
@@ -1855,6 +1859,9 @@ impl Shell {
             dock.targets = Some(Targets::new(&dock.geometry, keys, drawn.size));
             *icons_due = true;
         }
+        // KWin looks anew with each frame of its animation: the window goes to
+        // the icon that is seen, also while that grows or shrinks.
+        *icons_due |= matches!(&dock.drawn, Some(last) if last.pose != drawn.pose);
         dock.drawn = Some(drawn);
         dock.painted = painted;
         // With the dock as it now is, and in the same frame.

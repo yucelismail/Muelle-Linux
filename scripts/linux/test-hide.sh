@@ -270,6 +270,18 @@ if [[ $KIND == kwin ]]; then
     stays_away
     script "find('blue').fullScreen = false;"
     stays_away
+    begin "peek: after magnification it tells where its icons rest"
+    at_rest=$(icon)
+    [[ $at_rest == *" 48 48" ]] || fail "the icon is at $at_rest"
+    read -r x y _ <<<"$at_rest"
+    pointer move $((x + 24)) $((H - 1))
+    comes_back
+    pointer move $((x + 24)) $((y + 24))
+    is_magnified() { [[ $(icon) != *" 48 48" && $(icon) != none ]]; }
+    eventually is_magnified || fail "the icon is not magnified: $(icon)"
+    pointer move 640 200
+    goes_away
+    expect "$at_rest" icon
     begin "peek: a window that leaves the full screen for the dock"
     script "find('blue').fullScreen = true; workspace.activeWindow = find('blue');"
     stays_away

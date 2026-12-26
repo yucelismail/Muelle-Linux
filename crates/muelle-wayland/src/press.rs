@@ -69,15 +69,15 @@ impl Targets {
         }
     }
 
-    /// The items that have a key, and where their icons are on the surface at
-    /// rest, in logical pixels. Only what is on it: the compositor may have made
-    /// it smaller than asked for.
-    pub fn icons(&self) -> Vec<(&Key, Area)> {
-        let placed = placed(&self.geometry, self.size, Scale::ONE, Pose::REST);
+    /// The items that have a key, and where their icons are on the surface in
+    /// this pose, in logical pixels. Only what is on it: the compositor may have
+    /// made it smaller than asked for.
+    pub fn icons(&self, pose: Pose) -> Vec<(&Key, Area)> {
+        let placed = placed(&self.geometry, self.size, Scale::ONE, pose);
         let icons = self.keys.iter().zip(placed.items);
         let within = |from: f32, length: f32, most: u32| {
-            let end = ((from + length).max(0.0) as u32).min(most);
-            let from = from.max(0.0) as u32;
+            let end = ((from + length).round().max(0.0) as u32).min(most);
+            let from = from.round().max(0.0) as u32;
             Some((from, end.checked_sub(from).filter(|&length| length > 0)?))
         };
         let icons = icons.filter_map(|(key, (_, rect))| {
@@ -174,7 +174,7 @@ mod tests {
     fn icons_are_told_where_they_rest_on_the_surface() {
         for edge in [DockEdge::Bottom, DockEdge::Left, DockEdge::Right] {
             let targets = targets(edge);
-            let icons = targets.icons();
+            let icons = targets.icons(Pose::REST);
             let keys: Vec<&str> = icons.iter().map(|(key, _)| &***key).collect();
             assert_eq!(keys, ["a", "c"], "{edge:?}");
             for (key, icon) in icons {
@@ -187,13 +187,38 @@ mod tests {
         }
     }
 
+    /// A window is minimized into the icon that is seen, also under the pointer.
+    #[test]
+    fn a_magnified_icon_is_told_where_it_is_drawn() {
+        for edge in [DockEdge::Bottom, DockEdge::Left, DockEdge::Right] {
+            let targets = targets(edge);
+            let pose = Pose {
+                cursor: 33.0,
+                amount: 1.0,
+            };
+            let drawn = placed(&targets.geometry, targets.size, Scale::ONE, pose).items;
+            let (told, rest) = (targets.icons(pose), targets.icons(Pose::REST));
+            assert_eq!(told.len(), 2, "{edge:?}");
+            for ((key, icon), index) in told.iter().zip([0, 3]) {
+                let rect = drawn[index].1;
+                let near = |told: u32, drawn: f32| (told as f32 - drawn).abs() <= 0.5;
+                assert!(near(icon.x, rect.x), "{key}, {edge:?}: {icon:?}, {rect:?}");
+                assert!(near(icon.y, rect.y), "{key}, {edge:?}: {icon:?}, {rect:?}");
+                assert!(near(icon.x + icon.width, rect.x + rect.width), "{edge:?}");
+                assert!(near(icon.y + icon.height, rect.y + rect.height), "{edge:?}");
+            }
+            assert_eq!((rest[0].1.width, rest[0].1.height), (48, 48), "{edge:?}");
+            assert!(told[0].1.width > 70 && told[0].1.height > 70, "{edge:?}");
+        }
+    }
+
     #[test]
     fn icons_beyond_a_surface_that_is_too_small_are_cut_or_left_out() {
         for edge in [DockEdge::Bottom, DockEdge::Left, DockEdge::Right] {
             let whole = targets(edge);
             for size in [(20, 400), (400, 20), (60, 60), (1, 1)] {
                 let targets = Targets::new(&whole.geometry, &whole.keys, size);
-                for (_, icon) in targets.icons() {
+                for (_, icon) in targets.icons(Pose::REST) {
                     assert!(icon.width > 0 && icon.x + icon.width <= size.0, "{icon:?}");
                     assert!(
                         icon.height > 0 && icon.y + icon.height <= size.1,

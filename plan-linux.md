@@ -4,7 +4,7 @@
 |---|---|
 | **Document** | Plan for porting Muelle (the macOS-style dock and menu bar) to Linux |
 | **Owner** | Ismail |
-| **Plan version** | **0.3.6**, 2026-12-25 (section 0.2) |
+| **Plan version** | **0.3.7**, 2026-12-26 (section 0.2) |
 | **First written** | 2026-12-15 |
 | **Base version** | Written for Muelle 0.1.40 (Windows, commit `26c90aa`); features reviewed up to 0.1.50 and its unreleased changes on 2026-12-24 (section 9.1) |
 | **Status** | In use. Phases 0 to 2 are done, Phase 3 is in progress. What is decided is in section 0.1, what is built in section 20 |
@@ -72,6 +72,7 @@ One pull request raises it once, by its largest change, and adds a line here:
 | 0.3.4 | 2026-12-25 | Icons bounce, and a red dot asks for attention |
 | 0.3.5 | 2026-12-25 | In KDE the dock has KWin use Magic Lamp as long as it is there |
 | 0.3.6 | 2026-12-25 | The dock can hide by itself, always or only for a window, brought forward from Phase 4 (section 20, e) |
+| 0.3.7 | 2026-12-26 | In KDE a window goes to the icon as it is seen, also under the pointer |
 | 0.3.2 | 2026-12-25 | A click starts an app; apps start as systemd services, not scopes |
 | 0.3.1 | 2026-12-24 | In KDE a window is minimized into its icon in the dock |
 | 0.3.0 | 2026-12-24 | Phase 2 done and Phase 3 in progress; a GNOME extension accepted (D-19); D-20; the files as they are now (section 8); features of Muelle up to 0.1.50 and after; version numbers for the plan |
@@ -1915,24 +1916,24 @@ Not tried: Hyprland, and a real Plasma session.
 
 #### Where a window minimizes to (2026-12-24)
 
-KWin animates a window into the icon that a panel names for it (`set_minimized_geometry`), whoever minimizes it. The dock names the resting place of the app's icon, in logical pixels of its surface. Sway and Hyprland cannot minimize, so nothing is sent there.
+KWin animates a window into the icon that a panel names for it (`set_minimized_geometry`), whoever minimizes it. The dock names the place of the app's icon as it is drawn, magnified or not, in logical pixels of its surface. Sway and Hyprland cannot minimize, so nothing is sent there.
 
 - **Several docks:** KWin 6.6.7 does not look at outputs. Of all surfaces with a place for a window it takes the one whose upper left corner is nearest to that of the window. Seen in virtual KWin with two outputs side by side: a window at the right of the first one got the dock of the second, and with docks on the left edge this begins in the middle of the screen. So only the dock on the window's output names a place. If there is none, all docks that show the window do, and KWin chooses.
-- **When:** after news of windows other than titles, after a dock is drawn anew, though not for each frame of magnification, and once a change of its size is over. Only what differs from what KWin knows is sent, so magnification and a new title send nothing. A dock that is changing its size or output keeps the places it has named for the windows it still shows, and names the new ones when it is done. The place is taken back when the window is no longer shown in that dock.
+- **When:** after news of windows other than titles, after a dock is drawn anew, with each frame of magnification, and once a change of its size is over. Only what differs from what KWin knows is sent, so a new title or a slide sends nothing. While a dock is hidden it names the resting places. A dock that is changing its size or output keeps the places it has named for the windows it still shows, and names the new ones when it is done. The place is taken back when the window is no longer shown in that dock.
 - **Groups** name no place yet, as a click on one does nothing yet.
 
-**Beside Plasma's own panel (2026-12-25).** In a real Plasma session windows on the left went into the panel: it names places too, and its corner is the corner of the screen, while the dock begins in the middle of the edge. A dock at the bottom or on the right therefore has a second surface, `muelle-anchor`, that begins at the left end of the output and names the same places (`crates/muelle-wayland/src/anchor.rs`). It has no buffer, so it is not seen, takes no input and costs no memory for pixels. KWin places panels in the order in which they came, those across the whole width first; the anchor is on the same side as the dock and right after it, so that it is always against the dock. For that it reserves one pixel, which a margin of -1 takes back. When the output or the dock changes, the same surface gets another size: a new one would come after panels that are younger than the dock.
+**Beside Plasma's own panel (2026-12-25).** In a real Plasma session windows on the left went into the panel: it names places too, and its corner is the corner of the screen, while the dock begins in the middle of the edge. A dock at the bottom or on the right therefore has a second surface, `muelle-anchor`, that begins at the left end of the output and names the same places (`crates/muelle-wayland/src/anchor.rs`). At the bottom it begins at least as high as the dock's surface, because no place can be named above its corner. It has no buffer, so it is not seen, takes no input and costs no memory for pixels. KWin places panels in the order in which they came, those across the whole width first; the anchor is on the same side as the dock and right after it, so that it is always against the dock. For that it reserves one pixel, which a margin of -1 takes back. When the output or the dock changes, the same surface gets another size: a new one would come after panels that are younger than the dock.
 
 - **Checked** in virtual KWin 6.6.7 with the real `plasmashell`: with the dock at the bottom, windows in five places all go into the dock; before, three of the five went into the panel.
 - **Left as it is:** with the dock on a side and a panel at the bottom, small windows low on the left still go into the panel. The protocol takes no place above or left of a surface's corner, so the anchor cannot begin lower than the icons. A panel at the top is not looked at. Hiding Plasma's panel (D-11) ends both.
 
-`scripts/linux/test-minimize.sh` asks KWin itself where it believes the icons to be, and passes in virtual KWin 6.6.7 (23 cases, at scales 1, 1.25, 1.5 and 2, with two outputs).
+`scripts/linux/test-minimize.sh` asks KWin itself where it believes the icons to be, and passes in virtual KWin 6.6.7 (25 cases, at scales 1, 1.25, 1.5 and 2, with two outputs).
 
 Measured with 30 windows for 30 s of rest: no CPU time and no wake-ups, in Sway (`measure.sh`) and in virtual KWin with two docks. The program has 6.71 MiB.
 
 By hand in the same KWin, an output was turned off and on again, with one dock and with a dock on each: the icon was in the dock that was left.
 
-Not tried: how the animation looks, in a real Plasma session.
+**Under the pointer (2026-12-26).** Until then the dock named the resting place also while the icon was magnified. In a real Plasma session windows ended beside the icon and behind it: 32 to 48 px to the left for a small window, and 28 px below the icon's upper side. Now they end at its side, within 1 px, at the bottom, left and right. KWin reads the place with each frame of Magic Lamp, so the window follows an icon that shrinks because the pointer leaves. Seen in virtual KWin with the animation slowed down, and by eye in a real Plasma 6.6.7 session, with the dock at the bottom and on the right.
 
 #### A click starts an app (2026-12-25)
 
