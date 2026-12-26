@@ -89,7 +89,7 @@ pub fn command(argument: &str) -> Command {
 
 fn bare(program: &str) -> Command {
     let mut command = Command::new(program);
-    command.env_clear().current_dir("/");
+    command.env_clear().current_dir("/").stdin(Stdio::null());
     command
 }
 
@@ -124,10 +124,7 @@ pub fn collect(
             Ok(left.min(GLANCE))
         }
     };
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+    command.stdout(Stdio::piped()).stderr(Stdio::null());
     let mut running = Running(command.spawn()?);
     let mut output = running.0.stdout.take().ok_or(Failure::Output)?;
     let mut bytes = Vec::new();

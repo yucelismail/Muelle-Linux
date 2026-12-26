@@ -61,6 +61,20 @@ pub struct Click {
     pub(crate) serial: u32,
 }
 
+impl Click {
+    /// The same with the left button on another item.
+    pub fn on(&self, key: Key) -> Self {
+        Self {
+            key,
+            button: Button::Left,
+            output: self.output.clone(),
+            seat: self.seat.clone(),
+            surface: self.surface.clone(),
+            serial: self.serial,
+        }
+    }
+}
+
 /// The items of one drawing.
 #[derive(Debug)]
 pub(crate) struct Targets {

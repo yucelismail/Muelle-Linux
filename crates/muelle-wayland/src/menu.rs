@@ -114,6 +114,10 @@ pub trait Menus {
     /// The menu for this click; `None` if there is none for what it is on.
     fn open(&mut self, windows: &Windows, click: &Click, scale: u32) -> Option<MenuLayout>;
 
+    /// The menu that is open can only be this high, or again as high as it was
+    /// to be. Where its rows are then.
+    fn fit(&mut self, height: u32) -> Option<MenuLayout>;
+
     /// Asked again after `Shell::relabel` and `Shell::redraw`.
     fn draw(&mut self, canvas: MenuCanvas<'_>);
 
@@ -663,7 +667,17 @@ impl PopupHandler for Shell {
                 Ok(given) if given > 0 => given.min(wanted),
                 _ => wanted,
             };
-            menu.size = Some((fits(configure.width, width), fits(configure.height, height)));
+            let size = (fits(configure.width, width), fits(configure.height, height));
+            let before = menu.size.map_or(height, |size| size.1);
+            menu.size = Some(size);
+            if size.1 != before
+                && let Some(layout) = self.options.menus.fit(size.1)
+            {
+                // The size stays the one that was asked for.
+                menu.layout.rows = layout.rows;
+                menu.highlighted = None;
+                menu.pressed = None;
+            }
             // It is to be answered with a drawing, also of the same size.
             menu.drawn = None;
         }

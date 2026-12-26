@@ -630,6 +630,25 @@ impl Apps {
         })
     }
 
+    /// The apps of a group that are installed, and their names. `None` if it is
+    /// no group, or not all apps are known yet: the lists may still be read
+    /// anew.
+    pub fn members(&self, group: &str) -> Option<Vec<(Arc<str>, Arc<str>)>> {
+        let group = self.roster.group(group)?;
+        self.catalog.matcher.as_ref()?;
+        let known = |id: &String| {
+            let app = self.catalog.apps.get(id.as_str())?;
+            Some((id.as_str().into(), Arc::clone(&app.name)))
+        };
+        Some(group.apps.iter().filter_map(known).collect())
+    }
+
+    /// Has the apps of a group in its place. `follow` then takes what has
+    /// changed.
+    pub fn dissolve(&mut self, group: &str) {
+        self.roster.dissolve(group);
+    }
+
     /// Has the app in the dock for good, or only as long as it is open.
     /// `follow` then takes what has changed.
     pub fn keep(&mut self, app: &str, keep: bool) {

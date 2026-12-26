@@ -14,6 +14,22 @@ pub fn shown(name: &str, id: &str) -> String {
     clean(id.strip_suffix(".desktop").unwrap_or(id))
 }
 
+/// The title of a window on one line of at most this many letters; `None` if
+/// nothing of it can be seen.
+pub fn title(title: &str, most: usize) -> Option<String> {
+    let title = clean(title);
+    if !is_visible(&title) {
+        return None;
+    }
+    let Some((cut, _)) = title.char_indices().nth(most - 1) else {
+        return Some(title);
+    };
+    if title[cut..].chars().nth(1).is_none() {
+        return Some(title);
+    }
+    Some(format!("{}…", title[..cut].trim_end()))
+}
+
 fn clean(text: &str) -> String {
     let mut clean = String::new();
     for c in text.chars().take(LONGEST) {
@@ -54,6 +70,15 @@ fn is_visible(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_title_is_shortened() {
+        assert_eq!(title("abcd", 4).as_deref(), Some("abcd"));
+        assert_eq!(title("abcde", 4).as_deref(), Some("abc…"));
+        assert_eq!(title("ab\ncde", 4).as_deref(), Some("ab…"));
+        assert_eq!(title("مرحبا", 4).as_deref(), Some("مرح…"));
+        assert_eq!(title(" \u{200D}\n", 4), None);
+    }
 
     #[test]
     fn a_usual_name_stays_as_it_is() {
