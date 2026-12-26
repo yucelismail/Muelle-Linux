@@ -45,3 +45,4 @@ pub mod tracker;
 pub mod updates;
 pub mod watch;
 pub mod winkey;
+pub mod worker_job;
