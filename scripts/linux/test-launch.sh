@@ -39,10 +39,13 @@ cat >"$PROGRAM" <<APP
 printf '%s in %s,' "\$1" "\$PWD" >"$WORK/line.\$\$"
 printf ' <%s>' "\${@:2}" >>"$WORK/line.\$\$"
 echo " token:\${XDG_ACTIVATION_TOKEN:+yes} old:\${DESKTOP_STARTUP_ID:+yes}" >>"$WORK/line.\$\$"
+# Before the start is counted: the test goes on as soon as it is.
+single=
+[[ ! -e "$WORK/single" ]] || single=yes
 cat "$WORK/line.\$\$" >>"$STARTS"
 count=\$(wc -l <"$STARTS")
 sleep "\$(cat "$WORK/delay")"
-[[ ! -e "$WORK/single" ]] || exit 0
+[[ -z \$single ]] || exit 0
 exec "$CLIENT" "\$1" "\$1\$count"
 APP
 chmod +x "$PROGRAM"
