@@ -15,6 +15,7 @@ use std::{
 use muelle_core::{frame::DockEdge, layout::Rect};
 use smithay_client_toolkit::{
     compositor::FrameCallbackData,
+    compositor::{CompositorState, Region},
     dispatch2::Dispatch2,
     error::GlobalError,
     globals::{GlobalData, ProvidesBoundGlobal},
@@ -51,19 +52,16 @@ use wayland_client::{
 
 use crate::{
     activation::WithToken,
+    blur::{Effect, rounded},
     canvas::{Area, PixelOrder, placed},
     catch::{Catches, screen_around},
-    pixels::PixelFormat,
     press::{Button, Click, Key},
     scale::Scale,
-    shell::Shell,
+    shadow::{Shadow, rows_of},
+    shell::{Capabilities, Shell},
     windows::Windows,
 };
 
-/// Space between an icon and its menu, in logical pixels: that of the labels.
-/// Or from the bar, as long as that is larger: where windows may not be,
-/// KWin cuts a menu.
-const GAP: i32 = 8;
 /// As with labels: one on the screen, one on its way there, one to draw into.
 const MOST_BUFFERS: usize = 3;
 /// Escape in `linux/input-event-codes.h`. This key is the same on every
@@ -79,18 +77,39 @@ pub struct MenuLayout {
     pub size: (u32, u32),
     /// From top to bottom, each from its first line to the one after its last.
     pub rows: Vec<Range<u32>>,
+    /// The same from left to right, for rows that are not as wide as the menu.
+    /// What is between those is no part of it.
+    pub columns: Option<Vec<Range<u32>>>,
+    /// Between the icon and it.
+    pub gap: u32,
+    /// What is to be above the middle of the icon, from the left, unless that
+    /// is its own middle.
+    pub center: Option<u32>,
+    /// Room around it for its shadow: at both sides, above and below.
+    pub shadow: (u32, u32, u32),
 }
 
 impl MenuLayout {
+    /// The surface of a menu that has this size.
+    const fn with_shadow(&self, (width, height): (u32, u32)) -> (u32, u32) {
+        let (sides, above, below) = self.shadow;
+        (width + 2 * sides, height + above + below)
+    }
+
     /// The row at this place of a menu that has this size now.
     fn row_at(&self, size: (u32, u32), (x, y): (f64, f64)) -> Option<usize> {
         // Hyprland also tells of places outside.
         if x < 0.0 || y < 0.0 || x >= f64::from(size.0) || y >= f64::from(size.1) {
             return None;
         }
-        self.rows
-            .iter()
-            .position(|row| (f64::from(row.start)..f64::from(row.end)).contains(&y))
+        let is_in =
+            |range: &Range<u32>, at| (f64::from(range.start)..f64::from(range.end)).contains(&at);
+        let columns = self.columns.as_ref();
+        // The last one is drawn above the others.
+        (0..self.rows.len()).rfind(|&index| {
+            let column = columns.and_then(|columns| columns.get(index));
+            is_in(&self.rows[index], y) && column.is_none_or(|column| is_in(column, x))
+        })
     }
 }
 
@@ -100,11 +119,41 @@ pub struct MenuCanvas<'a> {
     pub pixels: &'a mut [u8],
     pub width: u32,
     pub height: u32,
+    /// The menu itself. What is around it is only shown below it.
+    pub plate: Area,
     /// The row under the pointer.
     pub highlighted: Option<usize>,
     /// In 120ths.
     pub scale: u32,
     pub order: PixelOrder,
+    /// Whether the compositor can blur what is behind it.
+    pub blur: bool,
+}
+
+/// Where a menu is about to open.
+#[derive(Clone, Copy, Debug)]
+pub struct MenuPlace {
+    /// The edge of the screen that the dock is on.
+    pub edge: DockEdge,
+    /// From the icon to the other side of the screen, and how much there is
+    /// along the dock: width and height, in logical pixels.
+    pub room: (u32, u32),
+    /// The side of an icon at rest.
+    pub icon: u32,
+    /// In 120ths.
+    pub scale: u32,
+}
+
+/// How a menu was drawn.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MenuDrawn {
+    /// Those of `MenuLayout`, as they are now: a name may turn out to be wider.
+    pub columns: Option<Vec<Range<u32>>>,
+    /// The radius of its corners, in pixels, if what is behind it is to be
+    /// blurred, which takes `MenuCanvas::blur`.
+    pub blurred: Option<f32>,
+    /// It is to be drawn again for the next frame.
+    pub moves: bool,
 }
 
 /// What follows from a chosen row.
@@ -120,14 +169,17 @@ pub struct Chosen {
 /// Whoever knows what the menus are for. There is one at a time.
 pub trait Menus {
     /// The menu for this click; `None` if there is none for what it is on.
-    fn open(&mut self, windows: &Windows, click: &Click, scale: u32) -> Option<MenuLayout>;
+    fn open(&mut self, windows: &Windows, click: &Click, place: &MenuPlace) -> Option<MenuLayout>;
 
     /// The menu that is open can only be this high, or again as high as it was
     /// to be. Where its rows are then.
     fn fit(&mut self, height: u32) -> Option<MenuLayout>;
 
+    /// Whether the left button opens the menu of this item, too.
+    fn opens_at_once(&self, key: &str) -> bool;
+
     /// Asked again after `Shell::relabel` and `Shell::redraw`.
-    fn draw(&mut self, canvas: MenuCanvas<'_>);
+    fn draw(&mut self, canvas: MenuCanvas<'_>) -> MenuDrawn;
 
     /// `click` is the one on the row, for the item whose menu it is.
     fn choose(&mut self, windows: &Windows, row: usize, click: &Click) -> Chosen;
@@ -211,6 +263,12 @@ pub(crate) struct Spot {
 type LastWord = Option<(bool, (f64, f64))>;
 
 pub(crate) struct Menu {
+    /// `None` without subsurfaces.
+    shadow: Option<Shadow>,
+    /// What blurs behind it.
+    effect: Option<Effect>,
+    /// For which size, radius and `Shell::version` the two are.
+    around: Option<((u32, u32), Option<f32>, u64)>,
     /// With fractional scales.
     viewport: Option<WpViewport>,
     /// Without a grab.
@@ -231,6 +289,8 @@ pub(crate) struct Menu {
     /// The compositor will say when the next frame may come.
     waiting: bool,
     drawn: Option<Picture>,
+    /// The last picture was not the last one of what it shows.
+    moves: bool,
     highlighted: Option<usize>,
     /// The row on which the left button went down.
     pressed: Option<usize>,
@@ -284,37 +344,95 @@ impl Menu {
     fn draw(
         &mut self,
         picture: Picture,
-        format: PixelFormat,
         menus: &mut dyn Menus,
+        capabilities: &Capabilities,
+        compositor: &CompositorState,
         qh: &QueueHandle<Shell>,
     ) -> Result<bool, String> {
-        let scale = self.spot.scale;
+        let (scale, format) = (self.spot.scale, capabilities.pixels);
+        let whole = self.layout.with_shadow(picture.size);
         let (width, height) = scale
-            .buffer(picture.size)
+            .buffer(whole)
             .ok_or_else(|| format!("a menu of {:?}", picture.size))?;
         self.buffers
             .retain(|buffer| buffer.slot().has_active_buffers());
         if self.buffers.len() >= MOST_BUFFERS {
             return Ok(false);
         }
-        let (columns, rows) = (width.cast_signed(), height.cast_signed());
-        let (buffer, pixels) = self
-            .pool
-            .create_buffer(columns, rows, columns * 4, format.shm())
-            .map_err(|error| error.to_string())?;
-        menus.draw(MenuCanvas {
-            pixels,
+        let (sides, above, _) = self.layout.shadow;
+        let plate = Area {
+            x: scale.pixels(sides),
+            y: scale.pixels(above),
+            width: scale.pixels(picture.size.0),
+            height: scale.pixels(picture.size.1),
+        };
+        let mut all = vec![0; width as usize * height as usize * 4];
+        let MenuDrawn {
+            columns: now,
+            blurred: radius,
+            moves,
+        } = menus.draw(MenuCanvas {
+            pixels: &mut all,
             width,
             height,
+            plate,
             highlighted: picture.highlighted,
             scale: scale.in_120ths(),
             order: format.order(),
+            blur: capabilities.blur.protocol().is_some(),
         });
+        if now.is_some() && self.layout.columns != now {
+            self.layout.columns = now;
+            self.around = None;
+        }
+        let (columns, rows) = (plate.width.cast_signed(), plate.height.cast_signed());
+        let (buffer, own) = self
+            .pool
+            .create_buffer(columns, rows, columns * 4, format.shm())
+            .map_err(|error| error.to_string())?;
+        let lines = own.chunks_exact_mut(plate.width as usize * 4);
+        for (line, row) in lines.zip(rows_of(plate, width)) {
+            line.copy_from_slice(&all[row]);
+        }
         let surface = self.popup.wl_surface();
-        match &self.viewport {
-            Some(viewport) => {
-                viewport.set_destination(picture.size.0.cast_signed(), picture.size.1.cast_signed())
+        let (wide, high) = (picture.size.0.cast_signed(), picture.size.1.cast_signed());
+        let around = Some((picture.size, radius, picture.version));
+        // Only gone once the commit below has replaced it.
+        let mut _replaced = None;
+        if let Some(shadow) = &mut self.shadow
+            && (self.around != around || moves || self.moves)
+        {
+            let place = ((-sides.cast_signed(), -above.cast_signed()), whole);
+            shadow.show(&mut self.pool, (&all, plate), place, scale, format.shm())?;
+            // Otherwise the shadow would count, too.
+            let xdg = self.popup.xdg_surface();
+            xdg.set_window_geometry(0, 0, wide, high);
+        }
+        if self.around != around {
+            if let Some(columns) = &self.layout.columns {
+                // A click between the rows is one beside the menu.
+                let region = Region::new(compositor).map_err(|error| error.to_string())?;
+                let end = |range: &Range<u32>| (range.end - range.start).cast_signed();
+                for (row, column) in self.layout.rows.iter().zip(columns) {
+                    let (x, y) = (column.start.cast_signed(), row.start.cast_signed());
+                    region.add(x, y, end(column), end(row));
+                }
+                surface.set_input_region(Some(region.wl_region()));
             }
+            let own = Area {
+                x: 0,
+                y: 0,
+                ..plate
+            };
+            let boxes = radius.map_or_else(Vec::new, |radius| rounded(own, radius, scale));
+            _replaced = capabilities
+                .blur
+                .apply(&mut self.effect, surface, &boxes, compositor, qh)
+                .map_err(|error| error.to_string())?;
+            self.around = around;
+        }
+        match &self.viewport {
+            Some(viewport) => viewport.set_destination(wide, high),
             None => surface.set_buffer_scale(scale.whole()),
         }
         buffer
@@ -324,6 +442,7 @@ impl Menu {
         surface.frame(qh, FrameCallbackData(surface.clone()));
         surface.commit();
         self.waiting = true;
+        self.moves = moves;
         self.buffers.push(buffer);
         self.drawn = Some(picture);
         Ok(true)
@@ -376,11 +495,16 @@ fn anchor_rect(icon: Rect, scale: Scale, size: (u32, u32)) -> (i32, i32, i32, i3
     (left, top, width, height)
 }
 
-fn place(positioner: &XdgPositioner, edge: DockEdge) {
+fn place(positioner: &XdgPositioner, edge: DockEdge, layout: &MenuLayout) {
+    let gap = layout.gap.cast_signed();
+    let middle = layout.size.0.cast_signed() / 2;
+    let aside = layout
+        .center
+        .map_or(0, |center| middle - center.cast_signed());
     let (anchor, gravity, offset) = match edge {
-        DockEdge::Bottom => (Anchor::Top, Gravity::Top, (0, -GAP)),
-        DockEdge::Left => (Anchor::Right, Gravity::Right, (GAP, 0)),
-        DockEdge::Right => (Anchor::Left, Gravity::Left, (-GAP, 0)),
+        DockEdge::Bottom => (Anchor::Top, Gravity::Top, (aside, -gap)),
+        DockEdge::Left => (Anchor::Right, Gravity::Right, (gap, 0)),
+        DockEdge::Right => (Anchor::Left, Gravity::Left, (-gap, 0)),
     };
     positioner.set_anchor(anchor);
     positioner.set_gravity(gravity);
@@ -395,8 +519,8 @@ fn place(positioner: &XdgPositioner, edge: DockEdge) {
 }
 
 impl Shell {
-    /// Opens the menu for a click of the right button. `Click::serial` is that
-    /// of the press: by the protocol only that takes a grab.
+    /// Opens the menu for a click. By the protocol only the serial of the press
+    /// takes a grab.
     pub(crate) fn open_menu(&mut self, click: &Click) {
         self.close_menu("another one opens");
         let Some(xdg) = &self.xdg else {
@@ -430,25 +554,40 @@ impl Shell {
             return;
         };
         let icon = up_to_bar(edge, icon, drawing.bar);
+        let (x, y, width, height) = anchor_rect(icon, scale, drawn.size);
+        let screen = dock.screen().unwrap_or((i32::MAX, i32::MAX));
+        let room = match edge {
+            DockEdge::Bottom => (screen.0, screen.1 - (drawn.size.1.cast_signed() - y)),
+            DockEdge::Left => (screen.0 - x - width, screen.1),
+            DockEdge::Right => (screen.0 - (drawn.size.0.cast_signed() - x), screen.1),
+        };
+        let place_of = MenuPlace {
+            edge,
+            room: (room.0.max(0).cast_unsigned(), room.1.max(0).cast_unsigned()),
+            icon: spot.place.width.round() as u32,
+            scale: scale.in_120ths(),
+        };
         let menus = &mut self.options.menus;
-        let Some(mut layout) = menus.open(&self.windows, click, scale.in_120ths()) else {
+        let Some(mut layout) = menus.open(&self.windows, click, &place_of) else {
             return;
         };
         // Whole pixels, so that the compositor need not resample it.
         let whole = |length: u32| length.max(1).next_multiple_of(scale.step());
         layout.size = (whole(layout.size.0), whole(layout.size.1));
+        let (sides, above, below) = layout.shadow;
+        let room = |length: u32| length.next_multiple_of(scale.step());
+        layout.shadow = (room(sides), room(above), room(below));
         let size = layout.size;
         let build = || -> Result<(Popup, SlotPool), String> {
             let positioner = XdgPositioner::new(xdg).map_err(|error| error.to_string())?;
             positioner.set_size(size.0.cast_signed(), size.1.cast_signed());
-            let (x, y, width, height) = anchor_rect(icon, scale, drawn.size);
             positioner.set_anchor_rect(x, y, width, height);
-            place(&positioner, edge);
+            place(&positioner, edge, &layout);
             let surface = self.compositor.create_surface(&self.qh);
             let popup = Popup::from_surface(None, &positioner, &self.qh, surface, xdg)
                 .map_err(|error| error.to_string())?;
             let (width, height) = scale
-                .buffer(size)
+                .buffer(layout.with_shadow(size))
                 .ok_or_else(|| format!("a menu of {size:?}"))?;
             let pool = new_pool(width, height, &self.shm)?;
             Ok((popup, pool))
@@ -472,13 +611,29 @@ impl Shell {
         let mut keyboard = None;
         if catching.is_none() {
             keyboard = has_keyboard.then(|| click.seat.get_keyboard(&self.qh, MenuKeys));
-            popup.xdg_popup().grab(&click.seat, click.serial);
+            popup.xdg_popup().grab(&click.seat, click.pressed);
         }
         let viewport = self.capabilities.fractional.as_ref().map(|protocols| {
             let surface = popup.wl_surface();
             protocols
                 .viewporter
                 .get_viewport(surface, &self.qh, GlobalData)
+        });
+        let viewporter = self.capabilities.fractional.as_ref();
+        let casts = layout.shadow != (0, 0, 0);
+        let all = self.capabilities.subcompositor.as_ref().filter(|_| casts);
+        let shadow = all.map(|all| {
+            Shadow::new(
+                popup.wl_surface(),
+                all,
+                viewporter.map(|protocols| &protocols.viewporter),
+                &self.compositor,
+                &self.qh,
+            )
+        });
+        let shadow = shadow.and_then(|shadow| {
+            let said = |error: &String| self.log(&format!("a menu without shadow: {error}"));
+            shadow.inspect_err(said).ok()
         });
         popup.wl_surface().commit();
         let catches = catching.map(|viewporter| self.catch_clicks(&viewporter));
@@ -491,6 +646,9 @@ impl Shell {
             }
         };
         self.menu = Some(Menu {
+            shadow,
+            effect: None,
+            around: None,
             viewport,
             catches,
             keyboard,
@@ -506,6 +664,7 @@ impl Shell {
             buffers: Vec::new(),
             waiting: false,
             drawn: None,
+            moves: false,
             highlighted: None,
             pressed: None,
             pointers: Vec::new(),
@@ -653,10 +812,17 @@ impl Shell {
                 seat,
                 surface: menu.popup.wl_surface().clone(),
                 serial,
+                pressed: serial,
             };
             // `settle` does it once the list of windows is the newest one.
             self.chosen = Some((row, click));
         }
+    }
+
+    /// Whether a button that goes down now closes a menu, or has just done so.
+    pub(crate) fn closes_menu(&self) -> bool {
+        let dismissed = self.dismissed.as_ref();
+        self.menu.is_some() || dismissed.is_some_and(|last| last.at.elapsed() < SAME_CLICK)
     }
 
     /// A button went down on a dock. Returns whether that is for the icon it is
@@ -737,11 +903,17 @@ impl Shell {
             version: self.version,
             label_version: self.label_version,
         };
-        if menu.drawn == Some(picture) {
+        if menu.drawn == Some(picture) && !menu.moves {
             return;
         }
-        let (format, menus) = (self.capabilities.pixels, &mut *self.options.menus);
-        match menu.draw(picture, format, menus, &self.qh) {
+        let menus = &mut *self.options.menus;
+        match menu.draw(
+            picture,
+            menus,
+            &self.capabilities,
+            &self.compositor,
+            &self.qh,
+        ) {
             Ok(_) => {}
             Err(error) => {
                 self.log(&format!("cannot draw a menu: {error}"));
@@ -793,6 +965,8 @@ impl PopupHandler for Shell {
             {
                 // The size stays the one that was asked for.
                 menu.layout.rows = layout.rows;
+                menu.layout.columns = layout.columns;
+                menu.around = None;
                 menu.highlighted = None;
                 menu.pressed = None;
                 // Its number may now be that of another row.
@@ -852,7 +1026,25 @@ mod tests {
             size: (200, 81),
             // With a line between the second and the third.
             rows: vec![6..30, 30..54, 63..75],
+            columns: None,
+            gap: 8,
+            center: None,
+            shadow: (18, 13, 23),
         }
+    }
+
+    #[test]
+    fn rows_beside_each_other_are_told_apart() {
+        let mut layout = layout();
+        layout.rows = vec![0..20, 0..20, 20..40];
+        layout.columns = Some(vec![0..50, 60..100, 30..40]);
+        let at = |x: f64, y: f64| layout.row_at((200, 81), (x, y));
+        assert_eq!((at(10.0, 5.0), at(60.0, 5.0)), (Some(0), Some(1)));
+        assert_eq!((at(55.0, 5.0), at(10.0, 30.0)), (None, None));
+        assert_eq!(at(39.0, 30.0), Some(2));
+        // The one that is above.
+        layout.rows[2] = 10..40;
+        assert_eq!(layout.row_at((200, 81), (35.0, 15.0)), Some(2));
     }
 
     #[test]

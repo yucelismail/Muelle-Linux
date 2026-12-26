@@ -205,6 +205,14 @@ impl Picture {
         })
     }
 
+    /// A copy for a smaller place.
+    pub fn small(&self, side: usize) -> Self {
+        Self {
+            rest: self.rest.clone().scaled(side.max(1)),
+            grown: Vec::new(),
+        }
+    }
+
     /// Whether it was made for these two sizes.
     pub fn is_for(&self, rest: usize, largest: usize) -> bool {
         let grown = self.grown.last().map_or(self.rest.side, |level| level.side);

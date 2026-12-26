@@ -18,10 +18,11 @@ use calloop::{
     timer::{TimeoutAction, Timer},
 };
 use muelle_config::{Appearance, Config, DockPosition, Look};
-use muelle_core::{frame::DockEdge, layout::Metrics};
+use muelle_core::{frame::DockEdge, layout::Metrics, roster::is_group_id};
 use muelle_wayland::{
     Button, Canvas, Chosen, Click, Draw, Hiding, Item, Key, LabelCanvas, Labels, MenuCanvas,
-    MenuLayout, Menus, Options, Peek, PixelOrder, Placement, Shell, WindowId, Windows, WithToken,
+    MenuDrawn, MenuLayout, MenuPlace, Menus, Options, Peek, PixelOrder, Placement, Shell, WindowId,
+    Windows, WithToken,
 };
 use muelle_xdg::{BaseDirs, IconDirs, Locale};
 
@@ -30,7 +31,11 @@ use crate::{
     badge,
     bounce::{self, Bounces},
     click::{self, Able, Action},
-    icon::{gallery::Gallery, process},
+    group::{self, Member},
+    icon::{
+        gallery::{Gallery, Sides},
+        process,
+    },
     label::{
         self, Text,
         pill::{self, Pill},
@@ -41,7 +46,8 @@ use crate::{
     menu::{self, AppMenu, MenuAction, Row, Strings},
     palette::{self, Palette},
     picture::{Picture, Place, Target},
-    plate::{self, Painter, Scene},
+    plate::{self, Form, Painter, Scene},
+    tile,
     worker::{self, News, Worker},
 };
 
@@ -155,6 +161,7 @@ fn show(event_loop: &mut EventLoop<'static, Shell>, signals: Signals) -> Result<
         desktop: Rc::clone(&desktop),
         strings,
         open: None,
+        painter: Painter::default(),
     };
     let other_desktops = config.show_other_workspaces;
     #[cfg(feature = "dbus")]
@@ -486,8 +493,12 @@ impl Live {
     fn rows(&self, windows: &Windows, key: &str) -> Option<Vec<Row>> {
         let apps = self.apps.borrow();
         if let Some(members) = apps.members(key) {
-            let member = |(app, name)| MenuAction::Member { app, name };
-            return Some(menu::group_rows(members.into_iter().map(member).collect()));
+            let row = |member: Member| MenuAction::Member {
+                app: member.app,
+                name: member.name,
+                icon: member.icon,
+            };
+            return Some(menu::group_rows(members.into_iter().map(row).collect()));
         }
         let state = apps.menu_state(key)?;
         let own: Vec<u64> = apps.all_windows_of(key).collect();
@@ -732,17 +743,39 @@ impl Labels for Names {
     }
 }
 
+enum Opened {
+    Rows(AppMenu),
+    Group(group::View),
+}
+
 /// The menus of the apps in the docks.
 struct AppMenus {
     live: Rc<Live>,
     appearance: Appearance,
     desktop: Rc<Desktop>,
     strings: Strings,
-    open: Option<AppMenu>,
+    open: Option<Opened>,
+    painter: Painter,
 }
 
 impl Menus for AppMenus {
-    fn open(&mut self, windows: &Windows, click: &Click, scale: u32) -> Option<MenuLayout> {
+    fn open(&mut self, windows: &Windows, click: &Click, place: &MenuPlace) -> Option<MenuLayout> {
+        let scale = place.scale;
+        if self.opens_at_once(&click.key) && click.button == Button::Left {
+            let members = self.live.apps.borrow().members(&click.key)?;
+            if members.is_empty() {
+                return None;
+            }
+            let mut store = self.live.store.borrow_mut();
+            store.need(scale);
+            let names = members.iter().map(|member| Arc::clone(&member.name));
+            store.set_titles(scale, names.collect());
+            store.start_next();
+            let view = group::View::new(members, place, |name| store.text(name, scale));
+            let layout = view.layout();
+            self.open = Some(Opened::Group(view));
+            return Some(layout);
+        }
         let rows = self.live.rows(windows, &click.key)?;
         if rows.is_empty() {
             return None;
@@ -759,39 +792,99 @@ impl Menus for AppMenus {
         store.start_next();
         let text = |name: &str| store.text(name, scale);
         let menu = AppMenu::new(rows, &self.strings, scale as f32 / 120.0, text);
-        Some(self.open.insert(menu).layout())
+        let layout = menu.layout();
+        self.open = Some(Opened::Rows(menu));
+        Some(layout)
     }
 
     fn fit(&mut self, height: u32) -> Option<MenuLayout> {
-        self.open.as_mut().map(|menu| menu.fit(height))
+        self.open.as_mut().map(|open| match open {
+            Opened::Rows(menu) => menu.fit(height),
+            Opened::Group(view) => view.fit(height),
+        })
     }
 
-    fn draw(&mut self, canvas: MenuCanvas<'_>) {
-        let Some(menu) = &self.open else {
-            return;
+    fn opens_at_once(&self, key: &str) -> bool {
+        is_group_id(key)
+    }
+
+    fn draw(&mut self, canvas: MenuCanvas<'_>) -> MenuDrawn {
+        let Some(open) = &mut self.open else {
+            return MenuDrawn::default();
         };
         let store = self.live.store.borrow();
-        let colors = palette::menu(self.desktop.look(self.appearance).light);
+        let gallery = self.live.gallery.borrow();
+        // The dock may not have been drawn since that has changed.
+        self.desktop.blur.set(canvas.blur);
+        let look = self.desktop.look(self.appearance);
+        let colors = palette::menu(look, self.desktop.accent.get());
         let scale = canvas.scale;
+        let menu = match open {
+            Opened::Rows(menu) => menu,
+            Opened::Group(view) => {
+                let colors = group::Colors {
+                    glass: Palette::new(look),
+                    light: look.light,
+                    label: palette::label(look.light),
+                    ink: colors.ink,
+                };
+                let canvas = group::Canvas {
+                    size: (canvas.width as usize, canvas.height as usize),
+                    pixels: canvas.pixels,
+                    plate: area(canvas.plate),
+                    highlighted: canvas.highlighted,
+                    scale: scale as f32 / 120.0,
+                    order: order(canvas.order),
+                };
+                let corner = view.corner(canvas.scale);
+                let moves = view.draw(
+                    &mut self.painter,
+                    canvas,
+                    &colors,
+                    |name| store.text(name, scale),
+                    |icon| gallery.any(icon),
+                );
+                return MenuDrawn {
+                    columns: view.layout().columns,
+                    blurred: corner.filter(|_| look.glass.has_backdrop()),
+                    moves,
+                };
+            }
+        };
         let mut canvas = menu::Canvas {
             pixels: canvas.pixels,
             width: canvas.width as usize,
             height: canvas.height as usize,
+            plate: area(canvas.plate),
             highlighted: canvas.highlighted,
             scale: scale as f32 / 120.0,
             order: order(canvas.order),
         };
-        menu.draw(&mut canvas, &self.strings, colors, |name| {
-            store.text(name, scale)
-        });
+        menu.draw(
+            &mut self.painter,
+            &mut canvas,
+            &self.strings,
+            &colors,
+            |name| store.text(name, scale),
+            |icon| gallery.any(icon),
+        );
+        let corner = menu::corner(canvas.scale);
+        MenuDrawn {
+            columns: None,
+            blurred: look.glass.has_backdrop().then_some(corner),
+            moves: false,
+        }
     }
 
     fn choose(&mut self, windows: &Windows, row: usize, click: &Click) -> Chosen {
-        let menu = self.open.as_ref();
-        let Some(row) = menu.and_then(|menu| menu.rows.get(row)) else {
-            return Chosen::default();
+        let action = match &self.open {
+            Some(Opened::Rows(menu)) => menu.rows.get(row).map(|row| row.action.clone()),
+            Some(Opened::Group(view)) => view.action(row),
+            None => None,
         };
-        self.live.choose(windows, &row.action, click)
+        action.map_or_else(Chosen::default, |action| {
+            self.live.choose(windows, &action, click)
+        })
     }
 
     fn closed(&mut self) {
@@ -809,6 +902,8 @@ struct Desktop {
     high_contrast: Cell<bool>,
     /// Whether the compositor could blur at the last drawing.
     blur: Cell<bool>,
+    /// Only menus have it.
+    accent: Cell<Option<[u8; 3]>>,
 }
 
 impl Desktop {
@@ -828,6 +923,8 @@ impl Desktop {
         let before = self.look(appearance);
         self.light.set(theme.light);
         self.high_contrast.set(theme.high_contrast);
+        let part = |part: f64| (part * 255.0).round() as u8;
+        self.accent.set(theme.accent.map(|color| color.map(part)));
         before != self.look(appearance)
     }
 }
@@ -836,6 +933,7 @@ fn drawing(appearance: Appearance, desktop: Rc<Desktop>, live: Rc<Live>) -> Draw
     let mut painter = Painter::default();
     let mut boxes: Vec<Picture> = Vec::new();
     let mut trials: Vec<Picture> = Vec::new();
+    let mut tiles = Tiles::default();
     Box::new(move |canvas| {
         desktop.blur.set(canvas.blur);
         let look = desktop.look(appearance);
@@ -857,6 +955,7 @@ fn drawing(appearance: Appearance, desktop: Rc<Desktop>, live: Rc<Live>) -> Draw
             edge: canvas.edge,
             scale: canvas.scale as f32,
             order: order(canvas.order),
+            form: Form::BAR,
         };
         painter.draw(canvas.pixels, &scene, &Palette::new(look));
         let mut target = Target {
@@ -893,6 +992,9 @@ fn drawing(appearance: Appearance, desktop: Rc<Desktop>, live: Rc<Live>) -> Draw
                     Slot::App {
                         icon: Some(icon), ..
                     } => gallery.picture(icon, sides),
+                    Slot::Box {
+                        id: Some(_), icons, ..
+                    } => Some(tiles.of(icons, sides, look, &gallery)),
                     _ => None,
                 };
                 let picture = icon
@@ -910,6 +1012,49 @@ fn drawing(appearance: Appearance, desktop: Rc<Desktop>, live: Rc<Live>) -> Draw
             .has_backdrop()
             .then(|| plate::corner(bar, canvas.edge))
     })
+}
+
+/// The pictures of groups, with what they were made from.
+#[derive(Default)]
+struct Tiles {
+    turn: u64,
+    look: Option<Look>,
+    made: Vec<Tile>,
+}
+
+struct Tile {
+    icons: Vec<Option<Arc<str>>>,
+    sides: Sides,
+    picture: Picture,
+}
+
+impl Tiles {
+    fn of(
+        &mut self,
+        icons: &[Option<Arc<str>>],
+        sides: Sides,
+        look: Look,
+        gallery: &Gallery,
+    ) -> &Picture {
+        if (self.turn, self.look) != (gallery.turn(), Some(look)) {
+            (self.turn, self.look) = (gallery.turn(), Some(look));
+            self.made.clear();
+        }
+        let is_it = |tile: &Tile| tile.icons == icons && tile.sides == sides;
+        let index = self.made.iter().position(is_it);
+        let index = index.unwrap_or_else(|| {
+            let picture = |icon: &Option<Arc<str>>| gallery.picture(icon.as_deref()?, sides);
+            let shown: Vec<_> = icons.iter().take(tile::SHOWN).map(picture).collect();
+            let tile = tile::picture(sides, &shown, icons.len(), palette::tile(look));
+            self.made.push(Tile {
+                icons: icons.to_vec(),
+                sides,
+                picture: tile,
+            });
+            self.made.len() - 1
+        });
+        &self.made[index].picture
+    }
 }
 
 /// The box for icons of this size, which is made when it is new.
@@ -1238,6 +1383,7 @@ mod tests {
     const fn group(running: bool) -> Slot {
         Slot::Box {
             id: None,
+            icons: Vec::new(),
             running,
             attention: false,
         }

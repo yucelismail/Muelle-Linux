@@ -365,7 +365,7 @@ fn a_group_has_its_installed_apps_and_can_be_taken_apart() {
     assert_eq!(apps.members("muelle:group:1"), None);
     apps.set_catalog(all());
     let members = apps.members("muelle:group:1").unwrap_or_default();
-    let ids: Vec<&str> = members.iter().map(|(id, _)| &**id).collect();
+    let ids: Vec<&str> = members.iter().map(|member| &*member.app).collect();
     assert_eq!(ids, ["Y", "Z"]);
     assert_eq!(
         (apps.members("A"), apps.members("muelle:group:2")),

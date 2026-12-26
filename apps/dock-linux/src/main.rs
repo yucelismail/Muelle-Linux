@@ -14,6 +14,8 @@ mod click;
 #[cfg(target_os = "linux")]
 mod first;
 #[cfg(target_os = "linux")]
+mod group;
+#[cfg(target_os = "linux")]
 mod helper;
 #[cfg(target_os = "linux")]
 mod icon;
@@ -35,6 +37,8 @@ mod picture;
 mod plate;
 #[cfg(target_os = "linux")]
 mod proc;
+#[cfg(target_os = "linux")]
+mod tile;
 #[cfg(target_os = "linux")]
 mod watch;
 #[cfg(target_os = "linux")]

@@ -66,12 +66,17 @@ STARTS=$WORK/starts.log PROGRAM=$WORK/program
 cat >"$PROGRAM" <<APP
 #!/bin/bash
 echo "\$1 token:\${XDG_ACTIVATION_TOKEN:+yes}" >>"$STARTS"
+[[ \$2 != --activate || ! -e "$WORK/opened-\$1" ]] || exit 0
+: >"$WORK/opened-\$1"
 exec "$CLIENT" "\$1" "\$1\$(wc -l <"$STARTS")"
 APP
 chmod +x "$PROGRAM"
 for name in red yellow blue; do
   sed -i "s|^Exec=.*|Exec=\"$PROGRAM\" $name|" "$DATA/applications/$name.desktop"
 done
+# This one only opens one more window if it is asked for that.
+sed -i "s|^Exec=.*|Exec=\"$PROGRAM\" blue --activate\nActions=new-window;|" "$DATA/applications/blue.desktop"
+printf '%s\n' '' '[Desktop Action new-window]' Name=New "Exec=\"$PROGRAM\" blue" >>"$DATA/applications/blue.desktop"
 
 # What closes a menu at a click elsewhere.
 OUTSIDE="by the compositor"
@@ -172,9 +177,9 @@ open_menu() { # as `over`
   read -r MX MY MW MH < <(menu)
   [[ -n ${MH:-} ]] || fail "there is no menu"
 }
-# Rows are 26 high from 5 on, and those after the line 9 lower.
+# Rows are 24 high from 5 on, and those after the line 11 lower.
 point_at_row() { # number, 1 if it is after the line
-  local x=$((MX + 60)) y=$((MY + 18 + 26 * $1 + 9 * ${2:-0}))
+  local x=$((MX + 60)) y=$((MY + 17 + 24 * $1 + 11 * ${2:-0}))
   # As from a mouse: the first event in a menu says only that it is there.
   pointer move $((x - 2)) "$y"
   pointer move "$x" "$y"
@@ -236,7 +241,7 @@ if wanted place; then
     grep -q "at $OF," "$LOG" || fail "the scale is not $OF"
     open_menu 0
     # Two rows, and what is around them, perhaps some more for whole pixels.
-    ((MW >= 150 && MH >= 62 && MH <= 66)) || fail "it is $MW x $MH"
+    ((MW >= 180 && MH >= 58 && MH <= 62)) || fail "it is $MW x $MH"
     ((MX >= 0 && MY >= 0 && MX + MW <= W && MY + MH <= H)) || fail "it is at $MX $MY"
     case $EDGE in
       bottom) ((MY + MH < H - 65 && MY + MH > H - 150 && MX < X && MX + MW > X)) ;;
@@ -336,6 +341,33 @@ if wanted close; then
   open_menu 60
   ((MX > first + 30)) || fail "it is at $MX, the first one was at $first"
 
+  # The icons slide away under the pointer once the dock no longer stands still.
+  begin "also of one that is far away, with a hand that takes its time"
+  ends
+  X=$((W / 2 - 90))
+  start '{"pinned": ["red.desktop", "yellow.desktop", "blue.desktop", "green.desktop"], "showRecents": false}'
+  for pair in "0 180" "180 0" "60 180" "120 0"; do
+    from=${pair% *} to=${pair#* }
+    open_menu "$from"
+    before=$(menus)
+    pointer move $((X + (from + to) / 2)) $((H - 41))
+    pointer move $((X + to)) $((H - 41))
+    sleep 0.15
+    pointer right-press
+    sleep 0.1
+    pointer move $((X + to + 1)) $((H - 41))
+    pointer right-release
+    expect $((before + 1)) menus
+    AT=$to
+    escape
+    away
+    rests
+  done
+  ends
+  X=$((W / 2 - 30))
+  start "{$PINS, \"showRecents\": false}"
+  open_menu 60
+
   begin "a click on another icon only closes it"
   closing
   over 0
@@ -350,7 +382,7 @@ if wanted close; then
   open_menu 0
   # On the line, down on one row and up on another, and with another button.
   point_at_row 0
-  pointer move $((MX + 60)) $((MY + 5 + 26 + 4))
+  pointer move $((MX + 60)) $((MY + 5 + 24 + 5))
   left
   point_at_row 0
   pointer press
@@ -372,7 +404,7 @@ if wanted close; then
   point_at_row 1
   sleep 0.3
   [[ $(attached) == $((before + 1)) ]] || fail "$(($(attached) - before)) pictures for one row"
-  pointer move $((MX + 80)) $((MY + 18 + 26 + 3))
+  pointer move $((MX + 80)) $((MY + 17 + 24 + 3))
   sleep 0.3
   [[ $(attached) == $((before + 1)) ]] || fail "$(($(attached) - before)) pictures for the same row"
   escape
@@ -623,7 +655,7 @@ if wanted rows; then
   # Yellow, a line, and blue: each half of 36 + 60 + 1.
   X=$((W / 2 + 36))
   open_menu 0
-  ((MH > 85 && MH < 92)) || fail "a last used app has $MH"
+  ((MH > 80 && MH < 87)) || fail "a last used app has $MH"
   choose 2
   expect "" saved recent
 
@@ -632,9 +664,32 @@ if wanted rows; then
   away
   rests
   open_menu 0
-  ((MH >= 71 && MH <= 74)) || fail "it has $MH"
+  ((MH >= 69 && MH <= 72)) || fail "it has $MH"
   choose 1 1
   expect yellow names
+  ends
+
+  begin "New Window asks for one, if the app would only come to the front"
+  rm -f "$WORK/opened-blue"
+  tell "close yellow1"
+  tell "close yellow"
+  expect "" names
+  start '{"pinned": ["blue.desktop"], "showRecents": false}'
+  X=$((W / 2))
+  over 0
+  left
+  blues() { names | tr ' ' '\n' | grep -c blue || true; }
+  expect 1 blues
+  rests
+  open_menu 0
+  choose 1 1
+  expect 2 blues
+  # And so does the middle button.
+  rests
+  over 0
+  pointer middle-press
+  pointer middle-release
+  expect 3 blues
   ends
 fi
 
@@ -643,8 +698,8 @@ titled() { count "titles ready: $1 of $1,"; }
 # more: how many titles have room, and how far the first one is moved down.
 room() {
   LEFT=$1
-  while ((LEFT && 10 + 26 * LEFT + 9 + 52 + 9 + 26 > MH)); do LEFT=$((LEFT - 1)); done
-  DOWN=$(((MH - (LEFT ? 9 : 0) - 97 - 26 * LEFT) / 2))
+  while ((LEFT && 10 + 24 * LEFT + 11 + 48 + 11 + 24 > MH)); do LEFT=$((LEFT - 1)); done
+  DOWN=$(((MH - (LEFT ? 11 : 0) - 93 - 24 * LEFT) / 2))
 }
 if wanted titles; then
   opens open yellow
@@ -663,7 +718,7 @@ if wanted titles; then
   begin "a row for each window, but none for a dialog"
   open_menu 0
   # Two windows, New Window, Keep in Dock and Quit.
-  ((MH >= 158 && MH <= 162)) || fail "it is $MH high"
+  ((MH >= 152 && MH <= 156)) || fail "it is $MH high"
   expect 1 titled 2
   choose $RED
   expect red front
@@ -692,7 +747,7 @@ if wanted titles; then
   rests
   before=$(titled 2)
   open_menu 0
-  ((MH >= 158 && MH <= 162)) || fail "it is $MH high"
+  ((MH >= 152 && MH <= 156)) || fail "it is $MH high"
   expect $((before + 1)) titled 2
   ((MW >= 344 && MW <= 348)) || fail "it is $MW wide"
 
@@ -759,14 +814,73 @@ if wanted groups; then
   begin "a row of a group starts its app"
   open_menu 60
   # Two apps, a line, and Ungroup.
-  ((MH >= 97 && MH <= 100)) || fail "it is $MH high"
+  ((MH >= 93 && MH <= 96)) || fail "it is $MH high"
   choose 1
   expect blue1 front
   [[ $(cat "$STARTS") == "blue token:yes" ]] || grep -q "no activation token in time" "$LOG" ||
     fail "started as: $(cat "$STARTS")"
 
-  begin "or brings its window to the front"
+  # The middle of an icon of the fan: the second one is the last, and bends.
+  fan() { # number
+    local x=$((MX + 266 + 29 * $1)) y=$((MY + MH - 30 - 62 * $1))
+    pointer move $((x - 2)) "$y"
+    pointer move "$x" "$y"
+  }
+  unfold() {
+    local before
+    before=$(menus) AT=60
+    over 60
+    left
+    expect $((before + 1)) menus
+    read -r MX MY MW MH < <(menu)
+    # Two apps, and what is around them.
+    ((MW >= 341 && MW <= 345 && MH >= 128 && MH <= 132)) || fail "it is $MW x $MH"
+  }
+
+  begin "the left button unfolds it, and closes it again"
+  away
+  rests
+  unfold
+  # The icon has grown, and moved with that.
+  ((MX + 266 >= X + 57 && MX + 266 <= X + 75)) || fail "it is at $MX, not above $((X + 60))"
+  closing
+  over 60
+  left
+  closes "a click on the dock"
+  sleep 0.5
+  before=$(menus)
+  unfold
+  [[ $(menus) == $((before + 1)) ]] || fail "it opened again"
+  escape
+
+  begin "a click between the apps is one beside it"
+  away
+  rests
+  unfold
+  closing
+  pointer move $((MX + 20)) $((MY + 10))
+  left
+  closes "$OUTSIDE"
+
+  begin "it comes to rest once it is unfolded"
+  away
+  rests
+  unfold
+  sleep 0.5
+  expect_idle
+
+  begin "a click on one of its apps"
+  escape
   opens open yellow
+  activate yellow
+  rests
+  unfold
+  fan 1
+  left
+  expect blue1 front
+  [[ $(starts) == 1 ]] || fail "it was started again"
+
+  begin "or brings its window to the front"
   activate yellow
   rests
   open_menu 60
@@ -783,6 +897,25 @@ if wanted groups; then
   [[ $(python3 -c 'import json, sys; print(len(json.load(open(sys.argv[1]))["groups"]))' "$WORK/home/muelle/config.json") == 0 ]] ||
     fail "the group is still in the settings"
   expect 3 icons_shown
+  ends
+
+  begin "beside a dock on a side it is a grid"
+  EDGE=left
+  start "{\"pinned\": [\"yellow.desktop\", \"muelle:group:1\"], \"groups\": [$GROUP], \"showRecents\": false, \"dockPosition\": \"left\"}"
+  activate yellow
+  before=$(menus) AT=60
+  over 60
+  left
+  expect $((before + 1)) menus
+  read -r MX MY MW MH < <(menu)
+  # Two cells in a row.
+  ((MW >= 216 && MW <= 220 && MH >= 116 && MH <= 120)) || fail "it is $MW x $MH"
+  ((MX > 65 && MX < 150 && MY >= 0 && MY + MH <= H)) || fail "it is at $MX $MY"
+  pointer move $((MX + 150)) $((MY + 40))
+  pointer move $((MX + 154)) $((MY + 44))
+  left
+  expect blue1 front
+  EDGE=bottom
   ends
 fi
 

@@ -12,10 +12,40 @@ use crate::palette::{Color, Palette, Stops, white};
 
 /// Of the plate's thickness (`scene.rs`, `Scene::build`).
 const CORNER: f32 = 0.36;
-/// The shadow of `Scene::build`: blur radius 22, taken as two standard
-/// deviations, and 8 down on every edge of the screen.
-const SHADOW_DEVIATION: f32 = 11.0;
-const SHADOW_DROP: f32 = 8.0;
+
+/// What the glass is for, in logical pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Form {
+    /// Of the corners; `None` for that of the bar, which follows its thickness.
+    pub corner: Option<f32>,
+    /// Of the shadow: its standard deviation, and how far down it falls on
+    /// every edge of the screen.
+    pub deviation: f32,
+    pub drop: f32,
+}
+
+impl Form {
+    /// The shadow of `Scene::build`: blur radius 22, taken as two standard
+    /// deviations.
+    pub const BAR: Self = Self {
+        corner: None,
+        deviation: 11.0,
+        drop: 8.0,
+    };
+
+    fn radius(self, length: usize, thickness: usize, scale: f32) -> f32 {
+        // Follows the thickness also where the bar is shorter than that.
+        let wanted = self
+            .corner
+            .map_or_else(|| thickness as f32 * CORNER, |corner| corner * scale);
+        wanted.min(length.min(thickness) as f32 / 2.0)
+    }
+
+    /// How far the shadow reaches without its drop, in pixels.
+    fn reach(self, scale: f32) -> usize {
+        (3.0 * self.deviation * scale).ceil() as usize
+    }
+}
 /// Where the rim has its four values (`GlassSurface::build`).
 const RIM_PLACES: [f32; 4] = [0.0, 0.35, 0.65, 1.0];
 /// Sizes whose masks are kept. One per screen is in use; more are only there
@@ -25,12 +55,7 @@ const KEPT: usize = 6;
 /// The radius of the plate's corners, in the same pixels as its size.
 pub fn corner(plate: Area, edge: DockEdge) -> f32 {
     let (length, thickness) = turned(edge, plate.width, plate.height);
-    radius(length, thickness)
-}
-
-/// Follows the thickness also where the bar is shorter than that.
-fn radius(length: usize, thickness: usize) -> f32 {
-    (thickness as f32 * CORNER).min(length.min(thickness) as f32 / 2.0)
+    Form::BAR.radius(length, thickness, 1.0)
 }
 
 /// The bytes of a pixel in memory.
@@ -69,21 +94,22 @@ pub struct Scene<'a> {
     pub edge: DockEdge,
     pub scale: f32,
     pub order: Order,
+    pub form: Form,
 }
 
 /// Premultiplied, each part from 0 to 255.
-type Light = [f32; 4];
+pub type Light = [f32; 4];
 
-fn light(Color([red, green, blue, alpha]): Color) -> Light {
+pub fn light(Color([red, green, blue, alpha]): Color) -> Light {
     let part = |value| f32::from(value) * f32::from(alpha) / 255.0;
     [part(red), part(green), part(blue), f32::from(alpha)]
 }
 
-fn dimmed(color: Light, by: f32) -> Light {
+pub fn dimmed(color: Light, by: f32) -> Light {
     color.map(|part| part * by)
 }
 
-fn over(top: Light, below: Light) -> Light {
+pub fn over(top: Light, below: Light) -> Light {
     let rest = 1.0 - top[3] / 255.0;
     std::array::from_fn(|part| top[part] + below[part] * rest)
 }
@@ -92,7 +118,7 @@ fn mixed(from: Light, to: Light, at: f32) -> Light {
     std::array::from_fn(|part| from[part] + (to[part] - from[part]) * at)
 }
 
-fn bytes(color: Light, order: Order) -> [u8; 4] {
+pub fn bytes(color: Light, order: Order) -> [u8; 4] {
     let [red, green, blue, alpha] = color.map(|part| (part.min(color[3]) + 0.5) as u8);
     match order {
         Order::Rgba => [red, green, blue, alpha],
@@ -101,7 +127,7 @@ fn bytes(color: Light, order: Order) -> [u8; 4] {
 }
 
 /// The color at a place of a gradient whose stops are read with `read`.
-fn gradient(stops: &Stops, at: f32, read: fn(Color) -> Light) -> Light {
+pub fn gradient(stops: &Stops, at: f32, read: fn(Color) -> Light) -> Light {
     let after = stops.iter().position(|&(place, _)| place >= at);
     match after {
         Some(0) => read(stops[0].1),
@@ -185,6 +211,7 @@ fn strokes(scale: f32) -> (f32, f32) {
 /// What the masks are for, in pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Shape {
+    form: Form,
     thickness: usize,
     scale: f32,
     /// Only for a bar too short to have a middle that is the same all along.
@@ -234,21 +261,18 @@ fn center(at: usize) -> f32 {
 }
 
 impl Masks {
-    fn reach(scale: f32) -> usize {
-        (3.0 * SHADOW_DEVIATION * scale).ceil() as usize
-    }
-
     /// Pixels from the end after which neither the corner nor the end itself
     /// shows, in the plate or in its shadow.
-    fn end(thickness: usize, scale: f32) -> usize {
+    fn end(form: Form, thickness: usize, scale: f32) -> usize {
         let (rim, bevel) = strokes(scale);
-        let corner = (thickness as f32 * CORNER).max(rim + bevel + 1.0);
-        corner.ceil() as usize + Self::reach(scale) + 1
+        let corner = form.radius(usize::MAX, thickness, scale);
+        corner.max(rim + bevel + 1.0).ceil() as usize + form.reach(scale) + 1
     }
 
-    fn shape(length: usize, thickness: usize, scale: f32) -> Shape {
-        let short = length < 2 * Self::end(thickness, scale);
+    fn shape(form: Form, length: usize, thickness: usize, scale: f32) -> Shape {
+        let short = length < 2 * Self::end(form, thickness, scale);
         Shape {
+            form,
             thickness,
             scale,
             length: short.then_some(length),
@@ -257,13 +281,16 @@ impl Masks {
 
     fn new(shape: Shape) -> Self {
         let Shape {
-            thickness, scale, ..
+            form,
+            thickness,
+            scale,
+            ..
         } = shape;
-        let end = Self::end(thickness, scale);
+        let end = Self::end(form, thickness, scale);
         // Any length with a middle gives the same quarter.
         let length = shape.length.unwrap_or(2 * end);
         let size = (length as f32, thickness as f32);
-        let radius = radius(length, thickness);
+        let radius = form.radius(length, thickness, scale);
         let (rim, bevel) = strokes(scale);
         let (rows, columns) = (thickness.div_ceil(2), length.div_ceil(2));
         let covers = Grid::new(rows, columns, |across, along| {
@@ -275,8 +302,8 @@ impl Masks {
                 bevel: inside_rim - covered(distance + rim + bevel),
             }
         });
-        let reach = Self::reach(scale);
-        let weights = weights(SHADOW_DEVIATION * scale, reach);
+        let reach = form.reach(scale);
+        let weights = weights(form.deviation * scale, reach);
         // Blurred along the bar, then across it. `at` counts from `reach`
         // outside the plate, and so does the first weight.
         let sum = |at: usize, length: usize, value: &dyn Fn(usize) -> f32| -> f32 {
@@ -335,7 +362,7 @@ impl Painter {
             return;
         }
         let (length, thickness) = turned(scene.edge, width, height);
-        let masks = self.masks(Masks::shape(length, thickness, scene.scale));
+        let masks = self.masks(Masks::shape(scene.form, length, thickness, scene.scale));
         Plate::new(masks, scene, palette).draw(pixels);
     }
 
@@ -450,7 +477,7 @@ impl<'a> Plate<'a> {
             shadow: light(palette.shadow),
             separator: light(palette.separator),
             dot: light(palette.indicator),
-            drop: (SHADOW_DROP * scene.scale).round() as usize,
+            drop: (scene.form.drop * scene.scale).round() as usize,
         }
     }
 

@@ -8,7 +8,7 @@ use std::{
 };
 
 use muelle_wayland::Key;
-use muelle_xdg::DesktopEntry;
+use muelle_xdg::{CommandLine, DesktopEntry, ExecError};
 
 /// How long an app may take until its window is there. Until then another
 /// click on its icon is one of an impatient user. Some apps never have one.
@@ -35,14 +35,31 @@ pub enum Command {
 impl Command {
     /// `None` if the entry does not say it in a way that can be understood.
     pub fn of(entry: &DesktopEntry) -> Option<Self> {
-        let lines = entry.command_lines(&[]).unwrap_or_default();
-        let run = lines.into_iter().next().map(|line| Self::Run {
+        let run = Self::run(entry, entry.command_lines(&[]));
+        run.or_else(|| entry.dbus_activatable.then_some(Self::Activate))
+    }
+
+    /// For one more window of an app that is open, if its entry has something
+    /// for that: many apps only bring their window to the front when they are
+    /// started again. The names of actions are free, but these are usual.
+    pub fn of_new_window(entry: &DesktopEntry) -> Option<Self> {
+        let is_that = |id: &str| {
+            let letters = id.chars().filter(char::is_ascii_alphabetic);
+            let id: String = letters.map(|letter| letter.to_ascii_lowercase()).collect();
+            id == "newwindow" || id == "newemptywindow"
+        };
+        let mut actions = entry.actions.iter().filter(|action| is_that(&action.id));
+        actions.find_map(|action| Self::run(entry, entry.action_command_lines(action)))
+    }
+
+    fn run(entry: &DesktopEntry, lines: Result<Vec<CommandLine>, ExecError>) -> Option<Self> {
+        let line = lines.ok()?.into_iter().next()?;
+        Some(Self::Run {
             program: line.program,
             args: line.args,
             folder: entry.working_dir.clone(),
             terminal: entry.terminal,
-        });
-        run.or_else(|| entry.dbus_activatable.then_some(Self::Activate))
+        })
     }
 }
 
@@ -280,6 +297,35 @@ mod tests {
         // What is run is preferred.
         let both = command("Exec=a %u\nDBusActivatable=true");
         assert_eq!(both, run("a", &[], None, false));
+    }
+
+    #[test]
+    fn one_more_window_is_an_action_of_the_entry() {
+        let another = |actions: &str| {
+            let text = format!(
+                "[Desktop Entry]\nType=Application\nName=An App\nExec=a %U\nPath=/opt\n{actions}\n"
+            );
+            let path = Path::new("/apps/a.desktop");
+            let entry = DesktopEntry::parse(text.as_bytes(), path, &Locale::default()).ok()?;
+            Command::of_new_window(&entry)
+        };
+        let action = |id: &str, exec: &str| {
+            format!("Actions=other;{id};\n[Desktop Action {id}]\nName=New\n{exec}")
+        };
+        let new = run("a", &["--new-window"], Some("/opt"), false);
+        for id in ["new-window", "NewWindow", "new-empty-window"] {
+            assert_eq!(another(&action(id, "Exec=a --new-window %u")), new);
+        }
+        assert_eq!(
+            another(&action("new-private-window", "Exec=a --private")),
+            None
+        );
+        assert_eq!(another(&action("new-window", "")), None, "nothing to run");
+        let two = "Actions=new-window;NewWindow;\n[Desktop Action new-window]\nName=New\n\
+            [Desktop Action NewWindow]\nName=New\nExec=a --new-window";
+        assert_eq!(another(two), new);
+        assert_eq!(another(&action("new-window", "Exec=a \"b")), None);
+        assert_eq!(another(""), None);
     }
 
     #[test]

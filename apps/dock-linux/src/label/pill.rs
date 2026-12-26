@@ -11,7 +11,7 @@ use crate::{
 
 /// Those of `label_brush` in `apps/dock/src/gfx.rs`, in logical pixels: the
 /// room beside and above the name, and the radius of the corners.
-const PAD: (f32, f32) = (11.0, 5.0);
+pub const PAD: (f32, f32) = (11.0, 5.0);
 const CORNER: f32 = 7.0;
 
 /// The size of the plate for a name.
@@ -113,7 +113,7 @@ impl Pill {
     }
 }
 
-const fn part(value: u8, by: u8) -> u8 {
+pub const fn part(value: u8, by: u8) -> u8 {
     ((value as u16 * by as u16 + 127) / 255) as u8
 }
 

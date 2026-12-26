@@ -22,6 +22,7 @@ mod press;
 mod retry;
 mod ring;
 mod scale;
+mod shadow;
 mod shell;
 mod windows;
 
@@ -29,7 +30,7 @@ pub use activation::WithToken;
 pub use canvas::{Area, Canvas, Draw, Item, Lifts, PixelOrder};
 pub use geometry::{Hiding, Placement};
 pub use label::{LabelCanvas, Labels};
-pub use menu::{Chosen, MenuCanvas, MenuLayout, Menus};
+pub use menu::{Chosen, MenuCanvas, MenuDrawn, MenuLayout, MenuPlace, Menus};
 pub use press::{Button, Click, Key};
 pub use shell::{
     Error, FollowWindows, OnClick, Options, Peek, Peeks, PlacementFor, Shell, WindowsIn,

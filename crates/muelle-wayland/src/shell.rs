@@ -177,7 +177,7 @@ pub(crate) struct FractionalScales {
 /// What the dock uses of what this compositor offers.
 pub(crate) struct Capabilities {
     pub fractional: Option<FractionalScales>,
-    blur: Blur,
+    pub blur: Blur,
     pub pixels: PixelFormat,
     /// For the labels; there are none without it.
     pub subcompositor: Option<SubcompositorState>,
@@ -1448,7 +1448,9 @@ impl Shell {
             {
                 continue;
             }
-            if click.button == Button::Right {
+            let at_once =
+                click.button == Button::Left && self.options.menus.opens_at_once(&click.key);
+            if click.button == Button::Right || at_once {
                 self.open_menu(&click);
                 continue;
             }

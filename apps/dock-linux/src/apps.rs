@@ -13,6 +13,7 @@ use muelle_config::{Config, DockApps, DockGroup};
 use muelle_core::roster::{Group, MAX_RECENT, Roster, is_group_id, is_separator_id};
 use muelle_xdg::{AppMatcher, DesktopEntry, matcher};
 
+use crate::group::Member;
 use crate::{label::name, launch::Command, menu, proc::Process};
 
 /// Before the app ID of windows that belong to no installed app. They have a
@@ -30,11 +31,12 @@ const ANSWERED_WITHIN: Duration = Duration::from_secs(1);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Slot {
     Separator,
-    /// A gray box: a group, whose picture comes later, or the room of one
-    /// icon in a dock that would have none.
+    /// A group, or the room of one icon in a dock that would have none.
     Box {
         /// Of the group.
         id: Option<Arc<str>>,
+        /// The icons of its apps that are installed, as in `App`.
+        icons: Vec<Option<Arc<str>>>,
         running: bool,
         attention: bool,
     },
@@ -60,6 +62,8 @@ struct App {
     lasting: bool,
     /// `None` if nobody knows how to start it.
     command: Option<Command>,
+    /// For one more window, if that is something else.
+    new_window: Option<Command>,
 }
 
 impl App {
@@ -70,6 +74,7 @@ impl App {
             installed: entry.is_installed(path),
             lasting: !entry.no_display,
             command: Command::of(entry),
+            new_window: Command::of_new_window(entry),
         }
     }
 }
@@ -601,10 +606,13 @@ impl Apps {
     }
 
     /// The name of an app and how it is started; `None` for what stands for a
-    /// window of no app.
-    pub fn to_start(&self, app: &str) -> Option<(Arc<str>, Option<Command>)> {
-        let app = self.catalog.apps.get(app)?;
-        Some((Arc::clone(&app.name), app.command.clone()))
+    /// window of no app. One that is open is to open one more window.
+    pub fn to_start(&self, id: &str) -> Option<(Arc<str>, Option<Command>)> {
+        let app = self.catalog.apps.get(id)?;
+        let is_open = self.all_windows_of(id).next().is_some();
+        let another = app.new_window.as_ref().filter(|_| is_open);
+        let command = another.or(app.command.as_ref());
+        Some((Arc::clone(&app.name), command.cloned()))
     }
 
     /// All windows of an app, also those that no dock counts.
@@ -630,15 +638,20 @@ impl Apps {
         })
     }
 
-    /// The apps of a group that are installed, and their names. `None` if it is
+    /// The apps of a group that are installed. `None` if it is
     /// no group, or not all apps are known yet: the lists may still be read
     /// anew.
-    pub fn members(&self, group: &str) -> Option<Vec<(Arc<str>, Arc<str>)>> {
+    pub fn members(&self, group: &str) -> Option<Vec<Member>> {
         let group = self.roster.group(group)?;
         self.catalog.matcher.as_ref()?;
         let known = |id: &String| {
             let app = self.catalog.apps.get(id.as_str())?;
-            Some((id.as_str().into(), Arc::clone(&app.name)))
+            Some(Member {
+                app: id.as_str().into(),
+                name: Arc::clone(&app.name),
+                icon: app.icon.clone(),
+                running: self.all_windows_of(id).next().is_some(),
+            })
         };
         Some(group.apps.iter().filter_map(known).collect())
     }
@@ -695,9 +708,13 @@ impl Apps {
 
     /// The icons of all apps that are or may soon be in a dock, each once.
     pub fn icons(&self) -> Vec<Arc<str>> {
-        once(self.shown.whole.iter().filter_map(|slot| match slot {
-            Slot::App { icon, .. } => icon.as_ref(),
-            _ => None,
+        once(self.shown.whole.iter().flat_map(|slot| {
+            let icons = match slot {
+                Slot::App { icon, .. } => std::slice::from_ref(icon),
+                Slot::Box { icons, .. } => icons,
+                Slot::Separator => &[],
+            };
+            icons.iter().flatten()
         }))
     }
 
@@ -763,8 +780,11 @@ impl Apps {
                 Some(Slot::Separator)
             } else if let Some(group) = self.roster.group(&app.id) {
                 let apps = || group.apps.iter().filter_map(|app| open.get(app.as_str()));
+                let known = |app: &String| self.catalog.apps.get(app.as_str());
+                let icon = |app: &App| app.icon.clone();
                 Some(Slot::Box {
                     id: Some(group.id.as_str().into()),
+                    icons: group.apps.iter().filter_map(known).map(icon).collect(),
                     running: apps().next().is_some(),
                     attention: apps().any(|&asks| asks),
                 })
@@ -801,6 +821,7 @@ impl Apps {
         if list.is_empty() {
             list.push(Slot::Box {
                 id: None,
+                icons: Vec::new(),
                 running: false,
                 attention: false,
             });

@@ -25,14 +25,14 @@ mod linux {
     };
     use muelle_core::{frame::DockEdge, layout::Metrics};
     use muelle_wayland::{
-        Chosen, Click, Item, LabelCanvas, Labels, MenuCanvas, MenuLayout, Menus, News, Options,
-        Placement, Shell, WindowId, Windows,
+        Chosen, Click, Item, LabelCanvas, Labels, MenuCanvas, MenuDrawn, MenuLayout, MenuPlace,
+        Menus, News, Options, Placement, Shell, WindowId, Windows,
     };
 
     struct NoMenus;
 
     impl Menus for NoMenus {
-        fn open(&mut self, _: &Windows, _: &Click, _: u32) -> Option<MenuLayout> {
+        fn open(&mut self, _: &Windows, _: &Click, _: &MenuPlace) -> Option<MenuLayout> {
             None
         }
 
@@ -40,7 +40,13 @@ mod linux {
             None
         }
 
-        fn draw(&mut self, _: MenuCanvas<'_>) {}
+        fn opens_at_once(&self, _: &str) -> bool {
+            false
+        }
+
+        fn draw(&mut self, _: MenuCanvas<'_>) -> MenuDrawn {
+            MenuDrawn::default()
+        }
 
         fn choose(&mut self, _: &Windows, _: usize, _: &Click) -> Chosen {
             Chosen::default()
