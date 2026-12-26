@@ -44,6 +44,8 @@ const POPUP_WIDTH: f32 = 300.0;
 pub const POWER_WIDTH: f32 = 200.0;
 pub const USER_MENU_WIDTH: f32 = 260.0;
 const POPUP_ROW: f32 = 36.0;
+/// Between two sections of a menu, with a line in its middle.
+pub const POPUP_BREAK: f32 = 9.0;
 pub const POPUP_PADDING: f32 = 6.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -122,10 +124,24 @@ impl Screen {
                     | Slot::More(_)
             )
         };
-        let Some(area) = from.and_then(|slot| self.area(slot)) else {
+        let Some(mut area) = from.and_then(|slot| self.area(slot)) else {
             return self.cells.iter().map(|&(s, _)| s).find(openable);
         };
         let middle = |a: Area| (a.left + a.width / 2.0, a.top + a.height / 2.0);
+        if let Some(Slot::Card(group)) = from
+            && dx != 0
+        {
+            // Nothing is level with a card's middle: leave from the end of
+            // its first row of icons.
+            let row = (self.cells.iter())
+                .filter(|(slot, _)| matches!(slot, Slot::Preview(g, _) if *g == group))
+                .map(|&(_, icon)| icon);
+            let top = row.clone().map(|icon| icon.top).fold(f32::MAX, f32::min);
+            area = row
+                .filter(|icon| icon.top == top)
+                .max_by(|a, b| (a.left * dx as f32).total_cmp(&(b.left * dx as f32)))
+                .unwrap_or(area);
+        }
         let (x, y) = middle(area);
         self.cells
             .iter()
@@ -326,8 +342,13 @@ pub enum Choice {
     SignOut,
     Restart,
     ShutDown,
+    /// A pinned app, to this place among the pinned ones.
+    Move(String, Shift),
     Pin(String),
     Unpin(String),
+    /// Holds the app's id in the dock.
+    PinToDock(String),
+    UnpinFromDock(String),
     Open(String),
     /// Holds the program's own path.
     RunAsAdmin(String),
@@ -340,6 +361,35 @@ pub enum Choice {
     /// Whether hidden apps are listed for the time being.
     ShowHidden(bool),
     AccountSettings,
+}
+
+/// Where a pinned app goes, with its new place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shift {
+    First,
+    Left(usize),
+    Right(usize),
+}
+
+impl Shift {
+    /// Those possible for the app at `place` of `count`, as Start offers them.
+    pub fn from(place: usize, count: usize) -> Vec<Self> {
+        let mut shifts = Vec::new();
+        if place > 0 {
+            shifts.extend([Self::First, Self::Left(place - 1)]);
+        }
+        if place + 1 < count {
+            shifts.push(Self::Right(place + 1));
+        }
+        shifts
+    }
+
+    fn place(self) -> usize {
+        match self {
+            Self::First => 0,
+            Self::Left(place) | Self::Right(place) => place,
+        }
+    }
 }
 
 /// Whether `path` is something Windows can run with more rights.
@@ -355,6 +405,21 @@ pub fn is_runnable(path: &str) -> bool {
 }
 
 impl Choice {
+    /// The part of the menu it goes in, in the order of Start's own menu:
+    /// its place there, the file behind it, and the app itself.
+    fn section(&self) -> u8 {
+        match self {
+            Self::Move(..) | Self::Pin(_) | Self::Unpin(_) => 1,
+            Self::Open(_) | Self::RunAsAdmin(_) | Self::Reveal(_) | Self::CopyPath(_) => 2,
+            Self::PinToDock(_)
+            | Self::UnpinFromDock(_)
+            | Self::Hide(_)
+            | Self::Unhide(_)
+            | Self::Uninstall(_) => 3,
+            _ => 0,
+        }
+    }
+
     /// Whether unsaved work could be lost, so it takes a second click.
     pub fn confirms(&self) -> bool {
         matches!(
@@ -367,8 +432,17 @@ impl Choice {
     }
 }
 
-fn popup_height(items: usize) -> f32 {
-    items as f32 * POPUP_ROW + 2.0 * POPUP_PADDING
+/// The height of `items`, one below the other, with a break between sections.
+fn stacked(items: &[Choice]) -> f32 {
+    let breaks = items
+        .windows(2)
+        .filter(|pair| pair[0].section() != pair[1].section())
+        .count();
+    items.len() as f32 * POPUP_ROW + breaks as f32 * POPUP_BREAK
+}
+
+fn popup_height(items: &[Choice]) -> f32 {
+    stacked(items) + 2.0 * POPUP_PADDING
 }
 
 impl Popup {
@@ -390,7 +464,7 @@ impl Popup {
         } else {
             button.left
         };
-        let top = button.top - 8.0 - popup_height(items.len());
+        let top = button.top - 8.0 - popup_height(&items);
         Self {
             items,
             at: (left, top),
@@ -400,9 +474,14 @@ impl Popup {
     }
 
     pub fn area(&self, width: f32, height: f32) -> Area {
-        let tall = popup_height(self.items.len());
+        let tall = popup_height(&self.items);
         let (x, y) = self.at;
-        let top = if y + tall > height - 8.0 { y - tall } else { y };
+        // Not under the dock, which stays in front.
+        let top = if y + tall > height - BOTTOM {
+            y - tall
+        } else {
+            y
+        };
         Area {
             left: x.min(width - self.width - 24.0).max(8.0),
             top: top.max(8.0),
@@ -415,10 +494,15 @@ impl Popup {
         let area = self.area(width, height);
         Area {
             left: area.left + POPUP_PADDING,
-            top: area.top + POPUP_PADDING + index as f32 * POPUP_ROW,
+            top: area.top + POPUP_PADDING + stacked(&self.items[..=index]) - POPUP_ROW,
             width: area.width - 2.0 * POPUP_PADDING,
             height: POPUP_ROW,
         }
+    }
+
+    /// Whether a line sets the item apart from the one above.
+    pub fn starts_section(&self, index: usize) -> bool {
+        index > 0 && self.items[index].section() != self.items[index - 1].section()
     }
 
     pub fn item_at(&self, x: f32, y: f32, width: f32, height: f32) -> Option<usize> {
@@ -487,6 +571,27 @@ impl Pins {
             // First, so that a newly pinned app is always in view.
             chosen.insert(0, target.to_string());
         }
+        self.save(chosen);
+    }
+
+    /// Moves `target` among the pinned apps on screen.
+    pub fn shift(&mut self, shown: &[Entry], target: &str, to: Shift) {
+        let mut chosen: Vec<String> = shown.iter().map(|e| e.target.clone()).collect();
+        let Some(from) = chosen.iter().position(|t| t == target) else {
+            return;
+        };
+        let moved = chosen.remove(from);
+        chosen.insert(to.place().min(chosen.len()), moved);
+        // Those not on screen, such as hidden apps, stay pinned.
+        for pin in self.chosen.take().unwrap_or_default() {
+            if !chosen.iter().any(|t| t.eq_ignore_ascii_case(&pin)) {
+                chosen.push(pin);
+            }
+        }
+        self.save(chosen);
+    }
+
+    fn save(&mut self, chosen: Vec<String>) {
         // Losing the pins is harmless, so a failed write is ignored.
         let _ = std::fs::write(&self.path, chosen.join("\n"));
         self.chosen = Some(chosen);
@@ -599,8 +704,19 @@ pub fn added_lately() -> Vec<String> {
             }
         }
     }
+    newest_first(found)
+}
+
+/// Each name once: an app may have a shortcut for everyone and one of the user.
+fn newest_first(mut found: Vec<(SystemTime, String)>) -> Vec<String> {
     found.sort_by_key(|(created, _)| std::cmp::Reverse(*created));
-    found.into_iter().map(|(_, name)| name).collect()
+    let mut names: Vec<String> = Vec::with_capacity(found.len());
+    for (_, name) in found {
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
 }
 
 #[cfg(test)]
@@ -727,6 +843,57 @@ mod tests {
     }
 
     #[test]
+    fn an_apps_menu_has_sections_and_stays_above_the_dock() {
+        let app = || "app".to_string();
+        let mut items: Vec<Choice> = (Shift::from(1, 3).into_iter())
+            .map(|to| Choice::Move(app(), to))
+            .collect();
+        assert_eq!(items.len(), 3);
+        items.extend([
+            Choice::Unpin(app()),
+            Choice::RunAsAdmin(app()),
+            Choice::Reveal(app()),
+            Choice::PinToDock(app()),
+            Choice::Hide(app()),
+            Choice::Uninstall(Removal::Settings),
+        ]);
+        let (width, height) = (1536.0, 863.0);
+        let menu = Popup::new(items, (400.0, 600.0));
+        let whole = menu.area(width, height);
+        assert!(whole.top >= 0.0 && whole.top + whole.height <= height - BOTTOM);
+        let breaks: Vec<usize> = (0..9).filter(|&i| menu.starts_section(i)).collect();
+        assert_eq!(breaks, [4, 6]);
+        for i in 0..9 {
+            let row = menu.row(i, width, height);
+            let middle = (row.left + 5.0, row.top + row.height / 2.0);
+            assert_eq!(menu.item_at(middle.0, middle.1, width, height), Some(i));
+        }
+        let last = menu.row(8, width, height);
+        assert_eq!(
+            last.top + last.height + POPUP_PADDING,
+            whole.top + whole.height
+        );
+    }
+
+    #[test]
+    fn pins_move_and_keep_those_not_on_screen() {
+        let apps = ["a", "b", "c"].map(|id| Entry::new(Kind::App, id, id));
+        let path = std::env::temp_dir().join(format!("muelle-shift-{}", std::process::id()));
+        let _ = std::fs::write(&path, "a\nhidden\nb\nc");
+        let mut pins = Pins::load(path.clone());
+        let mut order = |target: &str, to: Shift| {
+            let shown = pins.entries(&apps, &[]);
+            pins.shift(&shown, target, to);
+            std::fs::read_to_string(&path).unwrap_or_default()
+        };
+        assert_eq!(order("c", Shift::First), "c\na\nb\nhidden");
+        assert_eq!(order("c", Shift::Right(1)), "a\nc\nb\nhidden");
+        assert_eq!(order("b", Shift::Left(1)), "a\nb\nc\nhidden");
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(Shift::from(0, 1), []);
+    }
+
+    #[test]
     fn arrows_move_between_neighbours() {
         let laid = screen(1920.0, 1080.0, 8, 6, Apps::List(40), 0);
         let first = laid.neighbour(None, 1, 0);
@@ -734,6 +901,26 @@ mod tests {
         assert_eq!(laid.neighbour(first, 1, 0), Some(Slot::Pinned(1)));
         assert_eq!(laid.neighbour(first, -1, 0), first);
         assert_eq!(laid.neighbour(first, 0, 1), Some(Slot::Recommended(0)));
+    }
+
+    #[test]
+    fn arrows_leave_a_category_card_for_the_one_beside_it() {
+        for (width, height) in [(1920.0, 1080.0), (1280.0, 720.0)] {
+            let laid = screen(width, height, 8, 0, Apps::Cards(&[9, 1, 9]), 0);
+            let card = |group| Some(Slot::Card(group));
+            assert_eq!(laid.neighbour(card(0), 1, 0), Some(Slot::Preview(1, 0)));
+            assert_eq!(laid.neighbour(card(1), 1, 0), Some(Slot::Preview(2, 0)));
+            assert_eq!(laid.neighbour(card(1), -1, 0), Some(Slot::Preview(0, 1)));
+            assert_eq!(laid.neighbour(card(0), -1, 0), card(0));
+        }
+    }
+
+    #[test]
+    fn an_app_with_two_new_shortcuts_is_recommended_once() {
+        let at = |days| SystemTime::UNIX_EPOCH + Duration::from_secs(days * 86_400);
+        let found = [(1, "Paint"), (3, "Editor"), (2, "Player"), (2, "Editor")]
+            .map(|(day, name): (u64, &str)| (at(day), name.to_string()));
+        assert_eq!(newest_first(found.into()), ["Editor", "Player", "Paint"]);
     }
 
     #[test]
