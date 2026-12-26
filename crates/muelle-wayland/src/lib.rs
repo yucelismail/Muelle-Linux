@@ -14,6 +14,7 @@ mod hide;
 mod hover;
 mod icons;
 mod label;
+mod menu;
 mod pixels;
 mod pointer;
 mod press;
@@ -27,6 +28,7 @@ pub use activation::WithToken;
 pub use canvas::{Area, Canvas, Draw, Item, Lifts, PixelOrder};
 pub use geometry::{Hiding, Placement};
 pub use label::{LabelCanvas, Labels};
+pub use menu::{Chosen, MenuCanvas, MenuLayout, Menus};
 pub use press::{Button, Click, Key};
 pub use shell::{
     Error, FollowWindows, OnClick, Options, Peek, Peeks, PlacementFor, Shell, WindowsIn,

@@ -45,7 +45,7 @@ seen parts of it. Everything else is waiting for you.
 | --- | --- | --- |
 | Foundations | Shared code that builds and is tested on both systems | Done |
 | The dock you see | Glass, theme, magnification, icons, labels | Done; a comparison with the Windows dock is left |
-| Live apps | Start, switch and minimize apps; running dots; pins | Open apps and their dots are there, and a click starts an app, switches to it or minimizes it; closing and pinning are next |
+| Live apps | Start, switch and minimize apps; running dots; pins | Open apps and their dots are there, and a click starts an app, switches to it or minimizes it; in KDE and Hyprland its menu pins it and quits it |
 | Living on your desktop | Auto-hide, on each display only its own open apps, start at sign-in, a safe way back | The dock can hide, always or only when a window needs the room |
 | Beta | Menus, drag and drop, Settings, packages | Planned |
 | After the beta | Menu bar, window previews, search, widgets, more desktops | Planned |
@@ -129,7 +129,7 @@ cargo test -p muelle-linux -p muelle-wayland -p muelle-desktop -p muelle-xdg
 
 The CI checks the shared crates too, and runs the `scripts/linux/test-*.sh`,
 which look at the dock on a screen of their own. It has no KWin: run
-`test-minimize.sh`, `test-effect.sh`, and those that take `kwin` as their
+`test-minimize.sh`, `test-effect.sh`, `test-menu.sh`, and those that take `kwin` as their
 argument, yourself if you change what they test.
 
 [CONTRIBUTING.md](CONTRIBUTING.md) has the rest. A first contribution does not

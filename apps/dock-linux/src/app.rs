@@ -20,8 +20,8 @@ use calloop::{
 use muelle_config::{Appearance, Config, DockPosition, Look};
 use muelle_core::{frame::DockEdge, layout::Metrics};
 use muelle_wayland::{
-    Button, Canvas, Click, Draw, Hiding, Item, Key, LabelCanvas, Labels, Options, Peek, PixelOrder,
-    Placement, Shell, WindowId, Windows, WithToken,
+    Button, Canvas, Chosen, Click, Draw, Hiding, Item, Key, LabelCanvas, Labels, MenuCanvas,
+    MenuLayout, Menus, Options, Peek, PixelOrder, Placement, Shell, WindowId, Windows, WithToken,
 };
 use muelle_xdg::{BaseDirs, IconDirs, Locale};
 
@@ -38,6 +38,7 @@ use crate::{
     },
     launch::{Launches, Starter},
     log, memory,
+    menu::{self, AppMenu, MenuAction, Strings},
     palette::{self, Palette},
     picture::{Picture, Place, Target},
     plate::{self, Painter, Scene},
@@ -147,6 +148,14 @@ fn show(event_loop: &mut EventLoop<'static, Shell>, signals: Signals) -> Result<
         appearance,
         desktop: Rc::clone(&desktop),
     };
+    let strings = Strings::new(config.language, Locale::from_env().tags());
+    let menus = AppMenus {
+        live: Rc::clone(&live),
+        appearance,
+        desktop: Rc::clone(&desktop),
+        strings,
+        open: None,
+    };
     let other_desktops = config.show_other_workspaces;
     #[cfg(feature = "dbus")]
     let lamp = Rc::new(RefCell::new(None));
@@ -189,14 +198,19 @@ fn show(event_loop: &mut EventLoop<'static, Shell>, signals: Signals) -> Result<
             follows && live.follow(windows)
         }),
         click: Box::new(move |windows, click| clicks.click(windows, click)),
+        menus: Box::new(menus),
         windows_in: Box::new(move |windows, output, tell| owners.windows_in(windows, output, tell)),
         lifts: Box::new(move |output, now| bouncing.lifts(output, now)),
         peeks: Box::new(move || peeking.peeks.take()),
         hold: follows.then_some(THEME_WAIT),
         log: log::line,
     };
-    let result =
-        Shell::connect(&event_loop.handle(), options).and_then(|shell| shell.run(event_loop));
+    let result = Shell::connect(&event_loop.handle(), options).and_then(|shell| {
+        if shell.has_menus() {
+            store.borrow_mut().set_rows(menu::names(&strings));
+        }
+        shell.run(event_loop)
+    });
     #[cfg(feature = "dbus")]
     if let Some(lamp) = lamp.take() {
         lamp.end();
@@ -468,6 +482,34 @@ impl Live {
         None
     }
 
+    /// Does what a row of an app's menu is for, with the windows as they are now.
+    fn choose(self: &Rc<Self>, windows: &Windows, action: MenuAction, click: &Click) -> Chosen {
+        let app = &*click.key;
+        match action {
+            MenuAction::Open | MenuAction::NewWindow => {
+                return Chosen {
+                    start: self.start(windows, click, Instant::now()),
+                    rearranged: false,
+                };
+            }
+            MenuAction::Quit => {
+                // They may ask whether to save something, and stay.
+                for number in self.apps.borrow().all_windows_of(app) {
+                    if let Some(id) = windows.numbered(number) {
+                        windows.close(id);
+                    }
+                }
+                return Chosen::default();
+            }
+            MenuAction::Keep { kept } => self.apps.borrow_mut().keep(app, !kept),
+            MenuAction::Forget => self.apps.borrow_mut().forget(app),
+        }
+        Chosen {
+            start: None,
+            rearranged: self.follow(windows),
+        }
+    }
+
     /// Starts an app as soon as there is a token, or none in time.
     fn start(self: &Rc<Self>, windows: &Windows, click: &Click, now: Instant) -> Option<WithToken> {
         let key = &click.key;
@@ -648,6 +690,60 @@ impl Labels for Names {
         self.with(canvas.output, canvas.item, canvas.scale, |text| {
             pill.draw(canvas.pixels, text, colors);
         });
+    }
+}
+
+/// The menus of the apps in the docks.
+struct AppMenus {
+    live: Rc<Live>,
+    appearance: Appearance,
+    desktop: Rc<Desktop>,
+    strings: Strings,
+    open: Option<AppMenu>,
+}
+
+impl Menus for AppMenus {
+    fn open(&mut self, _: &Windows, click: &Click, scale: u32) -> Option<MenuLayout> {
+        let rows = menu::rows(self.live.apps.borrow().menu_state(&click.key)?);
+        if rows.is_empty() {
+            return None;
+        }
+        let store = self.live.store.borrow();
+        let text = |name: &str| store.text(name, scale);
+        let menu = AppMenu::new(rows, &self.strings, scale as f32 / 120.0, text);
+        Some(self.open.insert(menu).layout())
+    }
+
+    fn draw(&mut self, canvas: MenuCanvas<'_>) {
+        let Some(menu) = &self.open else {
+            return;
+        };
+        let store = self.live.store.borrow();
+        let colors = palette::menu(self.desktop.look(self.appearance).light);
+        let scale = canvas.scale;
+        let mut canvas = menu::Canvas {
+            pixels: canvas.pixels,
+            width: canvas.width as usize,
+            height: canvas.height as usize,
+            highlighted: canvas.highlighted,
+            scale: scale as f32 / 120.0,
+            order: order(canvas.order),
+        };
+        menu.draw(&mut canvas, &self.strings, colors, |name| {
+            store.text(name, scale)
+        });
+    }
+
+    fn choose(&mut self, windows: &Windows, row: usize, click: &Click) -> Chosen {
+        let menu = self.open.as_ref();
+        let Some(row) = menu.and_then(|menu| menu.rows.get(row)) else {
+            return Chosen::default();
+        };
+        self.live.choose(windows, row.action, click)
+    }
+
+    fn closed(&mut self) {
+        self.open = None;
     }
 }
 

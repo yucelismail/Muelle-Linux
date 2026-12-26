@@ -44,6 +44,8 @@ struct Running {
 pub struct Store {
     /// Of what is in the dock, each once.
     names: Vec<Arc<str>>,
+    /// And of the rows of menus.
+    rows: Vec<Arc<str>>,
     request: Request,
     log: fn(&str),
     /// The last one was needed last.
@@ -64,6 +66,7 @@ impl Store {
         let (sender, news) = channel();
         Self {
             names,
+            rows: Vec::new(),
             request,
             log,
             sets: Vec::new(),
@@ -81,8 +84,16 @@ impl Store {
     pub fn set_names(&mut self, names: Vec<Arc<str>>) {
         self.names = names;
         for set in &mut self.sets {
-            set.texts.retain(|name, _| self.names.contains(name));
+            let kept = self.names.iter().chain(&self.rows);
+            set.texts
+                .retain(|name, _| kept.clone().any(|kept| kept == name));
         }
+    }
+
+    /// What the menus need besides the names, from now on. Drawn with them, so
+    /// that it is there before the first menu.
+    pub fn set_rows(&mut self, rows: Vec<Arc<str>>) {
+        self.rows = rows;
     }
 
     /// A dock is drawn at this scale. `start_next` has the names drawn.
@@ -131,7 +142,8 @@ impl Store {
             return;
         }
         let lacking = |set: &Set| -> Arc<[Arc<str>]> {
-            let names = self.names.iter();
+            let more = self.rows.iter().filter(|row| !self.names.contains(row));
+            let names = self.names.iter().chain(more);
             let lacking = names.filter(|&name| !set.texts.contains_key(name));
             lacking.map(Arc::clone).collect()
         };
@@ -193,7 +205,7 @@ impl Store {
         // the first few are not: the others would wait behind them for ever.
         let answered = if texts.is_empty() { TRIES } else { texts.len() };
         for (index, name) in running.names.iter().enumerate().take(answered) {
-            if self.names.contains(name) {
+            if self.names.contains(name) || self.rows.contains(name) {
                 // A copy that belongs to this thread, as with the icons: what
                 // the other one held is then free.
                 let text = texts.get(index).cloned().flatten();

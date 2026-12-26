@@ -151,6 +151,17 @@ impl Hover {
         !self.amount.is_settled()
     }
 
+    /// The pose it ends in if the pointer stays.
+    pub fn goal(&self) -> Pose {
+        if self.amount.target == 0.0 {
+            return Pose::REST;
+        }
+        Pose {
+            cursor: self.cursor,
+            amount: self.amount.target,
+        }
+    }
+
     pub fn pose(&self) -> Pose {
         if self.amount.value == 0.0 {
             // Wherever the pointer was, this is the same picture.
@@ -179,6 +190,19 @@ mod tests {
             hover.step(FRAME);
         }
         assert!(!hover.is_moving());
+    }
+
+    #[test]
+    fn the_goal_is_there_before_the_pose() {
+        let mut hover = Hover::default();
+        assert_eq!(hover.goal(), Pose::REST);
+        hover.moved(1, true, (50.0, 10.0), REACH);
+        let goal = hover.goal();
+        assert_ne!(hover.pose(), goal);
+        settled(&mut hover);
+        assert_eq!(hover.pose(), goal);
+        hover.left(1);
+        assert_eq!(hover.goal(), Pose::REST);
     }
 
     #[test]
