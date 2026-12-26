@@ -257,6 +257,8 @@ if wanted close; then
   closes "a click on the dock"
   sleep 0.5
   [[ $(names) == red && $(starts) == 0 ]] || fail "something started: $(names)"
+  # It would be minimized otherwise.
+  [[ $(front) == red ]] || fail "in front: $(front)"
 
   begin "a click that is not on one row does nothing"
   open_menu 0
@@ -403,6 +405,31 @@ if wanted gone; then
   opens open blue r2
   sleep 0.4
   [[ $(menu) != none ]] || fail "it closed: $(why)"
+
+  if [[ $KWIN_SCALE == 1 ]]; then
+    begin "the icons move on a surface that is as long as the screen already"
+    ends
+    # In front, so that KWin leaves the menu alone when blue goes.
+    opens open red
+    script "workspace.activeWindow = $(window red);"
+    expect red front
+    many=$(printf ', "%s.desktop"' {0..16})
+    start "{\"pinned\": [\"red.desktop\", \"yellow.desktop\"$many], \"showRecents\": false}"
+    # 19 icons are 1146 long, and blue with its line makes that 1243.
+    X=$((W / 2 - 621 + 33))
+    open_menu 0
+    before=$(width)
+    closing
+    tell "close blue" "close r2"
+    closes "its icon has moved"
+    [[ $(width) == "$before" ]] || fail "the surface has changed: $before, $(width)"
+    ends
+    tell "close red"
+    opens open blue
+    X=$((W / 2 - 66))
+    start "{$PINS, \"showRecents\": false}"
+    open_menu 0
+  fi
 
   begin "the dock ends with an open menu"
   ends

@@ -163,11 +163,16 @@ struct Picture {
 }
 
 /// Where the icon is. The menu goes when that changes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Spot {
-    /// Of the dock's surface.
+    pub edge: DockEdge,
+    /// Of the dock's surface: what it is to be, and what it is.
     pub size: (u32, u32),
+    pub configured: (u32, u32),
     pub index: usize,
+    /// On the surface, and the icon's place on it, at rest.
+    pub bar: Area,
+    pub place: Rect,
     pub scale: Scale,
 }
 
@@ -383,6 +388,9 @@ impl Shell {
             return;
         };
         let scale = drawn.scale;
+        if scale != spot.scale {
+            return;
+        }
         let edge = dock.geometry.edge();
         // Where the icon will be: it may still grow.
         let drawing = placed(&dock.geometry, drawn.size, scale, dock.hover.goal());

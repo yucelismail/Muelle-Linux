@@ -1995,7 +1995,7 @@ A right click on an app opens its menu, on release: "Open" or "New Window", "Kee
 - **Escape** closes it. KWin and Hyprland give the keys to the menu but do not close it themselves, so the dock listens to the keyboard while a menu is open, and only for that key. Arrow keys come with Phase 5.
 - **Only where the grab is known to work:** in KWin and Hyprland, told by the protocols they offer. After a menu in Sway the keys can go to the wrong window, so there, and in other compositors, a right click does nothing yet. They get a menu on a layer surface of its own.
 
-`scripts/linux/test-menu.sh` passes in virtual KWin 6.6.7 (33 cases, at scales 1, 1.25, 1.5 and 2). Tried by hand in a Hyprland inside of a virtual KWin, at scales 1 and 1.5: opening, choosing, Escape, a click outside, and the token that brings a new window to the front.
+`scripts/linux/test-menu.sh` passes in virtual KWin 6.6.7 (34 cases at scale 1, and 33 at 1.25, 1.5 and 2). Tried by hand in a Hyprland inside of a virtual KWin, at scales 1 and 1.5: opening, choosing, Escape, a click outside, and the token that brings a new window to the front.
 
 In a release build in virtual KWin a menu is on the screen 10 ms after the click (median of 31, at most 19 ms). With an open menu and after it there is no CPU time and there are no wake-ups. The program has 7.43 MB, 0.09 MB more than before.
 

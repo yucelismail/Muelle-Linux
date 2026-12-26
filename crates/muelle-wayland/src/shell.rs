@@ -413,9 +413,16 @@ impl Dock {
     /// And where it will be with this placement, in the room there is.
     pub fn next_spot(&self, placement: &Placement, key: &Key) -> Option<MenuSpot> {
         let mut keys = placement.keys.iter();
+        let index = keys.position(|other| other.as_ref() == Some(key))?;
+        let geometry = Geometry::new(placement, self.room.span, self.room.scale);
+        let (_, place) = geometry.slots().nth(index)?;
         Some(MenuSpot {
-            index: keys.position(|other| other.as_ref() == Some(key))?,
-            size: Geometry::new(placement, self.room.span, self.room.scale).size,
+            edge: geometry.edge(),
+            size: geometry.size,
+            configured: self.size,
+            index,
+            bar: geometry.bar(self.size),
+            place,
             scale: self.room.scale,
         })
     }
@@ -764,7 +771,7 @@ impl Shell {
                 self.frames.slept();
             }
         }
-        self.menu = None;
+        self.close_menu("the dock ends");
         self.docks.clear();
         let reports = [
             self.frames.report(),
