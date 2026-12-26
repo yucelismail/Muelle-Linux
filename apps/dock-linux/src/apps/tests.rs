@@ -4,7 +4,6 @@ use muelle_config::DockGroup;
 use muelle_xdg::Locale;
 
 use super::*;
-use crate::menu::MenuAction;
 
 /// Apps are single letters; only the programs of capital letters are there.
 fn entry(id: &str) -> Option<DesktopEntry> {
@@ -366,11 +365,7 @@ fn a_group_has_its_installed_apps_and_can_be_taken_apart() {
     assert_eq!(apps.members("muelle:group:1"), None);
     apps.set_catalog(all());
     let members = apps.members("muelle:group:1").unwrap_or_default();
-    let id = |member: &MenuAction| match member {
-        MenuAction::Member { app, .. } => app.to_string(),
-        other => format!("{other:?}"),
-    };
-    let ids: Vec<String> = members.iter().map(id).collect();
+    let ids: Vec<&str> = members.iter().map(|member| &*member.app).collect();
     assert_eq!(ids, ["Y", "Z"]);
     assert_eq!(
         (apps.members("A"), apps.members("muelle:group:2")),

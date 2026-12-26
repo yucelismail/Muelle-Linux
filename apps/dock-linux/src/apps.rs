@@ -13,6 +13,7 @@ use muelle_config::{Config, DockApps, DockGroup};
 use muelle_core::roster::{Group, MAX_RECENT, Roster, is_group_id, is_separator_id};
 use muelle_xdg::{AppMatcher, DesktopEntry, matcher};
 
+use crate::group::Member;
 use crate::{label::name, launch::Command, menu, proc::Process};
 
 /// Before the app ID of windows that belong to no installed app. They have a
@@ -637,18 +638,19 @@ impl Apps {
         })
     }
 
-    /// The rows for the apps of a group that are installed. `None` if it is
+    /// The apps of a group that are installed. `None` if it is
     /// no group, or not all apps are known yet: the lists may still be read
     /// anew.
-    pub fn members(&self, group: &str) -> Option<Vec<menu::MenuAction>> {
+    pub fn members(&self, group: &str) -> Option<Vec<Member>> {
         let group = self.roster.group(group)?;
         self.catalog.matcher.as_ref()?;
         let known = |id: &String| {
             let app = self.catalog.apps.get(id.as_str())?;
-            Some(menu::MenuAction::Member {
+            Some(Member {
                 app: id.as_str().into(),
                 name: Arc::clone(&app.name),
                 icon: app.icon.clone(),
+                running: self.all_windows_of(id).next().is_some(),
             })
         };
         Some(group.apps.iter().filter_map(known).collect())

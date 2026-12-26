@@ -42,6 +42,9 @@ const FORM: Form = Form {
     deviation: 6.0,
     drop: 5.0,
 };
+/// Between an icon and its menu: that of the labels. Or from the bar, as long as
+/// that is larger: where windows may not be, KWin cuts a menu.
+const GAP: u32 = 8;
 /// Room for it: beside the menu, above and below.
 const SHADOW: (u32, u32, u32) = (18, 13, 23);
 const ROW_CORNER: f32 = 5.0;
@@ -198,6 +201,9 @@ impl AppMenu {
             size: (width, end + PAD),
             rows: places,
             shadow: SHADOW,
+            columns: None,
+            gap: GAP,
+            center: None,
         };
         Self {
             all: rows.clone(),
@@ -315,7 +321,7 @@ impl AppMenu {
 }
 
 /// About how wide a name will be, in logical pixels; rather more than less.
-fn guessed(name: &str) -> u32 {
+pub fn guessed(name: &str) -> u32 {
     let of = |letter: char| match letter {
         'i' | 'j' | 'l' | 'I' | ' ' | '.' | ',' | ':' | ';' | '\'' | '|' | '!' => 4,
         'f' | 'r' | 't' | '-' | '(' | ')' | '[' | ']' | '/' => 6,

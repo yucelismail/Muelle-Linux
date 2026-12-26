@@ -21,7 +21,8 @@ use muelle_config::{Appearance, Config, DockPosition, Look};
 use muelle_core::{frame::DockEdge, layout::Metrics, roster::is_group_id};
 use muelle_wayland::{
     Button, Canvas, Chosen, Click, Draw, Hiding, Item, Key, LabelCanvas, Labels, MenuCanvas,
-    MenuLayout, Menus, Options, Peek, PixelOrder, Placement, Shell, WindowId, Windows, WithToken,
+    MenuDrawn, MenuLayout, MenuPlace, Menus, Options, Peek, PixelOrder, Placement, Shell, WindowId,
+    Windows, WithToken,
 };
 use muelle_xdg::{BaseDirs, IconDirs, Locale};
 
@@ -30,6 +31,7 @@ use crate::{
     badge,
     bounce::{self, Bounces},
     click::{self, Able, Action},
+    group::{self, Member},
     icon::{
         gallery::{Gallery, Sides},
         process,
@@ -491,7 +493,12 @@ impl Live {
     fn rows(&self, windows: &Windows, key: &str) -> Option<Vec<Row>> {
         let apps = self.apps.borrow();
         if let Some(members) = apps.members(key) {
-            return Some(menu::group_rows(members));
+            let row = |member: Member| MenuAction::Member {
+                app: member.app,
+                name: member.name,
+                icon: member.icon,
+            };
+            return Some(menu::group_rows(members.into_iter().map(row).collect()));
         }
         let state = apps.menu_state(key)?;
         let own: Vec<u64> = apps.all_windows_of(key).collect();
@@ -736,18 +743,39 @@ impl Labels for Names {
     }
 }
 
+enum Opened {
+    Rows(AppMenu),
+    Group(group::View),
+}
+
 /// The menus of the apps in the docks.
 struct AppMenus {
     live: Rc<Live>,
     appearance: Appearance,
     desktop: Rc<Desktop>,
     strings: Strings,
-    open: Option<AppMenu>,
+    open: Option<Opened>,
     painter: Painter,
 }
 
 impl Menus for AppMenus {
-    fn open(&mut self, windows: &Windows, click: &Click, scale: u32) -> Option<MenuLayout> {
+    fn open(&mut self, windows: &Windows, click: &Click, place: &MenuPlace) -> Option<MenuLayout> {
+        let scale = place.scale;
+        if self.opens_at_once(&click.key) && click.button == Button::Left {
+            let members = self.live.apps.borrow().members(&click.key)?;
+            if members.is_empty() {
+                return None;
+            }
+            let mut store = self.live.store.borrow_mut();
+            store.need(scale);
+            let names = members.iter().map(|member| Arc::clone(&member.name));
+            store.set_titles(scale, names.collect());
+            store.start_next();
+            let view = group::View::new(members, place, |name| store.text(name, scale));
+            let layout = view.layout();
+            self.open = Some(Opened::Group(view));
+            return Some(layout);
+        }
         let rows = self.live.rows(windows, &click.key)?;
         if rows.is_empty() {
             return None;
@@ -764,19 +792,26 @@ impl Menus for AppMenus {
         store.start_next();
         let text = |name: &str| store.text(name, scale);
         let menu = AppMenu::new(rows, &self.strings, scale as f32 / 120.0, text);
-        Some(self.open.insert(menu).layout())
+        let layout = menu.layout();
+        self.open = Some(Opened::Rows(menu));
+        Some(layout)
     }
 
     fn fit(&mut self, height: u32) -> Option<MenuLayout> {
-        self.open.as_mut().map(|menu| menu.fit(height))
+        self.open.as_mut().map(|open| match open {
+            Opened::Rows(menu) => menu.fit(height),
+            Opened::Group(view) => view.fit(height),
+        })
     }
 
     fn opens_at_once(&self, key: &str) -> bool {
         is_group_id(key)
     }
 
-    fn draw(&mut self, canvas: MenuCanvas<'_>) -> Option<f32> {
-        let menu = self.open.as_ref()?;
+    fn draw(&mut self, canvas: MenuCanvas<'_>) -> MenuDrawn {
+        let Some(open) = &mut self.open else {
+            return MenuDrawn::default();
+        };
         let store = self.live.store.borrow();
         let gallery = self.live.gallery.borrow();
         // The dock may not have been drawn since that has changed.
@@ -784,6 +819,38 @@ impl Menus for AppMenus {
         let look = self.desktop.look(self.appearance);
         let colors = palette::menu(look, self.desktop.accent.get());
         let scale = canvas.scale;
+        let menu = match open {
+            Opened::Rows(menu) => menu,
+            Opened::Group(view) => {
+                let colors = group::Colors {
+                    glass: Palette::new(look),
+                    light: look.light,
+                    label: palette::label(look.light),
+                    ink: colors.ink,
+                };
+                let canvas = group::Canvas {
+                    size: (canvas.width as usize, canvas.height as usize),
+                    pixels: canvas.pixels,
+                    plate: area(canvas.plate),
+                    highlighted: canvas.highlighted,
+                    scale: scale as f32 / 120.0,
+                    order: order(canvas.order),
+                };
+                let corner = view.corner(canvas.scale);
+                let moves = view.draw(
+                    &mut self.painter,
+                    canvas,
+                    &colors,
+                    |name| store.text(name, scale),
+                    |icon| gallery.any(icon),
+                );
+                return MenuDrawn {
+                    columns: view.layout().columns,
+                    blurred: corner.filter(|_| look.glass.has_backdrop()),
+                    moves,
+                };
+            }
+        };
         let mut canvas = menu::Canvas {
             pixels: canvas.pixels,
             width: canvas.width as usize,
@@ -802,15 +869,22 @@ impl Menus for AppMenus {
             |icon| gallery.any(icon),
         );
         let corner = menu::corner(canvas.scale);
-        look.glass.has_backdrop().then_some(corner)
+        MenuDrawn {
+            columns: None,
+            blurred: look.glass.has_backdrop().then_some(corner),
+            moves: false,
+        }
     }
 
     fn choose(&mut self, windows: &Windows, row: usize, click: &Click) -> Chosen {
-        let menu = self.open.as_ref();
-        let Some(row) = menu.and_then(|menu| menu.rows.get(row)) else {
-            return Chosen::default();
+        let action = match &self.open {
+            Some(Opened::Rows(menu)) => menu.rows.get(row).map(|row| row.action.clone()),
+            Some(Opened::Group(view)) => view.action(row),
+            None => None,
         };
-        self.live.choose(windows, &row.action, click)
+        action.map_or_else(Chosen::default, |action| {
+            self.live.choose(windows, &action, click)
+        })
     }
 
     fn closed(&mut self) {

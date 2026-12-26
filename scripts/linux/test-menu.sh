@@ -820,30 +820,63 @@ if wanted groups; then
   [[ $(cat "$STARTS") == "blue token:yes" ]] || grep -q "no activation token in time" "$LOG" ||
     fail "started as: $(cat "$STARTS")"
 
-  begin "the left button shows the apps, too, and closes them again"
+  # The middle of an icon of the fan: the second one is the last, and bends.
+  fan() { # number
+    local x=$((MX + 266 + 29 * $1)) y=$((MY + MH - 30 - 62 * $1))
+    pointer move $((x - 2)) "$y"
+    pointer move "$x" "$y"
+  }
+  unfold() {
+    local before
+    before=$(menus) AT=60
+    over 60
+    left
+    expect $((before + 1)) menus
+    read -r MX MY MW MH < <(menu)
+    # Two apps, and what is around them.
+    ((MW >= 341 && MW <= 345 && MH >= 128 && MH <= 132)) || fail "it is $MW x $MH"
+  }
+
+  begin "the left button unfolds it, and closes it again"
   away
   rests
-  before=$(menus)
-  over 60
-  left
-  expect $((before + 1)) menus
-  read -r MX MY MW MH < <(menu)
-  ((MH >= 93 && MH <= 96)) || fail "it is $MH high"
+  unfold
+  # The icon has grown, and moved with that.
+  ((MX + 266 >= X + 57 && MX + 266 <= X + 75)) || fail "it is at $MX, not above $((X + 60))"
   closing
   over 60
   left
   closes "a click on the dock"
   sleep 0.5
+  before=$(menus)
+  unfold
   [[ $(menus) == $((before + 1)) ]] || fail "it opened again"
+  escape
+
+  begin "a click between the apps is one beside it"
+  away
+  rests
+  unfold
+  closing
+  pointer move $((MX + 20)) $((MY + 10))
+  left
+  closes "$OUTSIDE"
+
+  begin "it comes to rest once it is unfolded"
+  away
+  rests
+  unfold
+  sleep 0.5
+  expect_idle
+
+  begin "a click on one of its apps"
+  escape
   opens open yellow
   activate yellow
   rests
-  before=$(menus) AT=60
-  over 60
+  unfold
+  fan 1
   left
-  expect $((before + 1)) menus
-  read -r MX MY MW MH < <(menu)
-  choose 1
   expect blue1 front
   [[ $(starts) == 1 ]] || fail "it was started again"
 
@@ -864,6 +897,25 @@ if wanted groups; then
   [[ $(python3 -c 'import json, sys; print(len(json.load(open(sys.argv[1]))["groups"]))' "$WORK/home/muelle/config.json") == 0 ]] ||
     fail "the group is still in the settings"
   expect 3 icons_shown
+  ends
+
+  begin "beside a dock on a side it is a grid"
+  EDGE=left
+  start "{\"pinned\": [\"yellow.desktop\", \"muelle:group:1\"], \"groups\": [$GROUP], \"showRecents\": false, \"dockPosition\": \"left\"}"
+  activate yellow
+  before=$(menus) AT=60
+  over 60
+  left
+  expect $((before + 1)) menus
+  read -r MX MY MW MH < <(menu)
+  # Two cells in a row.
+  ((MW >= 216 && MW <= 220 && MH >= 116 && MH <= 120)) || fail "it is $MW x $MH"
+  ((MX > 65 && MX < 150 && MY >= 0 && MY + MH <= H)) || fail "it is at $MX $MY"
+  pointer move $((MX + 150)) $((MY + 40))
+  pointer move $((MX + 154)) $((MY + 44))
+  left
+  expect blue1 front
+  EDGE=bottom
   ends
 fi
 
