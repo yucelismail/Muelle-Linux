@@ -51,6 +51,7 @@ jobs:
       - run: scripts/linux/test-live.sh
       - run: scripts/linux/test-filters.sh
       - run: scripts/linux/test-click.sh
+      - run: scripts/linux/test-menu.sh sway
       - run: scripts/linux/test-launch.sh
       - run: scripts/linux/test-bounce.sh
       - run: scripts/linux/test-apps.sh

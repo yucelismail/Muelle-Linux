@@ -1,47 +1,61 @@
 #!/usr/bin/env bash
-# The menu of an app in the built Linux dock, in a KWin of its own without a
-# screen: where it opens, when it goes, and what its rows do.
+# The menu of an app in the built Linux dock, in a compositor of its own without
+# a screen: where it opens, when it goes, and what its rows do.
 #
 # Usage, after
 #   cargo build -p muelle-linux
 #   cargo build -p muelle-wayland --example client --example pointer
-#   scripts/linux/test-menu.sh [PART] [SCALE]
+#   scripts/linux/test-menu.sh [sway|kwin] [PART] [SCALE]    # kwin
 #
-# The parts are place, close, hide, gone, rows, titles and groups; without one all
-# are run. They may run at the same time.
+# The parts are place, close, hide, gone, rows, titles, groups and, only in Sway,
+# screens; without one all are run. They may run at the same time.
 #
-# Needs KWin, dbus-daemon and gdbus. In Sway there are no menus yet.
+# With KWin it needs dbus-daemon and gdbus.
 #
 # Environment: IDLE (seconds in which nothing may happen, 3) and that of
 # harness.sh.
 # shellcheck disable=SC2329 # called by `eventually`
 set -euo pipefail
 
-command -v gdbus >/dev/null || {
+MENU_KIND=kwin
+if [[ ${1:-} == sway || ${1:-} == kwin ]]; then
+  MENU_KIND=$1
+  shift
+fi
+[[ $MENU_KIND == sway ]] || command -v gdbus >/dev/null || {
   echo "gdbus is not installed" >&2
   exit 1
 }
 PART=${1:-all}
-[[ $PART =~ ^(all|place|close|hide|gone|rows|titles|groups)$ ]] || {
+[[ $PART =~ ^(all|place|close|hide|gone|rows|titles|groups|screens)$ ]] || {
   echo "unknown part $PART" >&2
   exit 2
 }
+OF=${2:-1}
 if [[ $PART == all ]]; then
-  # Each in a KWin of its own: they leave windows and desktops behind.
-  for part in place close hide gone rows titles groups; do
-    LOGS=${LOGS:+$LOGS/$part} bash "${BASH_SOURCE[0]}" "$part" "${2:-1}"
+  # Each in a compositor of its own: they leave windows and desktops behind.
+  parts=(place close hide gone rows titles groups)
+  [[ $MENU_KIND == kwin ]] || parts+=(screens)
+  for part in "${parts[@]}"; do
+    LOGS=${LOGS:+$LOGS/$part} bash "${BASH_SOURCE[0]}" "$MENU_KIND" "$part" "$OF"
   done
   exit
 fi
 wanted() { [[ $PART == "$1" ]]; }
 # shellcheck disable=SC2034 # for live.sh
-KWIN_BUS=1 KWIN_FOCUS=4 KWIN_SCALE=${2:-1}
-set -- kwin
+KWIN_BUS=1 KWIN_FOCUS=4 KWIN_SCALE=$OF
+set -- "$MENU_KIND"
 # shellcheck source=scripts/linux/live.sh
 source "$(dirname "${BASH_SOURCE[0]}")/live.sh"
 
-read -r W H < <(python3 -c "print(int(1280 / $KWIN_SCALE), int(720 / $KWIN_SCALE))")
-start_pointer "$WORK" "$W" "$H"
+read -r W H < <(python3 -c "print(int(1280 / $OF), int(720 / $OF))")
+if [[ $KIND == kwin ]]; then
+  start_pointer "$WORK" "$W" "$H"
+else
+  ipc output "$FIRST" scale "$OF" >/dev/null
+  ipc focus_follows_mouse no >/dev/null
+  pointer size "$W" "$H"
+fi
 # For `drawings`. The names of the rows are to be known.
 # shellcheck disable=SC2034 # for harness.sh
 DOCK_ENV=(WAYLAND_DEBUG=1 LANGUAGE= LC_ALL=en_US.UTF-8)
@@ -59,16 +73,70 @@ for name in red yellow blue; do
   sed -i "s|^Exec=.*|Exec=\"$PROGRAM\" $name|" "$DATA/applications/$name.desktop"
 done
 
-window() { echo "workspace.windowList().find((w) => w.caption == '$1')"; }
-names() { print "workspace.windowList().map((w) => w.caption).filter((c) => /^(red|r2|yellow|blue|nobody)/.test(c)).sort().join(' ')"; }
-front() { print "workspace.activeWindow ? workspace.activeWindow.caption : ''"; }
+# What closes a menu at a click elsewhere.
+OUTSIDE="by the compositor"
+if [[ $KIND == kwin ]]; then
+  window() { echo "workspace.windowList().find((w) => w.caption == '$1')"; }
+  names() { print "workspace.windowList().map((w) => w.caption).filter((c) => /^(red|r2|yellow|blue|nobody)/.test(c)).sort().join(' ')"; }
+  front() { print "workspace.activeWindow ? workspace.activeWindow.caption : ''"; }
+  is_open() { [[ $(print "String(!!$(window "$1"))") == true ]]; }
+  activate() {
+    script "workspace.activeWindow = $(window "$1");"
+    expect "$1" front
+  }
+  # To another desktop, which is not shown.
+  send_away() {
+    script "workspace.createDesktop(1, 'two');"
+    expect 2 print "workspace.desktops.length"
+    script "$(window "$1").desktops = [workspace.desktops[1]];"
+  }
+  first_desktop() { script "workspace.currentDesktop = workspace.desktops[0];"; }
+  # x, y, width and height of the menu, or `none`.
+  menu() {
+    print "((w) => w ? [w.pos.x, w.pos.y, w.width, w.height].map(Math.round).join(' ') : 'none')(workspace.stackingOrder.filter((w) => w.popupWindow && !w.deleted).pop())"
+  }
+else
+  OUTSIDE="a click outside"
+  windows() {
+    ipc -t get_tree | python3 -c '
+import json, sys
+def walk(node):
+    if node.get("pid"):
+        print(node["name"] + "*" * node["focused"])
+    for child in node["nodes"] + node["floating_nodes"]:
+        walk(child)
+walk(json.load(sys.stdin))'
+  }
+  names() { windows | tr -d '*' | { grep -E '^(red|r2|yellow|blue|nobody)' || true; } | sort | xargs; }
+  front() { windows | sed -n 's/\*$//p'; }
+  is_open() { windows | tr -d '*' | grep -qxF -- "$1"; }
+  activate() {
+    ipc "[title=\"^$1\$\"]" focus >/dev/null
+    expect "$1" front
+  }
+  send_away() { ipc "[title=\"^$1\$\"]" move container to workspace two >/dev/null; }
+  first_desktop() { ipc workspace 1 >/dev/null; }
+  # Sway does not tell of it, but it has told the dock where it is on that.
+  menu() {
+    # One may close before it is on the screen.
+    if ! grep -E "menu (shown|closed)" "$LOG" | tail -n 1 | grep -q shown; then
+      echo none
+      return
+    fi
+    local x y w h width height
+    read -r x y w h < <(grep -oE 'xdg_popup[@#][0-9]+\.configure[^(]*\([^)]*' "$WORK/dock.log" | tail -n 1 |
+      sed 's/.*(//' | tr -d ,)
+    IFS=x read -r width height < <(grep -oE '[0-9]+x[0-9]+ at' "$LOG" | tail -n 1 | tr -d ' at')
+    case $EDGE in
+      bottom) echo $((x + (W - width) / 2)) $((y + H - height)) "$w" "$h" ;;
+      left) echo "$x" $((y + (H - height) / 2)) "$w" "$h" ;;
+      right) echo $((x + W - width)) $((y + (H - height) / 2)) "$w" "$h" ;;
+    esac
+  }
+fi
 opens() { # words of `open` or `dialog`
   tell "$*"
-  expect true print "String(!!$(window "${3:-$2}"))"
-}
-# x, y, width and height of the menu, as KWin has it, or `none`.
-menu() {
-  print "((w) => w ? [w.pos.x, w.pos.y, w.width, w.height].map(Math.round).join(' ') : 'none')(workspace.stackingOrder.filter((w) => w.popupWindow && !w.deleted).pop())"
+  eventually is_open "${3:-$2}" || fail "there is no window: $*"
 }
 count() { grep -c "$1" "$LOG" || true; }
 menus() { count "menu shown"; }
@@ -95,14 +163,14 @@ left() {
 }
 open_menu() { # as `over`
   local before
-  before=$(menus)
+  before=$(menus) AT=$1
   over "$1"
   # A click is for what is drawn: here the frame before may have a gap.
   sleep 0.15
   right
   expect $((before + 1)) menus
   read -r MX MY MW MH < <(menu)
-  [[ -n ${MH:-} ]] || fail "KWin has no menu"
+  [[ -n ${MH:-} ]] || fail "there is no menu"
 }
 # Rows are 26 high from 5 on, and those after the line 9 lower.
 point_at_row() { # number, 1 if it is after the line
@@ -126,6 +194,13 @@ choose() { # as `point_at_row`
 }
 escape() {
   closing
+  # The keys are not for the menu in Sway: a click on its icon closes it, too.
+  if [[ $KIND == sway ]]; then
+    over "$AT"
+    left
+    closes "a click on the dock"
+    return
+  fi
   pointer key 1
   closes "Escape"
 }
@@ -158,7 +233,7 @@ if wanted place; then
   for EDGE in bottom left right; do
     begin "$EDGE: beside the icon, and on the screen"
     start "{$PINS, \"showRecents\": false, \"dockPosition\": \"$EDGE\"}"
-    grep -q "at $KWIN_SCALE," "$LOG" || fail "the scale is not $KWIN_SCALE"
+    grep -q "at $OF," "$LOG" || fail "the scale is not $OF"
     open_menu 0
     # Two rows, and what is around them, perhaps some more for whole pixels.
     ((MW >= 150 && MH >= 62 && MH <= 66)) || fail "it is $MW x $MH"
@@ -172,7 +247,7 @@ if wanted place; then
     # Away from the menu and from the dock.
     pointer move $((W / 2)) 20
     left
-    closes "by the compositor"
+    closes "$OUTSIDE"
     ends
   done
   EDGE=bottom
@@ -222,13 +297,16 @@ if wanted close; then
   [[ $(menus) == 0 ]] || fail "it opened before the release"
   pointer right-release
   expect 1 menus
+  AT=60
   escape
 
   begin "another key is not for the menu"
   open_menu 0
-  pointer key 30
-  sleep 0.3
-  [[ $(menu) != none ]] || fail "it closed: $(why)"
+  if [[ $KIND == kwin ]]; then
+    pointer key 30
+    sleep 0.3
+    [[ $(menu) != none ]] || fail "it closed: $(why)"
+  fi
   escape
   # The keys are for the window again.
   expect red front
@@ -364,7 +442,7 @@ PY
   begin "and goes when the menu has closed"
   closing
   left
-  closes "by the compositor"
+  closes "$OUTSIDE"
   eventually is_away || fail "it stays"
 
   begin "but not while the pointer is on it"
@@ -415,13 +493,12 @@ if wanted gone; then
   sleep 0.4
   [[ $(menu) != none ]] || fail "it closed: $(why)"
 
-  if [[ $KWIN_SCALE == 1 ]]; then
+  if [[ $OF == 1 ]]; then
     begin "the icons move on a surface that is as long as the screen already"
     ends
     # In front, so that KWin leaves the menu alone when blue goes.
     opens open red
-    script "workspace.activeWindow = $(window red);"
-    expect red front
+    activate red
     many=$(printf ', "%s.desktop"' {0..16})
     start "{\"pinned\": [\"red.desktop\", \"yellow.desktop\"$many], \"showRecents\": false}"
     # 19 icons are 1146 long, and blue with its line makes that 1243.
@@ -454,19 +531,24 @@ if wanted gone; then
   done
   sleep 1
   alive || fail "the dock is gone"
-  pointer key 1
+  pointer move $((W / 2)) 20
+  left
   expect none menu
 
-  if command -v kscreen-doctor >/dev/null; then
+  if [[ $KIND == sway ]] || command -v kscreen-doctor >/dev/null; then
     begin "the output gets another scale"
     away
     rests
     open_menu 0
     closing
     scale=1.25
-    [[ $KWIN_SCALE == 1 ]] || scale=1
-    isolated "${OWN_HOME[@]}" DBUS_SESSION_BUS_ADDRESS="$BUS" WAYLAND_DISPLAY="$DISPLAY_SOCKET" \
-      kscreen-doctor "output.Virtual-0.scale.$scale" >"$WORK/kscreen.log" 2>&1 || true
+    [[ $OF == 1 ]] || scale=1
+    if [[ $KIND == sway ]]; then
+      ipc output "$FIRST" scale "$scale" >/dev/null
+    else
+      isolated "${OWN_HOME[@]}" DBUS_SESSION_BUS_ADDRESS="$BUS" WAYLAND_DISPLAY="$DISPLAY_SOCKET" \
+        kscreen-doctor "output.Virtual-0.scale.$scale" >"$WORK/kscreen.log" 2>&1 || true
+    fi
     expect $((BEFORE + 1)) closed
     expect none menu
   else
@@ -488,8 +570,7 @@ if wanted rows; then
 
   begin "New Window opens one more, in front of another app"
   opens open yellow
-  script "workspace.activeWindow = $(window yellow);"
-  expect yellow front
+  activate yellow
   rests
   open_menu 0
   ((MH > 90)) || fail "an open app has $MH"
@@ -499,9 +580,7 @@ if wanted rows; then
 
   begin "Quit closes all windows of the app, also those on another desktop"
   opens open red r2
-  script "workspace.createDesktop(1, 'two');"
-  expect 2 print "workspace.desktops.length"
-  script "$(window r2).desktops = [workspace.desktops[1]];"
+  send_away r2
   expect "r2 red1 red2 yellow" names
   rests
   open_menu 0
@@ -534,6 +613,8 @@ if wanted rows; then
 
   begin "Remove from Dock takes away an app that was open last"
   opens open blue
+  # The dock has seen it.
+  expect 2 icons_shown
   tell "close blue"
   expect yellow names
   # It is saved with the next change at the latest.
@@ -569,7 +650,14 @@ if wanted titles; then
   opens open yellow
   opens open red
   opens open red r2
-  opens dialog red r3 r2
+  # The rows of red and r2. Sway tells a new dock of the last window first, and
+  # not that one is a dialog.
+  RED=0 R2=1
+  if [[ $KIND == sway ]]; then
+    RED=1 R2=0
+  else
+    opens dialog red r3 r2
+  fi
   start "{$PINS, \"showRecents\": false}"
 
   begin "a row for each window, but none for a dialog"
@@ -577,27 +665,28 @@ if wanted titles; then
   # Two windows, New Window, Keep in Dock and Quit.
   ((MH >= 158 && MH <= 162)) || fail "it is $MH high"
   expect 1 titled 2
-  choose 0
+  choose $RED
   expect red front
 
   begin "one that is minimized or on another desktop comes too"
-  script "$(window r3).minimized = true; $(window r2).minimized = true;"
-  expect true print "$(window r2).minimized"
-  open_menu 0
-  choose 1
-  expect false print "$(window r2).minimized"
-  script "workspace.createDesktop(1, 'two');"
-  expect 2 print "workspace.desktops.length"
-  script "$(window red).desktops = [workspace.desktops[1]];"
+  if [[ $KIND == kwin ]]; then
+    script "$(window r3).minimized = true; $(window r2).minimized = true;"
+    expect true print "$(window r2).minimized"
+    open_menu 0
+    choose $R2
+    expect false print "$(window r2).minimized"
+  fi
+  send_away red
   rests
   open_menu 0
-  choose 0
+  choose $RED
   expect red front
-  script "workspace.currentDesktop = workspace.desktops[0];"
+  first_desktop
   rests
 
   begin "titles in any script, long, and without anything to see"
-  tell "close r3" "title red مرحبا بالعالم secret" "title r2 😀 secret 文書 $(printf 'long %.0s' {1..60})"
+  [[ $KIND == sway ]] || tell "close r3"
+  tell "title red مرحبا بالعالم secret" "title r2 😀 secret 文書 $(printf 'long %.0s' {1..60})"
   opens open red r4
   tell "title r4 "
   rests
@@ -612,7 +701,7 @@ if wanted titles; then
   sleep 0.3
   [[ $(menu) != none ]] || fail "it closed: $(why)"
   before=$(front)
-  choose 0
+  choose $RED
   sleep 0.3
   alive || fail "the dock is gone"
   [[ $(front) == "$before" ]] || fail "in front: $(front)"
@@ -620,14 +709,15 @@ if wanted titles; then
 
   begin "thirty windows: twelve titles, and all commands on the screen"
   for n in {10..39}; do tell "open red red$n"; done
-  expect 30 print "workspace.windowList().filter((w) => /^red[0-9]+/.test(w.caption)).length"
+  thirty() { [[ $(names | tr ' ' '\n' | grep -cE '^red[0-9]+$') == 30 ]]; }
+  eventually thirty || fail "there are $(names)"
   away
   rests
   open_menu 0
   ((MY >= 0 && MY + MH <= H)) || fail "it is at $MY, $MH high"
   room 12
   echo "  $LEFT titles have room"
-  [[ $KWIN_SCALE != 1 && $LEFT != 0 || $LEFT == 12 ]] || fail "$LEFT titles in $MH"
+  [[ $OF != 1 && $LEFT != 0 || $LEFT == 12 ]] || fail "$LEFT titles in $MH"
   MY=$((MY + DOWN))
   choose $((LEFT - 1))
   expect "red$((9 + LEFT))" front
@@ -677,8 +767,7 @@ if wanted groups; then
 
   begin "or brings its window to the front"
   opens open yellow
-  script "workspace.activeWindow = $(window yellow);"
-  expect yellow front
+  activate yellow
   rests
   open_menu 60
   choose 1
@@ -694,6 +783,103 @@ if wanted groups; then
   [[ $(python3 -c 'import json, sys; print(len(json.load(open(sys.argv[1]))["groups"]))' "$WORK/home/muelle/config.json") == 0 ]] ||
     fail "the group is still in the settings"
   expect 3 icons_shown
+  ends
+fi
+
+if [[ $KIND == sway ]] && wanted screens; then
+  X=$((W / 2 - 30))
+  ONE=$FIRST
+  ipc create_output >/dev/null
+  expect 2 eval 'outputs | wc -w'
+  TWO=$(outputs | tr ' ' '\n' | grep -vx "$ONE")
+  ipc output "$TWO" mode 1280x720 scale "$OF" >/dev/null
+  ipc output "$ONE" position 0 0 >/dev/null
+  ipc output "$TWO" position "$W" 0 >/dev/null
+  pointer size $((2 * W)) "$H"
+  ipc focus output "$ONE" >/dev/null
+
+  begin "a click on a screen without a dock closes the menu"
+  start "{$PINS, \"showRecents\": false}"
+  open_menu 0
+  closing
+  pointer move $((W + W / 2)) $((H / 2))
+  left
+  closes "a click outside"
+
+  begin "and at every edge of its own"
+  for place in "0 0" "$((W - 1)) 0" "0 $((H - 1))" "$((W - 1)) $((H - 1))"; do
+    open_menu 0
+    closing
+    # shellcheck disable=SC2086 # two numbers
+    pointer move $place
+    left
+    closes "a click outside"
+  done
+  ends
+
+  begin "a right click on the dock of another screen opens the menu there"
+  rm -f "$WORK/dock.log"
+  start_dock "{$PINS, \"showRecents\": false, \"dockAllDisplays\": true}"
+  expect 2 shown
+  rests
+  for to in "$W" 0; do
+    open_menu $((W - to))
+    open_menu "$to"
+    # On the other icon there, too.
+    open_menu $((to + 60))
+  done
+
+  begin "the dock of another screen gets shorter, or that screen larger"
+  ends
+  rm -f "$WORK/dock.log"
+  ipc focus output "$TWO" >/dev/null
+  opens open blue
+  start_dock "{$PINS, \"showRecents\": false, \"dockAllDisplays\": true, \"dockApps\": \"display\"}"
+  expect 2 shown
+  rests
+  open_menu 0
+  closing
+  tell "close blue"
+  closes "another dock has changed"
+  rests
+  open_menu 0
+  closing
+  ipc output "$TWO" mode 1600x900 >/dev/null
+  closes "the screens have changed"
+  ipc output "$TWO" mode 1280x720 >/dev/null
+  rests
+
+  # The dock there may go before the screen.
+  gone_with_it() {
+    expect $((BEFORE + 1)) closed
+    [[ $(why) == "a screen is gone" || $(why) == "the screens have changed" ]] || fail "closed: $(why)"
+    expect none menu
+  }
+
+  begin "a screen comes or goes, and the menu goes"
+  open_menu 0
+  closing
+  ipc create_output >/dev/null
+  closes "the screens have changed"
+  THREE=$(outputs | tr ' ' '\n' | grep -vxE "$ONE|$TWO")
+  expect 3 shown
+  ipc output "$THREE" position $((2 * W)) 0 >/dev/null
+  pointer size $((3 * W)) "$H"
+  rests
+  open_menu 0
+  closing
+  ipc output "$THREE" unplug >/dev/null
+  gone_with_it
+  pointer size $((2 * W)) "$H"
+  rests
+  open_menu 0
+  closing
+  ipc output "$TWO" unplug >/dev/null
+  gone_with_it
+  pointer size "$W" "$H"
+  rests
+  open_menu 0
+  escape
   ends
 fi
 

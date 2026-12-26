@@ -66,7 +66,7 @@ use crate::{
     hover::{Hover, Pose},
     icons::{Teller, Told as IconsTold},
     label::{self, Change, Label, Labels, Shown, Tools},
-    menu::{Dismissed, Menu, Menus, Popups, Spot as MenuSpot, grab_works},
+    menu::{Dismissed, Menu, Menus, Popups, Spot as MenuSpot},
     pixels::PixelFormat,
     pointer::Pointers,
     press::{Button, Click, Key, Targets},
@@ -180,7 +180,7 @@ pub(crate) struct Capabilities {
     blur: Blur,
     pub pixels: PixelFormat,
     /// For the labels; there are none without it.
-    subcompositor: Option<SubcompositorState>,
+    pub subcompositor: Option<SubcompositorState>,
 }
 
 impl Capabilities {
@@ -323,7 +323,7 @@ pub(crate) struct Dock {
     /// `None` when the compositor chose the output.
     output: Option<WlOutput>,
     /// Where the surface is.
-    shown_on: Option<WlOutput>,
+    pub shown_on: Option<WlOutput>,
     /// The connector name of that output, or else of the last one.
     pub name: Option<String>,
     /// The output, with its logical size, whose edge was last measured.
@@ -425,6 +425,16 @@ impl Dock {
             place,
             scale: self.room.scale,
         })
+    }
+
+    /// The logical size of the output it is on, once known.
+    pub fn screen(&self) -> Option<(i32, i32)> {
+        self.measured.as_ref().map(|&(_, size)| size)
+    }
+
+    /// How much of the edge panels leave, once known.
+    pub const fn span(&self) -> Option<u32> {
+        self.room.span
     }
 
     /// Whether it is not to go because of a pointer.
@@ -634,7 +644,7 @@ pub struct Shell {
     registry_state: RegistryState,
     output_state: OutputState,
     pub(crate) compositor: CompositorState,
-    layer_shell: LayerShell,
+    pub(crate) layer_shell: LayerShell,
     pub(crate) shm: Shm,
     pool: SlotPool,
     pub(crate) capabilities: Capabilities,
@@ -683,15 +693,11 @@ impl Shell {
         let pool = SlotPool::new(width as usize * height as usize * 4, &shm)
             .map_err(|error| Error::Draw(error.to_string()))?;
         let registry_state = RegistryState::new(&globals);
-        let grabs = globals.contents().with_list(|globals| {
-            grab_works(globals.iter().map(|global| global.interface.as_str()))
-        });
-        let xdg = grabs.then(|| Popups::bind(&globals, &qh)).flatten();
         let mut shell = Self {
             menu: None,
             chosen: None,
             dismissed: None,
-            xdg,
+            xdg: Popups::bind(&globals, &qh),
             version: 0,
             arrangement: 0,
             label_version: 0,
@@ -736,8 +742,12 @@ impl Shell {
         if !shell.activation.is_there() {
             shell.log("no activation tokens: new windows may open behind others");
         }
+        let subsurfaces = shell.capabilities.subcompositor.is_some();
+        if shell.xdg.as_ref().is_some_and(Popups::catches) && !subsurfaces {
+            shell.xdg = None;
+        }
         if shell.xdg.is_none() {
-            shell.log("no menus in this compositor yet");
+            shell.log("no menus: the compositor lacks a protocol for them");
         }
         shell.started = true;
         shell.add_missing(None);
@@ -1389,6 +1399,10 @@ impl Shell {
             }
         };
         known.unwrap_or(Scale::ONE)
+    }
+
+    pub(crate) fn outputs(&self) -> impl Iterator<Item = WlOutput> {
+        self.output_state.outputs()
     }
 
     pub(crate) fn index_of(&self, surface: &WlSurface) -> Option<usize> {
@@ -2147,6 +2161,7 @@ impl LayerShellHandler for Shell {
             if self.docks[index].menu {
                 self.close_menu("its dock is gone");
             }
+            self.close_catching_menu();
             let dock = self.docks.swap_remove(index);
             // Another one may have to tell for it.
             self.icons_due = true;
@@ -2158,6 +2173,8 @@ impl LayerShellHandler for Shell {
         } else if let Some(anchor) = self.anchored(layer) {
             anchor.closed();
             self.icons_due = true;
+        } else {
+            self.catch_closed(layer);
         }
     }
 
@@ -2181,6 +2198,11 @@ impl LayerShellHandler for Shell {
         } else if let Some(anchor) = self.anchored(layer) {
             let news = anchor.configured(configure.new_size);
             self.icons_due |= news;
+            if news {
+                self.close_catching_menu();
+            }
+        } else {
+            self.catch_configured(layer, configure.new_size);
         }
     }
 }
@@ -2261,12 +2283,14 @@ impl OutputHandler for Shell {
 
     fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlOutput) {
         self.windows.outputs_changed();
+        self.close_catching_menu();
         self.outputs_changed(None);
     }
 
     // `settle` looks at what the docks need of it.
     fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlOutput) {
         self.windows.outputs_changed();
+        self.close_catching_menu();
     }
 
     fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, output: WlOutput) {
