@@ -731,3 +731,29 @@ html:has(.mg-dialog[open]) {
     grid-template-columns: repeat(3, 1fr);
   }
 }
+
+/* Phones: two to a row, however narrow. */
+@media (max-width: 560px) {
+  .mg-list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+  .mg-body {
+    padding: 12px 10px 10px;
+  }
+  .mg-card h3 {
+    font-size: 15px;
+  }
+  .mg-by {
+    font-size: 13px;
+  }
+  .mg-meta {
+    gap: 8px;
+    margin: 12px 0;
+    font-size: 11px;
+  }
+  .mg-card .mg-button {
+    padding-inline: 6px;
+    font-size: 14px;
+  }
+}

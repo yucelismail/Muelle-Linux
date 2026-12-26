@@ -316,6 +316,14 @@ impl MenuBar {
             notifications: ToastSummary::default(),
             notifications_seen: 0,
             notifications_silenced: false,
+            app_volume_worker: super::volume_mixer::AppVolumeWorker::new(hwnd),
+            app_sessions: Vec::new(),
+            volume_mixer_expanded: false,
+            app_volume_drag: None,
+            suppress_app_volume_release: false,
+            app_volume_controls: Vec::new(),
+            pending_app_volume: None,
+            app_tip_zones: Vec::new(),
         };
         // A copy draws once the primary bar gives it something to draw.
         if primary {
@@ -389,6 +397,10 @@ impl MenuBar {
             self.keyboard = None;
             self.cancel_progress();
             self.release_volume(None)?;
+            self.release_app_volume(None);
+            self.app_volume_worker.invalidate();
+            self.volume_mixer_expanded = false;
+            self.app_sessions.clear();
         }
         if self.visible == visible {
             return Ok(());
@@ -592,6 +604,12 @@ impl MenuBar {
         look.library_search = self.library_search.clone();
         look.library_search_focused = self.library_search_focused;
         look.library_selected = self.library_selected;
+        look.volume_mixer_expanded = self.volume_mixer_expanded && !self.app_sessions.is_empty();
+        look.app_sessions = self
+            .app_sessions
+            .iter()
+            .map(super::volume_mixer::AppSessionView::from)
+            .collect();
     }
 
     /// Draws the primary bar's `look` on this copy's display.
@@ -887,8 +905,17 @@ impl MenuBar {
         self.refresh(gfx)
     }
 
-    /// The volume slider under the speaker icon (issue #55).
+    pub(super) fn request_app_sessions_refresh(&mut self) {
+        let icon_side = (18.0 * self.scale.max(1.0)).round().max(1.0) as u32;
+        self.app_volume_worker.request_refresh(icon_side);
+    }
+
+    /// The vertical volume capsule under the speaker icon (with optional
+    /// per-app mixer loaded off the UI thread).
     pub(super) fn open_volume_panel(&mut self, gfx: &Gfx) -> Result<()> {
+        self.volume_mixer_expanded = false;
+        self.app_sessions.clear();
+        self.request_app_sessions_refresh();
         self.open_icon_panel(gfx, Island::Volume)
     }
 

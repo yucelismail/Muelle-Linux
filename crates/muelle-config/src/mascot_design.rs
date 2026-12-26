@@ -122,6 +122,29 @@ pub(crate) fn saved<'de, D: Deserializer<'de>>(
     }))
 }
 
+/// An answer as it was before a chat's copy button wrote it as Markdown, with a
+/// backslash at the end of each line and its spaces as entities.
+fn unescaped(text: &str) -> String {
+    let text = text
+        .replace("&#x20;", " ")
+        .replace("&nbsp;", " ")
+        .replace('\u{a0}', " ")
+        .replace("&quot;", "\"")
+        .replace(['\u{201c}', '\u{201d}'], "\"")
+        .replace('\u{2026}', "...");
+    let mut plain = String::with_capacity(text.len());
+    let mut rest = text.chars().peekable();
+    while let Some(c) = rest.next() {
+        if c != '\\' {
+            plain.push(c);
+        } else if let Some(next) = rest.next_if(|&next| "\"\\/bfnrtu".contains(next)) {
+            // What JSON does escape.
+            plain.extend([c, next]);
+        }
+    }
+    plain
+}
+
 impl MascotDesign {
     /// The design in an AI's answer, whatever surrounds it. The error says
     /// what to correct, in the AI's terms.
@@ -129,6 +152,7 @@ impl MascotDesign {
         if text.len() > MAX_TEXT {
             return Err("the answer is too long".into());
         }
+        let text = unescaped(text);
         let json = text
             .find('{')
             .zip(text.rfind('}'))
@@ -139,11 +163,55 @@ impl MascotDesign {
             .checked()
     }
 
+    /// Gives a color to the letters of the drawing that have none: the one of
+    /// the same letter in the other case, or the base's of the instructions.
+    fn mend_palette(&mut self) {
+        let drawn: std::collections::BTreeSet<char> = self
+            .body
+            .iter()
+            .chain(self.back.iter().chain(&self.front).flat_map(|p| &p.rows))
+            .flat_map(|row| row.chars())
+            .chain([self.hand])
+            .filter(char::is_ascii_alphabetic)
+            .collect();
+        for key in drawn {
+            let own = u8::try_from(key).is_ok_and(|key| shared(key).is_some());
+            if own || self.palette.contains_key(&key) {
+                continue;
+            }
+            let upper = key.to_ascii_uppercase();
+            let twin = if key == upper {
+                key.to_ascii_lowercase()
+            } else {
+                upper
+            };
+            let color = self.palette.get(&twin).cloned().or_else(|| match upper {
+                'I' => Some("#f29a94".to_owned()),
+                'L' => Some("#fff0d6".to_owned()),
+                'N' => Some("#7a3b30".to_owned()),
+                // The shade of the main color.
+                'S' => self
+                    .palette
+                    .get(&'A')
+                    .and_then(|main| rgb(main))
+                    .map(|main| {
+                        let [r, g, b] = main.map(|part| u16::from(part) * 7 / 10);
+                        format!("#{r:02x}{g:02x}{b:02x}")
+                    }),
+                _ => None,
+            });
+            if let Some(color) = color {
+                self.palette.insert(key, color);
+            }
+        }
+    }
+
     /// Puts right the slips AIs make when they count cells: a row of the body
     /// too long or too short, a hole in the face or belly, a piece that sticks
     /// out of the grid. The silhouette is counted from its outer edge, so a row
     /// is cut or filled at the centre. `mend` in the site's port does the same.
     fn mend(&mut self) {
+        self.mend_palette();
         for row in &mut self.body {
             let columns = row.len();
             if !row.is_ascii() || !SLIP.contains(&columns) {
@@ -289,6 +357,17 @@ impl MascotDesign {
             wrong.truncate(12);
             Err(wrong.join("; "))
         }
+    }
+
+    /// The first row over the face that is wide and open at the centre: a head
+    /// drawn inside out, which mirrored is two peaks. Only ears are apart. For
+    /// new drawings: one already in use is still drawn.
+    #[must_use]
+    pub fn split_head(&self) -> Option<usize> {
+        self.body
+            .iter()
+            .take(self.eyes.row.saturating_sub(3))
+            .position(|row| row.ends_with('.') && row.chars().filter(|&c| c != '.').count() > 5)
     }
 
     /// The renderer's cell for a character of the design.
@@ -500,6 +579,23 @@ mod tests {
         let mut value = serde_json::from_str(CAT).map_err(|error| error.to_string())?;
         edit(&mut value);
         MascotDesign::from_text(&value.to_string())
+    }
+
+    /// What ChatGPT's copy button gives: its ears are `i`, its palette has `I`.
+    #[test]
+    fn an_answer_copied_as_markdown_and_short_of_colors_is_read() -> Result<(), String> {
+        let copied = include_str!("mascot_design/copied.md");
+        let design = MascotDesign::from_text(copied)?;
+        assert_eq!(design.name(), "León");
+        assert_eq!(design.palette.get(&'i'), design.palette.get(&'I'));
+        let short = copied
+            .replace("\"L\": \"#fff0d6\",", "")
+            .replace("\"S\": \"#c9622b\",", "");
+        let palette = MascotDesign::from_text(&short)?.palette;
+        assert_eq!(palette.get(&'L').map(String::as_str), Some("#fff0d6"));
+        assert_eq!(palette.get(&'S').map(String::as_str), Some("#b28c42"));
+        assert!(MascotDesign::from_text(&copied.replace("\"D\": \"#8f3b27\",", "")).is_err());
+        Ok(())
     }
 
     #[test]

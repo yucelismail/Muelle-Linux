@@ -3,7 +3,13 @@
 //! until they press Publish, and then only the drawing and its name. A
 //! maintainer looks at each one before it is in the gallery.
 
-use std::{env, fs, io::Read, sync::Mutex, sync::PoisonError, time::Duration};
+use std::{
+    env, fs,
+    io::{self, Read},
+    path::Path,
+    sync::{Mutex, PoisonError},
+    time::Duration,
+};
 
 use muelle_config::MascotDesign;
 use muelle_shell::launcher;
@@ -76,25 +82,46 @@ fn published_file() -> std::path::PathBuf {
     muelle_config::default_path().with_file_name("published-mascots.json")
 }
 
-fn all_published() -> Vec<Published> {
-    fs::read(published_file())
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
+/// Settings asks the gallery in the background, sometimes for two mascots at
+/// once: only one at a time reads and changes the file.
+static PUBLISHED: Mutex<()> = Mutex::new(());
+
+/// The mascots in `file`. One that cannot be read is an error, never an empty
+/// list: writing that back would lose every key.
+fn read_published(file: &Path) -> io::Result<Vec<Published>> {
+    match fs::read(file) {
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(error),
+    }
 }
 
-fn save_published(all: &[Published]) {
-    let file = published_file();
-    let written = serde_json::to_vec(all)
-        .map_err(std::io::Error::from)
-        .and_then(|bytes| {
-            // Whole or not at all: a cut file would lose every key.
-            let new = file.with_extension("new");
-            fs::write(&new, bytes)?;
-            fs::rename(&new, &file)
-        });
-    if let Err(error) = written {
-        muelle_shell::log::line(&format!("guardar mascotas publicadas: {error}"));
+/// Changes the list as it is now, not as it was before a request.
+fn change_published(file: &Path, change: impl FnOnce(&mut Vec<Published>)) -> io::Result<()> {
+    let _one_at_a_time = PUBLISHED.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut all = read_published(file)?;
+    change(&mut all);
+    // Whole or not at all: a cut file would lose every key.
+    let new = file.with_extension("new");
+    fs::write(&new, serde_json::to_vec(&all)?)?;
+    fs::rename(&new, file)
+}
+
+fn unsaved(error: impl std::fmt::Display) -> Problem {
+    muelle_shell::log::line(&format!("mascotas publicadas: {error}"));
+    Problem::Key
+}
+
+fn all_published() -> Result<Vec<Published>, Problem> {
+    let _one_at_a_time = PUBLISHED.lock().unwrap_or_else(PoisonError::into_inner);
+    read_published(&published_file()).map_err(unsaved)
+}
+
+/// Forgets one that is no longer in the gallery. If it cannot, the next look
+/// at that mascot tries again.
+fn forget_published(id: &str) {
+    if let Err(error) = change_published(&published_file(), |all| all.retain(|one| one.id != id)) {
+        unsaved(error);
     }
 }
 
@@ -170,16 +197,22 @@ fn publish(design: MascotDesign) -> Result<Place, Problem> {
         key: Option<String>,
         status: Option<String>,
     }
+    let file = published_file();
+    // Nothing is sent while its key could not be kept.
+    change_published(&file, |_| {}).map_err(unsaved)?;
     let answer: Answer = request("", Some(&json!({"action": "publish", "design": design})))?;
     let mine = answer.key.is_some();
     if let Some(key) = answer.key {
-        let mut all = all_published();
-        all.push(Published {
+        let one = Published {
             id: answer.id.clone(),
-            key,
+            key: key.clone(),
             design,
-        });
-        save_published(&all);
+        };
+        if let Err(error) = change_published(&file, |all| all.push(one)) {
+            // The key is only here now: the last chance to take it down.
+            let _ = remove(&answer.id, &key);
+            return Err(unsaved(error));
+        }
     }
     Ok(Place {
         id: answer.id,
@@ -189,21 +222,21 @@ fn publish(design: MascotDesign) -> Result<Place, Problem> {
     })
 }
 
-fn unpublish(id: &str) -> Result<(), Problem> {
-    let mut all = all_published();
-    let Some(at) = all.iter().position(|one| one.id == id) else {
-        return Err(Problem::Missing);
-    };
-    let body = json!({"action": "remove", "id": id, "key": all[at].key});
+fn remove(id: &str, key: &str) -> Result<(), Problem> {
+    let body = json!({"action": "remove", "id": id, "key": key});
     match request::<serde_json::Value>("", Some(&body)) {
         // Already gone: there is nothing left to take down.
-        Ok(_) | Err(Problem::Missing) => {
-            all.remove(at);
-            save_published(&all);
-            Ok(())
-        }
+        Ok(_) | Err(Problem::Missing) => Ok(()),
         Err(problem) => Err(problem),
     }
+}
+
+fn unpublish(id: &str) -> Result<(), Problem> {
+    let all = all_published()?;
+    let one = all.iter().find(|one| one.id == id);
+    remove(id, &one.ok_or(Problem::Missing)?.key)?;
+    forget_published(id);
+    Ok(())
 }
 
 async fn in_background<T: Send + 'static>(
@@ -231,20 +264,19 @@ fn published(design: &MascotDesign) -> Option<Place> {
         status: String,
         feedback: Option<String>,
     }
-    let mut all = all_published();
-    let at = all.iter().position(|one| one.design == *design)?;
-    let body = json!({"action": "status", "id": all[at].id, "key": all[at].key});
+    let all = all_published().ok()?;
+    let one = all.into_iter().find(|one| one.design == *design)?;
+    let body = json!({"action": "status", "id": one.id, "key": one.key});
     let (status, feedback) = match request::<Answer>("", Some(&body)) {
         Ok(answer) => (Some(answer.status), answer.feedback),
         Err(Problem::Missing) => {
-            all.remove(at);
-            save_published(&all);
+            forget_published(&one.id);
             return None;
         }
         Err(_) => (None, None),
     };
     Some(Place {
-        id: all.swap_remove(at).id,
+        id: one.id,
         mine: true,
         status,
         feedback,
@@ -315,6 +347,44 @@ mod tests {
         ] {
             assert_eq!(pasted(&other), None, "{other}");
         }
+    }
+
+    #[test]
+    fn a_key_is_never_lost_to_another_change_or_a_damaged_file() -> io::Result<()> {
+        let cat = include_str!("../../../../crates/muelle-config/src/mascot_design/cat.json");
+        let design = MascotDesign::from_text(cat).map_err(io::Error::other)?;
+        let folder = env::temp_dir().join(format!("muelle-published-{}", std::process::id()));
+        fs::create_dir_all(&folder)?;
+        let file = folder.join("published-mascots.json");
+        let add = &|id: String| {
+            change_published(&file, |all| {
+                all.push(Published {
+                    id,
+                    key: "key".into(),
+                    design: design.clone(),
+                });
+            })
+        };
+        let result = (|| {
+            // The first one: there is no file yet.
+            std::thread::scope(|scope| {
+                let all: Vec<_> = (0..8)
+                    .map(|n| scope.spawn(move || add(n.to_string())))
+                    .collect();
+                all.into_iter()
+                    .try_for_each(|one| one.join().map_err(|_| io::Error::other("panicked"))?)
+            })?;
+            assert_eq!(read_published(&file)?.len(), 8);
+            change_published(&file, |all| all.retain(|one| one.id != "3"))?;
+            assert_eq!(read_published(&file)?.len(), 7);
+
+            fs::write(&file, "[{\"id\":")?;
+            assert!(add("9".into()).is_err());
+            assert_eq!(fs::read(&file)?, b"[{\"id\":");
+            Ok(())
+        })();
+        fs::remove_dir_all(&folder)?;
+        result
     }
 
     #[test]

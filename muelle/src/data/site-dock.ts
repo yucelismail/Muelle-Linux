@@ -80,7 +80,7 @@ const app = (label: string, href: string): DockApp => ({
 export const dockApps: DockApp[] = navigation.map(({ label, href }) => app(label, href));
 
 /** Hidden on narrow screens, where Launchpad still lists them. */
-export const optionalDockApps = new Set(["/compare", "/about", "/#faq"]);
+export const optionalDockApps = new Set(["/compare", "/#customize", "/about", "/#faq"]);
 
 export const githubApp = app("GitHub", site.repository);
 

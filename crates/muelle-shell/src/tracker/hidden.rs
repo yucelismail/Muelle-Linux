@@ -13,7 +13,7 @@ use windows::{
     core::BOOL,
 };
 
-use super::{is_program, normalize_id, process_image};
+use super::{is_program, process_image, program_id};
 
 /// Whether a hidden window of `app_id` means that the app is open. Windows
 /// itself runs in File Explorer's program, with or without its windows.
@@ -63,7 +63,7 @@ fn search_hidden_main_windows(app_id: &str, first_only: bool) -> Vec<isize> {
             let mut pid = 0u32;
             // SAFETY: Writes the process id of the window.
             unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
-            if process_image(pid).is_some_and(|image| normalize_id(&image) == search.app_id) {
+            if process_image(pid).is_some_and(|image| program_id(&image) == search.app_id) {
                 search.windows.push(hwnd.0 as isize);
                 if search.first_only {
                     return false.into();
@@ -116,7 +116,7 @@ mod tests {
         core::w,
     };
 
-    use super::*;
+    use super::{super::normalize_id, *};
 
     #[test]
     fn only_titled_unowned_windows_with_a_title_bar_are_main_windows() {

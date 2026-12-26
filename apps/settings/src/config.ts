@@ -36,7 +36,7 @@ export type DockWidget = "weather" | "clock" | "media" | "usage" | "monitor" | "
 export type MascotDesign = { name: string } & Record<string, unknown>;
 export type MascotMaker = "claude" | "codex";
 /** Mirrors `mascot_maker::Problem`. */
-export type MascotProblem = "signin" | "limit" | "failed" | "drawing" | "cancelled" | "gallery" | "missing" | "refused" | "busy";
+export type MascotProblem = "signin" | "limit" | "failed" | "drawing" | "reference" | "cancelled" | "gallery" | "missing" | "refused" | "busy" | "key";
 /** Its poses side by side, and one pose's size in cells. */
 export interface MascotArt { src: string; width: number; height: number }
 export interface MadeMascot { design: MascotDesign; art: MascotArt }

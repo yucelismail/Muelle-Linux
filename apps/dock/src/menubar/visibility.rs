@@ -307,6 +307,14 @@ impl MenuBar {
             }
             self.release_library_scroll(gfx, Some(y))?;
         }
+        if self.app_volume_drag.is_some() {
+            let y = (point.y - self.bounds.top) as f32;
+            self.drag_app_volume(gfx, x, y)?;
+            if primary_button_pressed() {
+                return Ok(());
+            }
+            self.release_app_volume(Some((x, y)));
+        }
         if let Some(span) = self.volume_drag {
             let y = (point.y - self.bounds.top) as f32;
             self.queue_volume(span, x, y);
@@ -361,6 +369,10 @@ impl MenuBar {
             self.drag_library_scroll(gfx, y)?;
             return Ok(());
         }
+        if self.app_volume_drag.is_some() {
+            self.drag_app_volume(gfx, x, y)?;
+            return Ok(());
+        }
         if let Some(span) = self.volume_drag {
             self.queue_volume(span, x, y);
             return self.paint_volume_preview(gfx);
@@ -402,8 +414,54 @@ impl MenuBar {
 
     /// The battery, the speaker and a clock that shows only the time tell
     /// their figure in Windows' own tooltip while pointed at, with no panel
-    /// open: the bar itself is left as it is.
+    /// open; in the expanded vertical volume mixer, hovering an app column
+    /// shows its full name.
     fn update_status_tip(&mut self, x: f32, y: f32) {
+        if self.panel == Some(Island::Volume) && !self.app_tip_zones.is_empty() {
+            let app_at = if self.held.is_some() {
+                None
+            } else {
+                self.app_tip_zones
+                    .iter()
+                    .find(|(_, (l, t, r, b))| x >= *l && x < *r && y >= *t && y < *b)
+                    .map(|(idx, (l, t, r, b))| {
+                        (
+                            Tip::AppVolume(*idx),
+                            windows::Win32::Foundation::RECT {
+                                left: *l as i32,
+                                top: *t as i32,
+                                right: r.ceil() as i32,
+                                bottom: b.ceil() as i32,
+                            },
+                        )
+                    })
+            };
+            if app_at.is_none() && self.status_tip.is_none() {
+                return;
+            }
+            if self.status_tip.is_none() {
+                self.status_tip = StatusTip::new(self.hwnd);
+            }
+            let text = app_at.and_then(|(tip, _)| match tip {
+                Tip::AppVolume(idx) => self.app_sessions.get(idx).map(|entry| {
+                    if super::volume_mixer::app_silenced(entry.session.muted, entry.session.percent)
+                    {
+                        format!(
+                            "{} — {}",
+                            entry.session.name,
+                            crate::strings::text().volume_muted
+                        )
+                    } else {
+                        entry.session.name.clone()
+                    }
+                }),
+                _ => None,
+            });
+            if let Some(status_tip) = &mut self.status_tip {
+                status_tip.cover_rect(app_at, || text.unwrap_or_default());
+            }
+            return;
+        }
         let height = self.bounds.bottom - self.bounds.top;
         let at = if self.held.is_some() || self.panel.is_some() || y < 0.0 || y >= height as f32 {
             None
@@ -445,7 +503,7 @@ impl MenuBar {
                     battery.map_or_else(String::new, |b| format!("{}%", b.percent))
                 }
                 Some(Tip::Volume) => volume.map_or_else(String::new, |v| format!("{}%", v.percent)),
-                None => String::new(),
+                Some(Tip::AppVolume(_)) | None => String::new(),
             });
         }
     }
@@ -609,6 +667,9 @@ impl MenuBar {
         self.cancel_panel_close();
         self.panel_visual = None;
         self.forget_closed_notice();
+        self.app_volume_worker.invalidate();
+        self.volume_mixer_expanded = false;
+        self.app_sessions.clear();
         if self.panel.take().is_some() {
             self.refresh(gfx)?;
         }
@@ -619,6 +680,7 @@ impl MenuBar {
         self.cancel_island_hover();
         self.cancel_progress();
         self.release_volume(None)?;
+        self.release_app_volume(None);
         self.release_library_scroll(gfx, None)?;
         self.release_library_search(gfx, None)?;
         if self.panel.is_none() || self.holds_notice() {
@@ -722,6 +784,9 @@ impl MenuBar {
         self.cancel_panel_close();
         self.panel_visual = None;
         self.forget_closed_notice();
+        self.app_volume_worker.invalidate();
+        self.volume_mixer_expanded = false;
+        self.app_sessions.clear();
         if self.panel.take().is_some() {
             self.refresh(gfx)?;
         }

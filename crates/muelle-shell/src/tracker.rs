@@ -44,9 +44,13 @@ const FRAME_HOST_CLASS: &str = "ApplicationFrameWindow";
 const CORE_WINDOW_CLASS: &str = "Windows.UI.Core.CoreWindow";
 
 mod fullscreen;
+mod helper;
 mod hidden;
+mod topmost;
 
+pub use helper::program_id;
 pub use hidden::{has_hidden_main_window, hidden_main_windows};
+pub use topmost::{clear_topmost, is_topmost};
 
 pub use fullscreen::{
     display_is_fullscreen, foreground_is_fullscreen, foreground_is_lock_screen, is_launcher,
@@ -858,7 +862,7 @@ fn resolve_app_id(hwnd: HWND) -> ResolvedApp {
                 ResolvedApp::Id(
                     crate::control_panel::window_identity(process, &image)
                         .or_else(|| desktop_window_identity(hwnd, &image))
-                        .unwrap_or_else(|| normalize_id(&image)),
+                        .unwrap_or_else(|| program_id(&image)),
                 )
             } else {
                 ResolvedApp::Pending

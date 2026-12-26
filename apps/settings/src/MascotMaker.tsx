@@ -93,15 +93,19 @@ export function MascotMaker({ t, saved, link, enabled, onUse }: {
     publishedMascot(saved).then((found) => { if (current) setPlace(found); }, () => {});
     return () => { current = false; };
   }, [saved]);
+  // An answer can come when another mascot is already in use: it is not about that one.
+  const inUse = useRef("");
+  inUse.current = JSON.stringify(saved);
   const send = async (change: Promise<MascotPlace | void>) => {
+    const about = inUse.current;
     setProblem(null);
     setRemoving(false);
     setSending(true);
     try {
       const next = await change;
-      if (mounted.current) setPlace(next ?? null);
+      if (mounted.current && inUse.current === about) setPlace(next ?? null);
     } catch (error) {
-      if (mounted.current) fail("gallery", error, "gallery");
+      if (mounted.current && inUse.current === about) fail("gallery", error, "gallery");
     }
     if (mounted.current) setSending(false);
   };
@@ -132,8 +136,8 @@ export function MascotMaker({ t, saved, link, enabled, onUse }: {
       <span aria-live="polite">{said ? said.done ? t.mascotMakeCopied : t.mascotCopyFailed : label}</span></button>;
   };
   const problems: Record<Exclude<MascotProblem, "cancelled">, string> = {
-    signin: t.mascotMakeSignIn, limit: t.mascotMakeLimit, failed: t.mascotMakeFailed, drawing: t.mascotMakeDrawing,
-    gallery: t.mascotGalleryFailed, missing: t.mascotGalleryMissing, refused: t.mascotGalleryRefused, busy: t.mascotGalleryBusy,
+    signin: t.mascotMakeSignIn, limit: t.mascotMakeLimit, failed: t.mascotMakeFailed, drawing: t.mascotMakeDrawing, reference: t.mascotMakeReference,
+    gallery: t.mascotGalleryFailed, missing: t.mascotGalleryMissing, refused: t.mascotGalleryRefused, busy: t.mascotGalleryBusy, key: t.mascotGalleryKey,
   };
 
   const problemAt = (spot: Spot) => problem?.spot === spot && problem.what !== "cancelled"

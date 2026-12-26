@@ -16,8 +16,8 @@ use windows_numerics::Vector3;
 use crate::gfx::Gfx;
 
 use super::{
-    Action, Island, IslandAction, LibraryDrag, LibraryViewport, MenuBar, PROGRESS_TIMER,
-    SeekGesture, Span, VOLUME_TIMER, VolumeTrack,
+    APP_VOLUME_TIMER, Action, Island, IslandAction, LibraryDrag, LibraryViewport, MenuBar,
+    PROGRESS_TIMER, SeekGesture, Span, VOLUME_TIMER, VolumeTrack,
 };
 
 impl MenuBar {
@@ -212,6 +212,9 @@ impl MenuBar {
             (point.x - self.bounds.left) as f32,
             (point.y - self.bounds.top) as f32,
         );
+        if self.scroll_app_volume_at(gfx, x, y, delta)? {
+            return Ok(true);
+        }
         if self.scroll_volume_at(gfx, x, y, delta)? {
             return Ok(true);
         }
@@ -591,6 +594,172 @@ impl MenuBar {
             muelle_shell::log::line(&format!("ajustar volumen: {error:#}"));
         }
         self.volume_target = None;
+        Ok(true)
+    }
+
+    pub fn press_app_volume(&mut self, gfx: &Gfx, x: f32, y: f32) -> Result<bool> {
+        self.suppress_app_volume_release = false;
+        let Some((idx, track)) = self.island_hits.iter().find_map(|hit| match hit.action {
+            IslandAction::AppVolume(idx, track) if hit.at(x, y) => Some((idx, track)),
+            _ => None,
+        }) else {
+            return Ok(false);
+        };
+        self.release_volume(None)?;
+        self.app_volume_drag = Some((idx, track));
+        // SAFETY: Capture only for a live slider drag, never to activate the bar.
+        unsafe {
+            SetCapture(self.hwnd);
+        }
+        self.drag_app_volume(gfx, x, y)?;
+        Ok(true)
+    }
+
+    pub(super) fn drag_app_volume(&mut self, gfx: &Gfx, x: f32, y: f32) -> Result<()> {
+        let Some((idx, track)) = self.app_volume_drag else {
+            return Ok(());
+        };
+        let percent = volume_percent(track, x, y);
+        let silenced_changed = if let Some(entry) = self.app_sessions.get_mut(idx) {
+            if entry.session.percent == percent && (!entry.session.muted || percent == 0) {
+                return Ok(());
+            }
+            let was_silenced =
+                super::volume_mixer::app_silenced(entry.session.muted, entry.session.percent);
+            entry.session.percent = percent;
+            if percent > 0 {
+                entry.session.muted = false;
+            }
+            let now_silenced =
+                super::volume_mixer::app_silenced(entry.session.muted, entry.session.percent);
+            was_silenced != now_silenced
+        } else {
+            return Ok(());
+        };
+        let arm = self.pending_app_volume.is_none();
+        self.pending_app_volume = Some((idx, percent));
+        if arm {
+            // SAFETY: At most ~30 CoreAudio session writes/sec while dragging.
+            unsafe {
+                SetTimer(Some(self.hwnd), APP_VOLUME_TIMER, 33, None);
+            }
+        }
+        if silenced_changed {
+            return self.refresh(gfx);
+        }
+        if let Some(look) = &mut self.look
+            && let Some(entry) = look.app_sessions.get_mut(idx)
+        {
+            entry.percent = percent;
+        }
+        if let Some((_, controls)) = self
+            .app_volume_controls
+            .iter_mut()
+            .find(|(slot, _)| *slot == idx)
+        {
+            controls.paint(gfx, percent)?;
+        }
+        Ok(())
+    }
+
+    pub fn flush_app_volume(&mut self) {
+        // SAFETY: Our own short-lived drag timer.
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), APP_VOLUME_TIMER);
+        }
+        if let Some((idx, percent)) = self.pending_app_volume.take()
+            && let Some(entry) = self.app_sessions.get(idx)
+        {
+            self.app_volume_worker
+                .set_volume(entry.session.pids.clone(), percent);
+        }
+    }
+
+    pub fn release_app_volume(&mut self, point: Option<(f32, f32)>) -> bool {
+        let Some((idx, track)) = self.app_volume_drag.take() else {
+            return point.is_some() && std::mem::take(&mut self.suppress_app_volume_release);
+        };
+        self.suppress_app_volume_release = true;
+        if let Some((x, y)) = point
+            && let Some(entry) = self.app_sessions.get_mut(idx)
+        {
+            let percent = volume_percent(track, x, y);
+            entry.session.percent = percent;
+            if percent > 0 {
+                entry.session.muted = false;
+            }
+            self.pending_app_volume = Some((idx, percent));
+        }
+        // SAFETY: Clear state before ReleaseCapture can post WM_CAPTURECHANGED.
+        unsafe {
+            if GetCapture() == self.hwnd {
+                let _ = ReleaseCapture();
+            }
+        }
+        self.flush_app_volume();
+        true
+    }
+
+    fn scroll_app_volume_at(&mut self, gfx: &Gfx, x: f32, y: f32, delta: i16) -> Result<bool> {
+        let Some(idx) = self
+            .island_hits
+            .iter()
+            .find_map(|hit| match hit.action {
+                IslandAction::AppVolume(idx, _) if hit.at(x, y) => Some(idx),
+                _ => None,
+            })
+            .or_else(|| {
+                self.app_tip_zones
+                    .iter()
+                    .find(|(_, (l, t, r, b))| x >= *l && x < *r && y >= *t && y < *b)
+                    .map(|(idx, _)| *idx)
+            })
+        else {
+            return Ok(false);
+        };
+        // Match Master scrolling: invert two-finger touchpad gestures and
+        // accumulate fractional deltas.
+        let delta = if from_touchpad(&mut self.touchpad_at, Instant::now(), delta) {
+            delta.saturating_neg()
+        } else {
+            delta
+        };
+        let change = wheel_percent(&mut self.wheel_remainder, delta);
+        if change == 0 {
+            return Ok(true);
+        }
+        let (was_silenced, now_silenced, next, pids) = {
+            let Some(entry) = self.app_sessions.get_mut(idx) else {
+                return Ok(false);
+            };
+            let next = (i32::from(entry.session.percent) + change).clamp(0, 100) as u8;
+            let was_muted = entry.session.muted;
+            let was_silenced = super::volume_mixer::app_silenced(was_muted, entry.session.percent);
+            let muted = if next > 0 { false } else { was_muted };
+            if next == entry.session.percent && muted == was_muted {
+                return Ok(true);
+            }
+            let now_silenced = super::volume_mixer::app_silenced(muted, next);
+            entry.session.percent = next;
+            entry.session.muted = muted;
+            (was_silenced, now_silenced, next, entry.session.pids.clone())
+        };
+        self.app_volume_worker.set_volume(pids, next);
+        if was_silenced == now_silenced
+            && let Some((_, controls)) = self
+                .app_volume_controls
+                .iter_mut()
+                .find(|(slot, _)| *slot == idx)
+        {
+            controls.paint(gfx, next)?;
+            if let Some(look) = &mut self.look
+                && let Some(entry) = look.app_sessions.get_mut(idx)
+            {
+                entry.percent = next;
+            }
+            return Ok(true);
+        }
+        self.refresh(gfx)?;
         Ok(true)
     }
 }

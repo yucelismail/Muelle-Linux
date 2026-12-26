@@ -168,7 +168,7 @@ impl PreparedEndTask {
                     String::from_utf16_lossy(&aumid[..len.saturating_sub(1) as usize])
                 )
             } else {
-                tracker::normalize_id(&image)
+                tracker::program_id(&image)
             };
             if identity != app || window_pid(window) != pid {
                 return None;

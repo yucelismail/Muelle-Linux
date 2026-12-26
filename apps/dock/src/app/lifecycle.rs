@@ -371,6 +371,7 @@ pub fn run() -> Result<()> {
             followed_display: None,
             names: HashMap::new(),
             calmed: Vec::new(),
+            ordinary: Vec::new(),
             started: false,
             stage: None,
             backdrop_startup: super::backdrops::StartupRecovery::default(),

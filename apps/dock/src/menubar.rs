@@ -34,6 +34,7 @@ mod status_tip;
 mod tray_drag;
 mod usage_capsules;
 mod visibility;
+mod volume_mixer;
 mod window;
 
 #[cfg(test)]
@@ -167,6 +168,8 @@ const INPUT_EVERY_MS: u32 = 250;
 /// Redraws the clock each second while Windows shows seconds in the taskbar
 /// clock; the minute tick still does the rest.
 const SECONDS_TIMER: usize = 13;
+/// Throttles per-app CoreAudio volume writes during mixer slider dragging.
+const APP_VOLUME_TIMER: usize = 14;
 const PANEL_CLOSE_MS: u32 = 140;
 const PANEL_CLOSE_FALLBACK_MS: u32 = PANEL_CLOSE_MS + 140;
 const PANEL_CLOSE_DONE: u32 = WM_APP + 36;
@@ -177,6 +180,8 @@ const ACCESSORIES_CHANGED: u32 = WM_APP + 30;
 /// Starts dragging a file of the shelf out (`wParam`: its id), from the
 /// window's own message so no dock state is borrowed during the drag.
 const SHELF_DRAG: u32 = WM_APP + 57;
+/// Posted by `AppVolumeWorker` when background session/icon loading finishes.
+const APP_SESSIONS_LOADED: u32 = WM_APP + 58;
 
 const CLOCK_TIMER: usize = 1;
 const POINTER_TIMER: usize = 2;
@@ -435,6 +440,8 @@ struct Look {
     /// The island's shelf, and whether files are being dragged over it.
     shelf: crate::shelf::Snapshot,
     shelf_dropping: bool,
+    volume_mixer_expanded: bool,
+    app_sessions: Vec<volume_mixer::AppSessionView>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -528,7 +535,7 @@ impl Look {
         match self.panel {
             Some(Island::Music) if self.library_open => self.player_height() + LIBRARY_HEIGHT,
             Some(Island::Music) => self.player_height(),
-            Some(Island::Volume) => 180.0,
+            Some(Island::Volume) => volume_mixer::VERTICAL_PANEL_HEIGHT,
             Some(Island::Notice) => NOTICE_HEIGHT,
             Some(Island::Usage) => self.usage_content_height(),
             Some(Island::Shelf) => shelf_panel::height(&self.shelf),
@@ -636,6 +643,9 @@ pub(crate) enum IslandAction {
     Media(MediaControl),
     Player(u64),
     Volume(VolumeTrack),
+    AppVolume(usize, VolumeTrack),
+    ToggleAppMute(usize),
+    ToggleVerticalMixer,
     Seek(Span),
     Mute,
     Refresh,
@@ -783,6 +793,20 @@ pub(crate) struct VolumeControls {
     pub(crate) geometry: IslandGeometry,
     pub(crate) length: f32,
     pub(crate) horizontal: bool,
+    /// Optional column center X when rendered inside the expanded vertical mixer.
+    pub(crate) center_x: Option<f32>,
+    pub(crate) position_percent: Option<u8>,
+    pub(crate) label_percent: u8,
+}
+
+/// GPU-retained vertical slider for a per-app volume column.
+pub(crate) struct AppSliderControls {
+    pub(crate) fill: CompositionRoundedRectangleGeometry,
+    pub(crate) value: SpriteVisual,
+    pub(crate) geometry: IslandGeometry,
+    pub(crate) length: f32,
+    pub(crate) center_x: f32,
+    pub(crate) top_y: f32,
     pub(crate) position_percent: Option<u8>,
     pub(crate) label_percent: u8,
 }
@@ -850,6 +874,47 @@ impl ProgressControls {
     }
 }
 
+impl AppSliderControls {
+    pub(crate) fn move_to(&mut self, percent: u8) -> Result<()> {
+        if self.position_percent == Some(percent) {
+            return Ok(());
+        }
+        let px = |v| self.geometry.px(v);
+        let filled = self.length * f32::from(percent.min(100)) / 100.0;
+        self.fill.SetSize(Vector2::new(px(4.0), filled))?;
+        self.fill
+            .SetOffset(Vector2::new(0.0, self.length - filled))?;
+        self.fill
+            .SetCornerRadius(Vector2::new(px(2.0), px(2.0).min(filled / 2.0)))?;
+        self.position_percent = Some(percent);
+        Ok(())
+    }
+
+    pub(crate) fn paint(&mut self, gfx: &Gfx, percent: u8) -> Result<()> {
+        self.move_to(percent)?;
+        if self.label_percent != percent {
+            let label = gfx.text_brush_sized(
+                &format!("{percent}%"),
+                self.geometry.scale,
+                10.5,
+                false,
+                self.geometry.ink(),
+            )?;
+            self.value
+                .SetBrush(&label.brush.cast::<CompositionBrush>()?)?;
+            self.value
+                .SetSize(Vector2::new(label.width, label.height))?;
+            self.value.SetOffset(Vector3::new(
+                self.center_x - label.width / 2.0,
+                self.top_y,
+                0.0,
+            ))?;
+            self.label_percent = percent;
+        }
+        Ok(())
+    }
+}
+
 impl VolumeControls {
     pub(crate) fn move_to(&mut self, percent: u8) -> Result<()> {
         if self.position_percent == Some(percent) {
@@ -886,8 +951,9 @@ impl VolumeControls {
             )?;
             value.SetBrush(&label.brush.cast::<CompositionBrush>()?)?;
             value.SetSize(Vector2::new(label.width, label.height))?;
+            let center_x = self.center_x.unwrap_or(self.geometry.width / 2.0);
             value.SetOffset(Vector3::new(
-                (self.geometry.width - label.width) / 2.0,
+                center_x - label.width / 2.0,
                 self.geometry.px(12.0),
                 0.0,
             ))?;
@@ -1113,6 +1179,15 @@ pub struct MenuBar {
     notifications: ToastSummary,
     notifications_seen: i64,
     notifications_silenced: bool,
+    /// Vertical per-app volume mixer state (loaded off the UI thread).
+    app_volume_worker: volume_mixer::AppVolumeWorker,
+    app_sessions: Vec<volume_mixer::LoadedAppSession>,
+    volume_mixer_expanded: bool,
+    app_volume_drag: Option<(usize, VolumeTrack)>,
+    suppress_app_volume_release: bool,
+    app_volume_controls: Vec<(usize, AppSliderControls)>,
+    pending_app_volume: Option<(usize, u8)>,
+    app_tip_zones: Vec<(usize, (f32, f32, f32, f32))>,
 }
 
 /// What a copy of the bar on another display needs of its own.
@@ -1150,6 +1225,8 @@ pub enum MirrorEvent {
     FinishWindowShrink,
     Scroll(POINT, i16),
     VolumeFlush,
+    AppVolumeFlush,
+    AppSessionsLoaded,
     ProgressTick,
     Dismiss,
     /// A key for its music popup, and whether it is a repetition.
