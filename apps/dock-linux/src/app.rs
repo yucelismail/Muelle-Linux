@@ -513,9 +513,10 @@ impl Live {
     }
 
     /// The rows of the menu for this item, if it has one.
-    fn rows(&self, windows: &Windows, key: &str) -> Option<Vec<Row>> {
+    fn rows(&self, windows: &Windows, click: &Click) -> Option<Vec<Row>> {
+        let key = &*click.key;
         let apps = self.apps.borrow();
-        if let Some(members) = apps.members(key) {
+        if let Some(members) = apps.members(key, click.output.as_deref()) {
             let row = |member: Member| MenuAction::Member {
                 app: member.app,
                 name: member.name,
@@ -786,7 +787,9 @@ impl Menus for AppMenus {
     fn open(&mut self, windows: &Windows, click: &Click, place: &MenuPlace) -> Option<MenuLayout> {
         let scale = place.scale;
         if self.opens_at_once(&click.key) && click.button == Button::Left {
-            let members = self.live.apps.borrow().members(&click.key)?;
+            let apps = self.live.apps.borrow();
+            let members = apps.members(&click.key, click.output.as_deref())?;
+            drop(apps);
             if members.is_empty() {
                 return None;
             }
@@ -800,7 +803,7 @@ impl Menus for AppMenus {
             self.open = Some(Opened::Group(view));
             return Some(layout);
         }
-        let rows = self.live.rows(windows, &click.key)?;
+        let rows = self.live.rows(windows, click)?;
         if rows.is_empty() {
             return None;
         }
