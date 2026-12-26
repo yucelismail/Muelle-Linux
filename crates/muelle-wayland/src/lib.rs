@@ -22,6 +22,7 @@ mod press;
 mod retry;
 mod ring;
 mod scale;
+mod shadow;
 mod shell;
 mod windows;
 

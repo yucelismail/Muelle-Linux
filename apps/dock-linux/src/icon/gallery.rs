@@ -257,6 +257,11 @@ impl Gallery {
         }
     }
 
+    /// In any size.
+    pub fn any(&self, icon: &str) -> Option<&Picture> {
+        self.sets.iter().rev().find_map(|set| set.picture(icon))
+    }
+
     /// Takes what the thread has brought. Returns whether the docks have to be
     /// drawn again.
     pub fn take_news(&mut self) -> bool {

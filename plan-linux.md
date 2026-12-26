@@ -4,7 +4,7 @@
 |---|---|
 | **Document** | Plan for porting Muelle (the macOS-style dock and menu bar) to Linux |
 | **Owner** | Ismail |
-| **Plan version** | **0.3.10**, 2026-12-26 (section 0.2) |
+| **Plan version** | **0.3.11**, 2026-12-26 (section 0.2) |
 | **First written** | 2026-12-15 |
 | **Base version** | Written for Muelle 0.1.40 (Windows, commit `26c90aa`); features reviewed up to 0.1.50 and its unreleased changes on 2026-12-24 (section 9.1) |
 | **Status** | In use. Phases 0 to 2 are done, Phase 3 is in progress. What is decided is in section 0.1, what is built in section 20 |
@@ -41,7 +41,7 @@ When two parts disagree, the decision log (section 19) wins, then the phase resu
 
 | Question | Answer | Decision |
 |---|---|---|
-| Can I use it as my dock? | Not yet. It shows your pinned and open apps, with a dot for the open ones, magnifies them, and a click starts an app, brings it to the front or minimizes it. A right click opens the menu of an app, which has its windows, pins it and quits it. No package and no release date. | Section 20 |
+| Can I use it as my dock? | Not yet. It shows your pinned and open apps, with a dot for the open ones, magnifies them, and a click starts an app, brings it to the front or minimizes it. A right click opens the menu of an app, which has its windows, pins it and quits it. A click on a group shows its apps. No package and no release date. | Section 20 |
 | X11? | No. Wayland only for the beta. | D-01 |
 | Which desktops? | KDE Plasma 6 first. Then Hyprland, Sway, niri, COSMIC and similar. | D-02 |
 | GNOME? | After the beta, through a Shell extension. A community extension may come earlier: the maintainers accepted one that was offered in [#232](https://github.com/crafter-station/Muelle/issues/232), and its pull request has not arrived yet. | D-02, D-19 |
@@ -76,6 +76,7 @@ One pull request raises it once, by its largest change, and adds a line here:
 | 0.3.8 | 2026-12-26 | A right click on an app opens its menu, in KDE and Hyprland, brought forward from Phase 5 |
 | 0.3.9 | 2026-12-26 | The menu of an app has the titles of its windows, and a group has a menu |
 | 0.3.10 | 2026-12-26 | The menus also open in Sway |
+| 0.3.11 | 2026-12-26 | After a first trial in a real Plasma session: menus look like those of Windows, a group shows its apps, and "New Window" opens one in every app that can |
 | 0.3.2 | 2026-12-25 | A click starts an app; apps start as systemd services, not scopes |
 | 0.3.1 | 2026-12-24 | In KDE a window is minimized into its icon in the dock |
 | 0.3.0 | 2026-12-24 | Phase 2 done and Phase 3 in progress; a GNOME extension accepted (D-19); D-20; the files as they are now (section 8); features of Muelle up to 0.1.50 and after; version numbers for the plan |
@@ -1924,7 +1925,7 @@ KWin animates a window into the icon that a panel names for it (`set_minimized_g
 
 - **Several docks:** KWin 6.6.7 does not look at outputs. Of all surfaces with a place for a window it takes the one whose upper left corner is nearest to that of the window. Seen in virtual KWin with two outputs side by side: a window at the right of the first one got the dock of the second, and with docks on the left edge this begins in the middle of the screen. So only the dock on the window's output names a place. If there is none, all docks that show the window do, and KWin chooses.
 - **When:** after news of windows other than titles, after a dock is drawn anew, with each frame of magnification, and once a change of its size is over. Only what differs from what KWin knows is sent, so a new title or a slide sends nothing. While a dock is hidden it names the resting places. A dock that is changing its size or output keeps the places it has named for the windows it still shows, and names the new ones when it is done. The place is taken back when the window is no longer shown in that dock.
-- **Groups** name no place yet, as a click on one does nothing yet.
+- **Groups** name no place yet.
 
 **Beside Plasma's own panel (2026-12-25).** In a real Plasma session windows on the left went into the panel: it names places too, and its corner is the corner of the screen, while the dock begins in the middle of the edge. A dock at the bottom or on the right therefore has a second surface, `muelle-anchor`, that begins at the left end of the output and names the same places (`crates/muelle-wayland/src/anchor.rs`). At the bottom it begins at least as high as the dock's surface, because no place can be named above its corner. It has no buffer, so it is not seen, takes no input and costs no memory for pixels. KWin places panels in the order in which they came, those across the whole width first; the anchor is on the same side as the dock and right after it, so that it is always against the dock. For that it reserves one pixel, which a margin of -1 takes back. When the output or the dock changes, the same surface gets another size: a new one would come after panels that are younger than the dock.
 
@@ -1992,21 +1993,25 @@ A right click on an app opens its menu, on release: the titles of its windows, "
 
 - **How:** an `xdg_popup` of the dock's surface with a grab, so the compositor places it, keeps it on the screen, and closes it at a click outside (`crates/muelle-wayland/src/menu.rs`, which knows rows only by number). The grab takes the serial of the press. What the rows are, and their drawing, is in `apps/dock-linux/src/menu.rs`; the names are drawn together with those of the apps, so they are there before the first menu.
 - **Windows:** at most 12, in the order in which they opened, wherever they are; a dialog comes with its window, and one without a visible title has no row. A click brings the window to the front, also a minimized one or one on another desktop.
-- **A group** has a row for each of its installed apps, which does what a click on the icon of that app would, and "Ungroup". A left click on a group does nothing yet.
+- **A group** has a row for each of its installed apps, which does what a click on the icon of that app would, and "Ungroup". The left button opens it, too. Its picture in the dock is the tile of Windows with the icons of its first four apps; with more than four, three dots stand for the rest, where Windows writes their number. The fan and the grid of Windows are not there yet.
 - **Titles are private and come from any program.** They are cut to one line of 60 letters, are never logged, and their pictures are only kept while the menu is open. They are drawn apart from the names in the dock, so one that cannot be drawn costs no label. The process that draws gets all names through a file in memory: its arguments could be read by every user of the computer.
 - **On a low screen** the last windows go, until the commands have room.
 - **Where:** 8 px from the bar, or from the icon once it has grown. In KWin a menu may not reach into the space that the dock keeps free, or it is cut.
 - **While it is open** the dock stands still and does not hide. What its pointers do meanwhile counts once the menu has closed. The menu closes when its icon gets another place, for example because an app opens.
-- **A press on the dock** only closes the menu. A right click on another icon opens the menu of that one. In Hyprland it takes a second click: the dock is not told of the first one.
+- **"New Window"** runs the action `new-window` (also written `NewWindow`, or `new-empty-window`) of the app's desktop entry, if there is one, and otherwise its normal command, with which many apps only bring their window to the front. The middle button does the same for an app that is open.
+- **It looks like the menu of Windows:** the glass of the chosen theme, blurred where the compositor can and otherwise opaque, the row under the pointer in the accent color of the desktop, and the same measures. The shadow is a surface of its own below the menu: up to 6.7 KWin places the blur of a window wrongly if its shadow is part of it (seen in 6.6.7 and in its source).
+- **A press on the dock** only closes the menu. A right click on another icon opens the menu of that one, also if the icons slide away under the pointer meanwhile, because the dock no longer stands still. In Hyprland it takes a second click: the dock is not told of the first one.
 - **Escape** closes it. KWin and Hyprland give the keys to the menu but do not close it themselves, so the dock listens to the keyboard while a menu is open, and only for that key. Arrow keys come with Phase 5.
 - **Without a grab:** the grab is known to work in KWin and Hyprland, told by the protocols they offer. After a menu in Sway the keys can go to the wrong window. So there, and in other compositors, the same popup opens without a grab, and transparent surfaces see the clicks outside (`crates/muelle-wayland/src/catch.rs`): one below each dock, as large as its screen, and a layer surface on each screen without a dock. They are one pixel, stretched by the compositor, and are only there while the menu is open. The click that closes a menu does nothing else, and a click on the dock works as in KWin.
 - **What is different there:** Escape does not close the menu, as the dock never takes the keys. The menu also closes when a screen or another dock changes. A panel that lies above the dock in the same layer can take a click without the menu closing. Without `wp_viewporter` or subsurfaces there are no menus, and the log says so.
 
-`scripts/linux/test-menu.sh` passes in virtual KWin 6.6.7 (43 cases at scale 1, and 42 at 1.25, 1.5 and 2) and in Sway 1.11 without a screen (48 and 47 cases, five of them with two or three outputs), and the part in Sway is in CI. Tried by hand in a Hyprland inside of a virtual KWin, at scales 1 and 1.5: opening, choosing, Escape, a click outside, and the token that brings a new window to the front; at scale 1 also titles in Arabic and with emoji, and the menu of a group.
+`scripts/linux/test-menu.sh` passes in virtual KWin 6.6.7 (46 cases at scale 1; most parts also at 1.5) and in Sway 1.11 without a screen (51 cases at scale 1, five of them with two or three outputs; most parts also at 1.25 and 2), and the part in Sway is in CI. Tried by hand in a Hyprland inside of a virtual KWin, at scales 1 and 1.5: opening, choosing, Escape, a click outside, and the token that brings a new window to the front; at scale 1 also titles in Arabic and with emoji, and the menu of a group, by the left button, too.
 
-In a release build in virtual KWin a menu is on the screen 11 ms after the click (median of 52, at most 22 ms), in Sway 18 ms (median of 25, at most 20 ms), and its titles come at about the same time. With an open menu and after it there is no CPU time and there are no wake-ups. The program has 7.57 MB, 0.22 MB more than without menus.
+In a release build in virtual KWin a menu is on the screen 12 ms after the click (median of 27, at most 18 ms), in Sway 18 ms (median of 27, at most 20 ms), and its titles come at about the same time. With an open menu and after it there is no CPU time and there are no wake-ups. The program has 7.59 MB, 0.24 MB more than without menus.
 
-Not tried: a real Plasma session, two outputs in KWin, a menu by touch, and compositors other than KWin, Hyprland and Sway.
+Tried in a real Plasma session with two screens at scale 1, before 0.3.11: 28 menus, each on the screen within 15 ms. What was wrong there is what 0.3.11 changes; that has only been tried in virtual sessions so far.
+
+Not tried: two outputs in virtual KWin, a menu by touch, and compositors other than KWin, Hyprland and Sway.
 
 ## 21. Glossary
 

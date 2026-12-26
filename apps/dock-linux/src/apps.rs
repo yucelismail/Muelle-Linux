@@ -30,11 +30,12 @@ const ANSWERED_WITHIN: Duration = Duration::from_secs(1);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Slot {
     Separator,
-    /// A gray box: a group, whose picture comes later, or the room of one
-    /// icon in a dock that would have none.
+    /// A group, or the room of one icon in a dock that would have none.
     Box {
         /// Of the group.
         id: Option<Arc<str>>,
+        /// The icons of its apps that are installed, as in `App`.
+        icons: Vec<Option<Arc<str>>>,
         running: bool,
         attention: bool,
     },
@@ -636,15 +637,19 @@ impl Apps {
         })
     }
 
-    /// The apps of a group that are installed, and their names. `None` if it is
+    /// The rows for the apps of a group that are installed. `None` if it is
     /// no group, or not all apps are known yet: the lists may still be read
     /// anew.
-    pub fn members(&self, group: &str) -> Option<Vec<(Arc<str>, Arc<str>)>> {
+    pub fn members(&self, group: &str) -> Option<Vec<menu::MenuAction>> {
         let group = self.roster.group(group)?;
         self.catalog.matcher.as_ref()?;
         let known = |id: &String| {
             let app = self.catalog.apps.get(id.as_str())?;
-            Some((id.as_str().into(), Arc::clone(&app.name)))
+            Some(menu::MenuAction::Member {
+                app: id.as_str().into(),
+                name: Arc::clone(&app.name),
+                icon: app.icon.clone(),
+            })
         };
         Some(group.apps.iter().filter_map(known).collect())
     }
@@ -701,9 +706,13 @@ impl Apps {
 
     /// The icons of all apps that are or may soon be in a dock, each once.
     pub fn icons(&self) -> Vec<Arc<str>> {
-        once(self.shown.whole.iter().filter_map(|slot| match slot {
-            Slot::App { icon, .. } => icon.as_ref(),
-            _ => None,
+        once(self.shown.whole.iter().flat_map(|slot| {
+            let icons = match slot {
+                Slot::App { icon, .. } => std::slice::from_ref(icon),
+                Slot::Box { icons, .. } => icons,
+                Slot::Separator => &[],
+            };
+            icons.iter().flatten()
         }))
     }
 
@@ -769,8 +778,11 @@ impl Apps {
                 Some(Slot::Separator)
             } else if let Some(group) = self.roster.group(&app.id) {
                 let apps = || group.apps.iter().filter_map(|app| open.get(app.as_str()));
+                let known = |app: &String| self.catalog.apps.get(app.as_str());
+                let icon = |app: &App| app.icon.clone();
                 Some(Slot::Box {
                     id: Some(group.id.as_str().into()),
+                    icons: group.apps.iter().filter_map(known).map(icon).collect(),
                     running: apps().next().is_some(),
                     attention: apps().any(|&asks| asks),
                 })
@@ -807,6 +819,7 @@ impl Apps {
         if list.is_empty() {
             list.push(Slot::Box {
                 id: None,
+                icons: Vec::new(),
                 running: false,
                 attention: false,
             });

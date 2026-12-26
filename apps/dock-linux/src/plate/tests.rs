@@ -190,6 +190,7 @@ impl Dock {
             edge: self.edge,
             scale: self.scale,
             order: Order::Rgba,
+            form: Form::BAR,
         }
     }
 
@@ -221,7 +222,7 @@ fn pixel(pixels: &[u8], size: (usize, usize), x: usize, y: usize) -> [u8; 4] {
 
 #[test]
 fn masks_are_the_same_from_every_side() {
-    let shape = Masks::shape(66, 66, 1.0);
+    let shape = Masks::shape(Form::BAR, 66, 66, 1.0);
     let masks = Masks::new(shape);
     assert_eq!(shape.length, Some(66));
     for one in 0..33 {
@@ -241,7 +242,7 @@ fn masks_are_the_same_from_every_side() {
 
 #[test]
 fn a_plate_covers_what_its_outline_holds() {
-    let masks = Masks::new(Masks::shape(66, 66, 1.0));
+    let masks = Masks::new(Masks::shape(Form::BAR, 66, 66, 1.0));
     let covers = masks.covers.cells.iter();
     let covered: f32 = covers.map(|cover| cover.plate).sum::<f32>() * 4.0;
     let radius = 66.0 * CORNER;
@@ -259,19 +260,23 @@ fn slices_make_the_same_plate_as_one_piece() {
     for edge in EDGES {
         for scale in [1.0, 1.25, 2.0] {
             let thickness = (66.0 * scale) as usize;
-            let least = 2 * Masks::end(thickness, scale);
+            let least = 2 * Masks::end(Form::BAR, thickness, scale);
             for length in [least, least + 1, least + 150] {
                 let dock = Dock::bare(edge, scale, length, thickness);
                 let scene = dock.scene();
                 let palette = palette((Material::LiquidGlass, true), Glass::Blurred);
                 let whole = Masks::new(Shape {
+                    form: Form::BAR,
                     thickness,
                     scale,
                     length: Some(length),
                 });
                 let mut expected = dock.buffer();
                 Plate::new(&whole, &scene, &palette).draw(&mut expected);
-                assert_eq!(Masks::shape(length, thickness, scale).length, None);
+                assert_eq!(
+                    Masks::shape(Form::BAR, length, thickness, scale).length,
+                    None
+                );
                 let same = dock.drawn(&palette) == expected;
                 assert!(same, "{edge:?} at {scale}, {length} long");
             }
@@ -297,7 +302,7 @@ fn runs_have_the_color_of_their_pixels() {
                     let dock = Dock::bare(edge, scale, length, thickness);
                     let palette = palette(pair, glass);
                     let scene = dock.scene();
-                    let masks = Masks::new(Masks::shape(length, thickness, scale));
+                    let masks = Masks::new(Masks::shape(Form::BAR, length, thickness, scale));
                     let plate = Plate::new(&masks, &scene, &palette);
                     let pixels = dock.drawn(&palette);
                     let Area {
@@ -371,7 +376,7 @@ fn the_outline_cuts_plate_and_shadow_once() {
     let solid = palette((Material::Standard, false), Glass::Solid);
     let dock = Dock::bare(DockEdge::Bottom, 1.0, 300, 66);
     let scene = dock.scene();
-    let masks = Masks::new(Masks::shape(300, 66, 1.0));
+    let masks = Masks::new(Masks::shape(Form::BAR, 300, 66, 1.0));
     let plate = Plate::new(&masks, &scene, &solid);
     let mut cut = 0;
     for y in 0..66 {
@@ -497,7 +502,7 @@ fn dots_are_whole_at_rest_and_do_not_jump() {
             icon,
             ..dock.scene()
         };
-        let masks = Masks::new(Masks::shape(300, 66, 1.0));
+        let masks = Masks::new(Masks::shape(Form::BAR, 300, 66, 1.0));
         let plate = Plate::new(&masks, &scene, &palette);
         let place = |by: f32| {
             let area = Rect {

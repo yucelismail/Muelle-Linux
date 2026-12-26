@@ -48,8 +48,8 @@ impl Command {
             let id: String = letters.map(|letter| letter.to_ascii_lowercase()).collect();
             id == "newwindow" || id == "newemptywindow"
         };
-        let action = entry.actions.iter().find(|action| is_that(&action.id))?;
-        Self::run(entry, entry.action_command_lines(action))
+        let mut actions = entry.actions.iter().filter(|action| is_that(&action.id));
+        actions.find_map(|action| Self::run(entry, entry.action_command_lines(action)))
     }
 
     fn run(entry: &DesktopEntry, lines: Result<Vec<CommandLine>, ExecError>) -> Option<Self> {
@@ -321,6 +321,9 @@ mod tests {
             None
         );
         assert_eq!(another(&action("new-window", "")), None, "nothing to run");
+        let two = "Actions=new-window;NewWindow;\n[Desktop Action new-window]\nName=New\n\
+            [Desktop Action NewWindow]\nName=New\nExec=a --new-window";
+        assert_eq!(another(two), new);
         assert_eq!(another(&action("new-window", "Exec=a \"b")), None);
         assert_eq!(another(""), None);
     }

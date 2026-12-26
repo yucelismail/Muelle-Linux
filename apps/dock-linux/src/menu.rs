@@ -5,6 +5,7 @@ mod strings;
 
 use std::{ops::Range, sync::Arc};
 
+use muelle_core::frame::DockEdge;
 use muelle_wayland::MenuLayout;
 
 pub use self::strings::Strings;
@@ -14,22 +15,35 @@ use crate::{
         pill::{over, premultiplied, scaled},
     },
     palette::{Color, MenuColors},
-    plate::{Order, covered, distance},
+    picture::{Picture, Place, Target},
+    plate::{Area, Form, Order, Painter, Scene, covered, distance},
 };
 
 /// In logical pixels: above the first row and below the last, a row, and the
 /// line between two groups with the room around it.
 const PAD: u32 = 5;
-const ROW: u32 = 26;
-const LINE: u32 = 9;
+const ROW: u32 = 24;
+const LINE: u32 = 11;
 /// How far the plate under the pointer stays away from the sides.
 const INSET: f32 = 5.0;
-/// From the sides to a check mark, and to the text on that side and the other.
-const CHECK: f32 = 13.0;
-const BEFORE: u32 = 30;
-const AFTER: u32 = 18;
-const WIDTH: std::ops::RangeInclusive<u32> = 150..=346;
-const CORNER: f32 = 9.0;
+/// From the sides to the middle of a check mark, and to the text on that side
+/// and the other.
+const CHECK: f32 = 14.0;
+const BEFORE: u32 = 24;
+const AFTER: u32 = 24;
+/// The same where rows have icons, which are this large and this far away.
+const BEFORE_ICON: u32 = 32;
+const ICON: f32 = 16.0;
+const TO_ICON: f32 = 9.0;
+const WIDTH: std::ops::RangeInclusive<u32> = 180..=346;
+/// The shadow is that of a menu without a frame of Windows.
+const FORM: Form = Form {
+    corner: Some(8.0),
+    deviation: 6.0,
+    drop: 5.0,
+};
+/// Room for it: beside the menu, above and below.
+const SHADOW: (u32, u32, u32) = (18, 13, 23);
 const ROW_CORNER: f32 = 5.0;
 
 /// Titles in a menu, and letters of one.
@@ -47,6 +61,7 @@ pub enum MenuAction {
     Member {
         app: Arc<str>,
         name: Arc<str>,
+        icon: Option<Arc<str>>,
     },
     Open,
     NewWindow,
@@ -150,6 +165,8 @@ pub struct AppMenu {
     all: Vec<Row>,
     pub rows: Vec<Row>,
     layout: MenuLayout,
+    /// To the text.
+    before: u32,
 }
 
 impl AppMenu {
@@ -169,16 +186,24 @@ impl AppMenu {
             )
         };
         let widest = rows.iter().map(width).max().unwrap_or(0);
-        let width = (BEFORE + widest + AFTER).clamp(*WIDTH.start(), *WIDTH.end());
+        let has_icon = |row: &Row| matches!(row.action, MenuAction::Member { .. });
+        let before = if rows.iter().any(has_icon) {
+            BEFORE_ICON
+        } else {
+            BEFORE
+        };
+        let width = (before + widest + AFTER).clamp(*WIDTH.start(), *WIDTH.end());
         let (places, end) = places(&rows, PAD);
         let layout = MenuLayout {
             size: (width, end + PAD),
             rows: places,
+            shadow: SHADOW,
         };
         Self {
             all: rows.clone(),
             rows,
             layout,
+            before,
         }
     }
 
@@ -205,60 +230,84 @@ impl AppMenu {
     }
 
     /// Fills every pixel of the buffer. Names that are not there yet are left
-    /// out.
+    /// out, and so are icons.
     pub fn draw<'a>(
         &self,
+        painter: &mut Painter,
         canvas: &mut Canvas<'_>,
         strings: &Strings,
-        colors: MenuColors,
+        colors: &MenuColors,
         text: impl Fn(&str) -> Option<&'a Text>,
+        icon: impl Fn(&str) -> Option<&'a Picture>,
     ) {
-        let (width, scale) = (canvas.width as f32, canvas.scale);
-        let whole = (0.0, 0.0, width, canvas.height as f32);
-        canvas.pixels.as_chunks_mut::<4>().0.fill([0; 4]);
-        canvas.plate(whole, CORNER * scale, colors.rim);
+        let scale = canvas.scale;
+        let Area {
+            x: left,
+            y: above,
+            width,
+            ..
+        } = canvas.plate;
+        let (left, above, width) = (left as f32, above as f32, width as f32);
+        let scene = Scene {
+            size: (canvas.width, canvas.height),
+            plate: canvas.plate,
+            items: &[],
+            icon: 0,
+            edge: DockEdge::Bottom,
+            scale,
+            order: Order::Rgba,
+            form: FORM,
+        };
+        painter.draw(canvas.pixels, &scene, &colors.panel);
         let rim = scale.round().max(1.0);
-        let inside = (
-            rim,
-            rim,
-            width - 2.0 * rim,
-            canvas.height as f32 - 2.0 * rim,
-        );
-        canvas.plate(inside, CORNER.mul_add(scale, -rim), colors.fill);
+        // From the side where the text begins, for something this wide.
+        let from_side = |away: f32, wide: f32| {
+            if strings.right_to_left {
+                left + width - away - wide
+            } else {
+                left + away
+            }
+        };
         for (index, (row, place)) in self.rows.iter().zip(&self.layout.rows).enumerate() {
-            let (top, bottom) = (place.start as f32 * scale, place.end as f32 * scale);
+            let at = |place: u32| (place as f32).mul_add(scale, above);
+            let (top, bottom) = (at(place.start), at(place.end));
             if row.has_line(index) {
                 let middle = (LINE as f32 / 2.0).mul_add(-scale, top).floor();
                 let inset = 2.0 * INSET * scale;
-                let line = (inset, middle, 2.0f32.mul_add(-inset, width), rim);
+                let line = (left + inset, middle, 2.0f32.mul_add(-inset, width), rim);
                 canvas.plate(line, 0.0, colors.line);
             }
+            let mut ink = colors.ink;
             if canvas.highlighted == Some(index) {
                 let inset = INSET * scale;
-                let under = (inset, top, 2.0f32.mul_add(-inset, width), bottom - top);
+                let wide = 2.0f32.mul_add(-inset, width);
+                let under = (left + inset, top, wide, bottom - top);
                 canvas.plate(under, ROW_CORNER * scale, colors.highlight);
+                ink = colors.on_highlight;
             }
             let middle = f32::midpoint(top, bottom);
-            if row.action == (MenuAction::Keep { kept: true }) {
-                let from_side = (CHECK + 3.0) * scale;
-                let x = if strings.right_to_left {
-                    width - from_side
-                } else {
-                    from_side
-                };
-                canvas.check((x, middle), colors.ink);
+            match &row.action {
+                MenuAction::Keep { kept: true } => {
+                    canvas.check((from_side(CHECK * scale, 0.0), middle), ink);
+                }
+                MenuAction::Member {
+                    icon: Some(name), ..
+                } => {
+                    if let Some(icon) = icon(name) {
+                        let side = (ICON * scale).round();
+                        let x = from_side(TO_ICON * scale, side).round();
+                        let y = side.mul_add(-0.5, middle).round();
+                        canvas.icon(icon, Place { x, y, side });
+                    }
+                }
+                _ => {}
             }
             if let Some(text) = text(strings.of_action(&row.action)) {
-                let before = BEFORE as f32 * scale;
-                let x = if strings.right_to_left {
-                    width - before - text.width as f32
-                } else {
-                    before
-                };
+                let x = from_side(self.before as f32 * scale, text.width as f32);
                 let y = (text.height as f32).mul_add(-0.5, middle).round();
                 // One that came later may be wider than was thought.
                 let room = INSET.mul_add(scale, rim) as usize;
-                canvas.text((x.round(), y), text, colors.ink, room);
+                canvas.text((x.round(), y), text, ink, room);
             }
         }
         canvas.finish();
@@ -283,6 +332,8 @@ pub struct Canvas<'a> {
     pub pixels: &'a mut [u8],
     pub width: usize,
     pub height: usize,
+    /// The menu itself: around it is its shadow.
+    pub plate: Area,
     pub highlighted: Option<usize>,
     pub scale: f32,
     pub order: Order,
@@ -298,12 +349,12 @@ impl Canvas<'_> {
         cover: impl Fn(f32, f32) -> f32,
     ) {
         let color = premultiplied(color);
-        let within = |at: f32, most: usize| (at.max(0.0) as usize).min(most);
-        let (left, right) = (
-            within(x, self.width),
-            within((x + width).ceil(), self.width),
-        );
-        let rows = within(y, self.height)..within((y + height).ceil(), self.height);
+        let within =
+            |at: f32, from: usize, length: usize| (at.max(0.0) as usize).clamp(from, from + length);
+        let column = |at| within(at, self.plate.x, self.plate.width);
+        let row = |at| within(at, self.plate.y, self.plate.height);
+        let (left, right) = (column(x), column((x + width).ceil()));
+        let rows = row(y)..row((y + height).ceil());
         let pixels = self.pixels.as_chunks_mut::<4>().0;
         for row in rows {
             let line = &mut pixels[row * self.width..][left..right.max(left)];
@@ -322,6 +373,19 @@ impl Canvas<'_> {
         self.mix(area, color, |at_x, at_y| {
             covered(distance((at_x - x, at_y - y), (width, height), radius))
         });
+    }
+
+    fn icon(&mut self, icon: &Picture, place: Place) {
+        let Area { y, height, .. } = self.plate;
+        // Not into the shadow of a menu that was cut.
+        if place.y >= y as f32 && place.y + place.side <= (y + height) as f32 {
+            let mut target = Target {
+                pixels: self.pixels,
+                width: self.width,
+                order: Order::Rgba,
+            };
+            icon.small(place.side as usize).draw(&mut target, place);
+        }
     }
 
     /// A check mark around this place.
@@ -349,17 +413,19 @@ impl Canvas<'_> {
         }
         let ink = premultiplied(color);
         let (left, top) = (x as isize, y as isize);
-        let (width, height) = (self.width, self.height);
+        let (width, plate) = (self.width, self.plate);
+        let columns = plate.x + room..(plate.x + plate.width).saturating_sub(room);
+        let rows = plate.y..plate.y + plate.height;
         let pixels = self.pixels.as_chunks_mut::<4>().0;
         let mut put = |column: usize, row: usize, color: [u8; 4]| {
             let x = left.checked_add_unsigned(column);
             let y = top.checked_add_unsigned(row);
             let x = x
                 .and_then(|x| usize::try_from(x).ok())
-                .filter(|&x| x >= room && x < width.saturating_sub(room));
+                .filter(|x| columns.contains(x));
             let y = y
                 .and_then(|y| usize::try_from(y).ok())
-                .filter(|&y| y < height);
+                .filter(|y| rows.contains(y));
             if let (Some(x), Some(y)) = (x, y) {
                 let pixel = &mut pixels[y * width + x];
                 *pixel = over(color, *pixel);
@@ -397,6 +463,11 @@ fn to_line(point: (f32, f32), from: (f32, f32), to: (f32, f32)) -> f32 {
         .hypot(part.mul_add(-along.1, off.1))
 }
 
+/// The radius of a menu's corners, in pixels.
+pub fn corner(scale: f32) -> f32 {
+    FORM.corner.unwrap_or_default() * scale
+}
+
 /// The names of all rows, to be drawn before a menu opens.
 pub fn names(strings: &Strings) -> Vec<Arc<str>> {
     strings.all().into_iter().map(Arc::from).collect()
@@ -404,6 +475,8 @@ pub fn names(strings: &Strings) -> Vec<Arc<str>> {
 
 #[cfg(test)]
 mod tests {
+    use muelle_config::{Glass, Look, Material};
+
     use super::*;
     use crate::palette;
 
@@ -484,16 +557,16 @@ mod tests {
         let mut menu = AppMenu::new(rows(OPEN, windows(4)), &Strings::of("en"), 1.0, |_| None);
         let whole = menu.layout();
         // Seven rows, two lines, and what is around them.
-        assert_eq!(whole.size.1, 7 * 26 + 2 * 9 + 10);
+        assert_eq!(whole.size.1, 7 * 24 + 2 * 11 + 10);
         // One pixel too few costs a window, and the last one.
         let less = menu.fit(whole.size.1 - 1);
         assert_eq!(less.rows.len(), 6);
         assert_eq!(actions_of(&menu.rows[..3]), windows(3));
-        assert_eq!(less.rows[0], 17..43);
+        assert_eq!(less.rows[0], 16..40);
         // Without any window there is no line above the first row.
-        let least = menu.fit(97);
+        let least = menu.fit(93);
         assert_eq!(actions_of(&menu.rows), actions(OPEN));
-        assert_eq!(least.rows, [5..31, 31..57, 66..92]);
+        assert_eq!(least.rows, [5..29, 29..53, 64..88]);
         // Nothing else goes.
         let cut = menu.fit(40);
         assert_eq!((cut.size.1, cut.rows), (40, least.rows));
@@ -515,8 +588,8 @@ mod tests {
             Some(if name == strings.quit { &wide } else { &narrow })
         });
         let layout = menu.layout();
-        assert_eq!(layout.size, (30 + 150 + 18, 5 + 3 * 26 + 9 + 5));
-        assert_eq!(layout.rows, [5..31, 31..57, 66..92]);
+        assert_eq!(layout.size, (24 + 150 + 24, 5 + 3 * 24 + 11 + 5));
+        assert_eq!(layout.rows, [5..29, 29..53, 64..88]);
         // Nothing is known: it opens all the same, and has a sensible size.
         let menu = AppMenu::new(rows(OPEN, Vec::new()), &strings, 1.0, |_| None);
         assert!(WIDTH.contains(&menu.layout().size.0));
@@ -525,61 +598,114 @@ mod tests {
         assert_eq!(menu.layout().size.0, *WIDTH.end());
     }
 
-    /// The drawn pixels as red, green, blue and alpha, and the width.
-    fn drawn(strings: &Strings, highlighted: Option<usize>, cut: usize) -> (Vec<[u8; 4]>, usize) {
+    fn colors() -> MenuColors {
+        let look = Look {
+            material: Material::Standard,
+            light: false,
+            glass: Glass::Solid,
+        };
+        palette::menu(look, Some([200, 0, 0]))
+    }
+
+    /// The drawn pixels as red, green, blue and alpha, and where the one is
+    /// that has this place on the menu.
+    fn drawn(
+        rows: Vec<Row>,
+        strings: &Strings,
+        highlighted: Option<usize>,
+        cut: usize,
+    ) -> (Vec<[u8; 4]>, impl Fn(usize, usize) -> usize + use<>) {
         let text = Text {
             width: 40,
             height: 18,
             mask: vec![255; 40 * 18],
             color: None,
         };
-        let menu = AppMenu::new(rows(OPEN, Vec::new()), strings, 1.0, |_| Some(&text));
-        let (width, height) = menu.layout().size;
-        let (width, height) = (width as usize, height as usize - cut);
-        let mut pixels = vec![0xA5; width * height * 4];
-        let mut canvas = Canvas {
-            pixels: &mut pixels,
+        let menu = AppMenu::new(rows, strings, 1.0, |_| Some(&text));
+        let layout = menu.layout();
+        let (width, height) = (layout.size.0 as usize, layout.size.1 as usize - cut);
+        let (sides, above, below) = layout.shadow;
+        let plate = Area {
+            x: sides as usize,
+            y: above as usize,
             width,
             height,
+        };
+        let line = width + 2 * plate.x;
+        let height = height + (above + below) as usize;
+        let mut pixels = vec![0xA5; line * height * 4];
+        let mut canvas = Canvas {
+            pixels: &mut pixels,
+            width: line,
+            height,
+            plate,
             highlighted,
             scale: 1.0,
             order: Order::Rgba,
         };
-        menu.draw(&mut canvas, strings, palette::menu(false), |_| Some(&text));
-        (pixels.as_chunks::<4>().0.to_vec(), width)
+        let blue = Picture::new(48, 77, |side| vec![[0, 0, 255, 255]; side * side]);
+        menu.draw(
+            &mut Painter::default(),
+            &mut canvas,
+            strings,
+            &colors(),
+            |_| Some(&text),
+            |_| Some(&blue),
+        );
+        let at = move |x: usize, y: usize| (y + plate.y) * line + x + plate.x;
+        (pixels.as_chunks::<4>().0.to_vec(), at)
     }
 
     #[test]
     fn rows_have_their_text_and_the_right_one_is_highlighted() {
-        let strings = Strings::of("en");
-        let (pixels, width) = drawn(&strings, Some(1), 0);
-        let at = |x: usize, y: usize| pixels[y * width + x];
-        // Outside of the round corner nothing is left of what was there.
-        assert_eq!(at(0, 0), [0; 4]);
-        let fill = at(100, 18);
+        let (pixels, place) = drawn(rows(OPEN, Vec::new()), &Strings::of("en"), Some(1), 0);
+        let at = |x: usize, y: usize| pixels[place(x, y)];
+        // Outside of the round corner there is only shadow, and at the ends of
+        // the buffer nothing is left of what was there.
+        assert!((1..80).contains(&at(0, 0)[3]));
+        assert!(pixels[0][3] < 3);
+        let fill = at(100, 17);
         assert_eq!(fill[3], 255);
         // The text of the first row.
-        assert!(at(31, 18)[0] > 200);
-        assert_ne!(at(100, 44), fill);
-        assert_eq!(at(100, 79), fill);
+        assert!(at(25, 17)[0] > 200);
+        assert_eq!(at(100, 41), [200, 0, 0, 255]);
+        assert_eq!(at(25, 41), [255; 4]);
+        assert_eq!(at(100, 76), fill);
         // The check mark is before the text of its row only.
-        let marked = |from: usize| (from..from + 26).any(|y| (8..26).any(|x| at(x, y)[0] > 180));
-        assert!(marked(31) && !marked(5) && !marked(66));
+        let marked = |from: usize| (from..from + 24).any(|y| (8..22).any(|x| at(x, y)[1] > 180));
+        assert!(marked(29) && !marked(5) && !marked(64));
         // The line between the groups.
-        assert_ne!(at(100, 61), fill);
+        assert_ne!(at(100, 58), fill);
     }
 
     #[test]
     fn some_languages_are_written_from_the_right() {
-        let (pixels, width) = drawn(&Strings::of("ar"), None, 0);
-        let at = |x: usize, y: usize| pixels[y * width + x];
-        assert!(at(width - 32, 18)[0] > 200);
-        assert!(at(31, 18)[0] < 100);
+        let (pixels, place) = drawn(rows(OPEN, Vec::new()), &Strings::of("ar"), None, 0);
+        assert!(pixels[place(180 - 26, 17)][0] > 200);
+        assert!(pixels[place(25, 17)][0] < 100);
+    }
+
+    #[test]
+    fn the_apps_of_a_group_have_their_icons() {
+        let member = |icon: Option<&str>| MenuAction::Member {
+            app: "a".into(),
+            name: "A".into(),
+            icon: icon.map(Into::into),
+        };
+        let rows = || group_rows(vec![member(Some("a")), member(None)]);
+        let blue = [0, 0, 255, 255];
+        let (pixels, place) = drawn(rows(), &Strings::of("en"), None, 0);
+        assert_eq!(pixels[place(17, 17)], blue);
+        assert_ne!(pixels[place(17, 41)], blue);
+        assert!(pixels[place(33, 17)][0] > 200);
+        let (pixels, place) = drawn(rows(), &Strings::of("ar"), None, 0);
+        assert_eq!(pixels[place(180 - 18, 17)], blue);
     }
 
     #[test]
     fn a_menu_that_was_cut_is_drawn_as_far_as_it_goes() {
-        let (pixels, width) = drawn(&Strings::of("en"), Some(2), 50);
-        assert_eq!(pixels.len(), width * 47);
+        let (pixels, place) = drawn(rows(OPEN, Vec::new()), &Strings::of("en"), Some(2), 45);
+        // Its highlighted last row would begin in the shadow.
+        assert_eq!(pixels[place(100, 66)][0], 0);
     }
 }

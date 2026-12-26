@@ -90,34 +90,84 @@ pub const fn label(light: bool) -> (Color, Color) {
     }
 }
 
-/// Of a menu. It is opaque: nothing blurs what is behind it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Of a menu.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MenuColors {
-    pub fill: Color,
-    pub rim: Color,
+    pub panel: Palette,
     pub line: Color,
-    /// Under the row that the pointer is on.
+    pub ink: Color,
+    /// Under the row that the pointer is on, and its text.
     pub highlight: Color,
+    pub on_highlight: Color,
+}
+
+/// The panel of `Theme::for_popup_look`, and the rows of `Popup::open` in
+/// `apps/dock/src/menu.rs`. `accent` is that of the desktop.
+pub fn menu(look: Look, accent: Option<[u8; 3]>) -> MenuColors {
+    let own = Palette::new(look);
+    let tint = match (look.material, look.light) {
+        _ if !look.glass.is_translucent() => own.tint,
+        (Material::Standard, true) => rgba(246, 246, 248, 140),
+        (Material::Standard, false) => rgba(40, 40, 44, 128),
+        (Material::Frosted, true) => rgba(246, 248, 252, 160),
+        (Material::Frosted, false) => rgba(38, 42, 50, 148),
+        (Material::Clear, _) => rgba(24, 24, 28, 112),
+        (Material::LiquidGlass, true) => rgba(246, 250, 255, 124),
+        (Material::LiquidGlass, false) => rgba(22, 28, 38, 114),
+    };
+    let panel = Palette {
+        tint,
+        // Without a lens it would be a second milky coating.
+        sheen: if own.lens.is_some() { own.sheen } else { 0 },
+        shadow: rgba(0, 0, 0, 92),
+        ..own
+    };
+    let (line, ink) = if look.light {
+        (rgba(0, 0, 0, 28), rgba(0, 0, 0, 224))
+    } else {
+        (white(32), white(242))
+    };
+    let [red, green, blue] = accent.unwrap_or([10, 132, 255]);
+    // White as on Windows, unless that could not be read.
+    let brightness = 299 * u32::from(red) + 587 * u32::from(green) + 114 * u32::from(blue);
+    MenuColors {
+        panel,
+        line,
+        ink,
+        highlight: rgba(red, green, blue, 255),
+        on_highlight: if brightness > 180_000 {
+            rgba(0, 0, 0, 224)
+        } else {
+            white(255)
+        },
+    }
+}
+
+/// The tile of a group (`Theme::group_style`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TileColors {
+    pub fill: Color,
+    /// Alpha of the white light in two corners.
+    pub sheen: u8,
+    /// In the same corners, and between them.
+    pub rim: (Color, Color),
+    /// The place of an icon that is not there.
+    pub slot: Color,
     pub ink: Color,
 }
 
-pub const fn menu(light: bool) -> MenuColors {
-    if light {
-        MenuColors {
-            fill: rgba(245, 245, 247, 255),
-            rim: rgba(200, 200, 204, 255),
-            line: rgba(0, 0, 0, 36),
-            highlight: rgba(0, 0, 0, 28),
-            ink: rgba(0, 0, 0, 224),
-        }
-    } else {
-        MenuColors {
-            fill: rgba(40, 40, 43, 255),
-            rim: rgba(76, 76, 80, 255),
-            line: white(40),
-            highlight: white(36),
-            ink: white(242),
-        }
+pub fn tile(look: Look) -> TileColors {
+    let palette = Palette::new(look);
+    let pick = |light, dark| if look.light { light } else { dark };
+    TileColors {
+        fill: palette.tint,
+        sheen: palette.sheen,
+        rim: (
+            white(palette.rim[0]),
+            pick(rgba(0, 0, 0, 38), white(palette.rim[2])),
+        ),
+        slot: pick(rgba(0, 0, 0, 20), white(22)),
+        ink: pick(rgba(0, 0, 0, 200), white(230)),
     }
 }
 

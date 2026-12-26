@@ -40,7 +40,13 @@ mod linux {
             None
         }
 
-        fn draw(&mut self, _: MenuCanvas<'_>) {}
+        fn opens_at_once(&self, _: &str) -> bool {
+            false
+        }
+
+        fn draw(&mut self, _: MenuCanvas<'_>) -> Option<f32> {
+            None
+        }
 
         fn choose(&mut self, _: &Windows, _: usize, _: &Click) -> Chosen {
             Chosen::default()

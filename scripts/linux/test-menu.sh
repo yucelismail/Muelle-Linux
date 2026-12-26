@@ -177,9 +177,9 @@ open_menu() { # as `over`
   read -r MX MY MW MH < <(menu)
   [[ -n ${MH:-} ]] || fail "there is no menu"
 }
-# Rows are 26 high from 5 on, and those after the line 9 lower.
+# Rows are 24 high from 5 on, and those after the line 11 lower.
 point_at_row() { # number, 1 if it is after the line
-  local x=$((MX + 60)) y=$((MY + 18 + 26 * $1 + 9 * ${2:-0}))
+  local x=$((MX + 60)) y=$((MY + 17 + 24 * $1 + 11 * ${2:-0}))
   # As from a mouse: the first event in a menu says only that it is there.
   pointer move $((x - 2)) "$y"
   pointer move "$x" "$y"
@@ -241,7 +241,7 @@ if wanted place; then
     grep -q "at $OF," "$LOG" || fail "the scale is not $OF"
     open_menu 0
     # Two rows, and what is around them, perhaps some more for whole pixels.
-    ((MW >= 150 && MH >= 62 && MH <= 66)) || fail "it is $MW x $MH"
+    ((MW >= 180 && MH >= 58 && MH <= 62)) || fail "it is $MW x $MH"
     ((MX >= 0 && MY >= 0 && MX + MW <= W && MY + MH <= H)) || fail "it is at $MX $MY"
     case $EDGE in
       bottom) ((MY + MH < H - 65 && MY + MH > H - 150 && MX < X && MX + MW > X)) ;;
@@ -382,7 +382,7 @@ if wanted close; then
   open_menu 0
   # On the line, down on one row and up on another, and with another button.
   point_at_row 0
-  pointer move $((MX + 60)) $((MY + 5 + 26 + 4))
+  pointer move $((MX + 60)) $((MY + 5 + 24 + 5))
   left
   point_at_row 0
   pointer press
@@ -404,7 +404,7 @@ if wanted close; then
   point_at_row 1
   sleep 0.3
   [[ $(attached) == $((before + 1)) ]] || fail "$(($(attached) - before)) pictures for one row"
-  pointer move $((MX + 80)) $((MY + 18 + 26 + 3))
+  pointer move $((MX + 80)) $((MY + 17 + 24 + 3))
   sleep 0.3
   [[ $(attached) == $((before + 1)) ]] || fail "$(($(attached) - before)) pictures for the same row"
   escape
@@ -655,7 +655,7 @@ if wanted rows; then
   # Yellow, a line, and blue: each half of 36 + 60 + 1.
   X=$((W / 2 + 36))
   open_menu 0
-  ((MH > 85 && MH < 92)) || fail "a last used app has $MH"
+  ((MH > 80 && MH < 87)) || fail "a last used app has $MH"
   choose 2
   expect "" saved recent
 
@@ -664,7 +664,7 @@ if wanted rows; then
   away
   rests
   open_menu 0
-  ((MH >= 71 && MH <= 74)) || fail "it has $MH"
+  ((MH >= 69 && MH <= 72)) || fail "it has $MH"
   choose 1 1
   expect yellow names
   ends
@@ -698,8 +698,8 @@ titled() { count "titles ready: $1 of $1,"; }
 # more: how many titles have room, and how far the first one is moved down.
 room() {
   LEFT=$1
-  while ((LEFT && 10 + 26 * LEFT + 9 + 52 + 9 + 26 > MH)); do LEFT=$((LEFT - 1)); done
-  DOWN=$(((MH - (LEFT ? 9 : 0) - 97 - 26 * LEFT) / 2))
+  while ((LEFT && 10 + 24 * LEFT + 11 + 48 + 11 + 24 > MH)); do LEFT=$((LEFT - 1)); done
+  DOWN=$(((MH - (LEFT ? 11 : 0) - 93 - 24 * LEFT) / 2))
 }
 if wanted titles; then
   opens open yellow
@@ -718,7 +718,7 @@ if wanted titles; then
   begin "a row for each window, but none for a dialog"
   open_menu 0
   # Two windows, New Window, Keep in Dock and Quit.
-  ((MH >= 158 && MH <= 162)) || fail "it is $MH high"
+  ((MH >= 152 && MH <= 156)) || fail "it is $MH high"
   expect 1 titled 2
   choose $RED
   expect red front
@@ -747,7 +747,7 @@ if wanted titles; then
   rests
   before=$(titled 2)
   open_menu 0
-  ((MH >= 158 && MH <= 162)) || fail "it is $MH high"
+  ((MH >= 152 && MH <= 156)) || fail "it is $MH high"
   expect $((before + 1)) titled 2
   ((MW >= 344 && MW <= 348)) || fail "it is $MW wide"
 
@@ -814,14 +814,40 @@ if wanted groups; then
   begin "a row of a group starts its app"
   open_menu 60
   # Two apps, a line, and Ungroup.
-  ((MH >= 97 && MH <= 100)) || fail "it is $MH high"
+  ((MH >= 93 && MH <= 96)) || fail "it is $MH high"
   choose 1
   expect blue1 front
   [[ $(cat "$STARTS") == "blue token:yes" ]] || grep -q "no activation token in time" "$LOG" ||
     fail "started as: $(cat "$STARTS")"
 
-  begin "or brings its window to the front"
+  begin "the left button shows the apps, too, and closes them again"
+  away
+  rests
+  before=$(menus)
+  over 60
+  left
+  expect $((before + 1)) menus
+  read -r MX MY MW MH < <(menu)
+  ((MH >= 93 && MH <= 96)) || fail "it is $MH high"
+  closing
+  over 60
+  left
+  closes "a click on the dock"
+  sleep 0.5
+  [[ $(menus) == $((before + 1)) ]] || fail "it opened again"
   opens open yellow
+  activate yellow
+  rests
+  before=$(menus) AT=60
+  over 60
+  left
+  expect $((before + 1)) menus
+  read -r MX MY MW MH < <(menu)
+  choose 1
+  expect blue1 front
+  [[ $(starts) == 1 ]] || fail "it was started again"
+
+  begin "or brings its window to the front"
   activate yellow
   rests
   open_menu 60
