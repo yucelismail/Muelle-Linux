@@ -461,7 +461,10 @@ impl Live {
         if numbers.is_empty() {
             // It may be open: then a second one is not what the user wants.
             // Nor is it when the first one is still to show its window.
-            let wait = !apps.knows_windows(now) || self.launches.borrow_mut().has(&click.key, now);
+            let is_open = apps.all_windows_of(&click.key).next().is_some();
+            let mut launches = self.launches.borrow_mut();
+            let wait = !apps.knows_windows(now) || launches.has(&click.key, is_open, now);
+            drop(launches);
             drop(apps);
             return if wait {
                 None

@@ -71,8 +71,9 @@ struct Launch {
     /// the app's only later, and is not the one that it opens. Nor is one that
     /// an earlier launch has opened, which then stands here.
     window: u64,
-    /// The app was open already, or an earlier launch of it has opened its
-    /// window meanwhile. Some apps never open another one.
+    /// The app was open already. Some never open another window.
+    was_open: bool,
+    /// An earlier launch of the app has opened its window meanwhile.
     is_another: bool,
 }
 
@@ -87,8 +88,8 @@ pub struct Launches {
 
 impl Launches {
     /// `window` is the number of the newest window of any app, 0 without one,
-    /// and `running` whether this one has any. Returns the number of the launch.
-    pub fn begin(&mut self, app: &Key, window: u64, running: bool, now: Instant) -> u64 {
+    /// and `is_open` whether this one has any. Returns the number of the launch.
+    pub fn begin(&mut self, app: &Key, window: u64, is_open: bool, now: Instant) -> u64 {
         self.forget_old(now);
         self.count += 1;
         self.under_way.push(Launch {
@@ -96,16 +97,21 @@ impl Launches {
             app: Key::clone(app),
             since: now,
             window,
-            is_another: running,
+            was_open: is_open,
+            is_another: false,
         });
         self.count
     }
 
     /// Whether the app is on its way, and not only one more window of it.
-    pub fn has(&mut self, app: &str, now: Instant) -> bool {
+    /// `is_open` tells whether it has a window now, wherever that is: if it had
+    /// one when it was started and has none any more, nothing may come.
+    pub fn has(&mut self, app: &str, is_open: bool, now: Instant) -> bool {
         self.forget_old(now);
         let mut launches = self.under_way.iter();
-        launches.any(|launch| &*launch.app == app && !launch.is_another)
+        launches.any(|launch| {
+            &*launch.app == app && !launch.is_another && (is_open || !launch.was_open)
+        })
     }
 
     /// It does not start: the next click tries again. Returns the app, unless
@@ -354,44 +360,46 @@ mod tests {
         let (a, b) = (Key::from("a"), Key::from("b"));
         let mut launches = Launches::default();
         let first = launches.begin(&a, 0, false, start);
-        assert!(launches.has("a", start) && !launches.has("b", start));
+        assert!(launches.has("a", false, start) && !launches.has("b", false, start));
         assert_eq!(launches.failed(first, start).as_deref(), Some("a"));
-        assert!(!launches.has("a", start));
+        assert!(!launches.has("a", false, start));
 
         // An older window of the app is not the new one, nor is another's.
         launches.begin(&a, 3, false, start);
         launches.begin(&b, 0, false, start);
         launches.follow(windows(&[("a", 3)]), start);
-        assert!(launches.has("a", start) && launches.has("b", start));
+        assert!(launches.has("a", false, start) && launches.has("b", false, start));
         let there = launches.follow(windows(&[("a", 3), ("a", 4)]), start);
         assert_eq!(there, [Key::clone(&a)]);
-        assert!(!launches.has("a", start) && launches.has("b", start));
+        assert!(!launches.has("a", false, start) && launches.has("b", false, start));
 
         // The failure of one that is over does not end the next one.
         let old = launches.begin(&a, 4, false, start);
         launches.follow(windows(&[("a", 5)]), start);
         launches.begin(&a, 5, false, start);
         assert_eq!(launches.failed(old, start), None);
-        assert!(launches.has("a", start));
+        assert!(launches.has("a", false, start));
         // Nor one of two that are under way.
         let second = launches.begin(&a, 5, false, start);
         assert_eq!(launches.failed(second, start), None);
 
         let later = start + LONGEST;
-        assert!(launches.has("a", later - Duration::from_millis(1)));
-        assert!(!launches.has("a", later));
+        assert!(launches.has("a", false, later - Duration::from_millis(1)));
+        assert!(!launches.has("a", false, later));
     }
 
-    /// It may open none, and be closed: the next click is then to start it.
+    /// Its window may be on another desktop, and a click here is to wait for
+    /// the new one. Or none comes, and it is closed: then a click starts it.
     #[test]
-    fn one_more_window_of_an_open_app_does_not_count_as_its_start() {
+    fn one_more_window_of_an_open_app_is_waited_for_while_that_is_open() {
         let start = Instant::now();
         let app = Key::from("a");
         let mut launches = Launches::default();
         launches.begin(&app, 1, true, start);
-        assert!(!launches.has("a", start));
+        assert!(launches.has("a", true, start));
+        assert!(!launches.has("a", false, start));
         launches.begin(&app, 1, false, start);
-        assert!(launches.has("a", start));
+        assert!(launches.has("a", false, start));
         // Where it comes, it is still the one that was asked for.
         assert_eq!(
             launches.follow(windows(&[("a", 1), ("a", 2)]), start),
@@ -440,7 +448,7 @@ mod tests {
         launches.follow(windows(&[("a", 1)]), start);
         // The second one is still to come, but the app is there: once its
         // window is closed, a click starts it again.
-        assert!(launches.has_just_come("a", start) && !launches.has("a", start));
+        assert!(launches.has_just_come("a", start) && !launches.has("a", false, start));
         let later = start + Duration::from_secs(2);
         launches.follow(windows(&[("a", 1)]), later);
         assert!(!launches.has_just_come("a", later), "the same window");

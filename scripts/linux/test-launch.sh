@@ -196,6 +196,29 @@ click red
 expect "red$((before + 2))" names
 nothing_open
 
+if [[ $KIND == kwin ]]; then
+  begin "an app that is open on another desktop starts once here, too"
+  desktop() { # index
+    script "workspace.currentDesktop = workspace.desktops[$1];"
+    expect "$1" print "workspace.desktops.indexOf(workspace.currentDesktop)"
+  }
+  script "workspace.createDesktop(1, 'two');"
+  expect 2 print "workspace.desktops.length"
+  before=$(starts)
+  click red
+  expect "red$((before + 1))" names
+  desktop 1
+  echo 1.5 >"$WORK/delay"
+  click red
+  expect $((before + 2)) starts
+  click red
+  expect "red$((before + 1)) red$((before + 2))" names
+  stays_at $((before + 2))
+  echo 0 >"$WORK/delay"
+  desktop 0
+  nothing_open
+fi
+
 begin "and at once if it was asked for one more window, and opened none"
 before=$(starts)
 click red
