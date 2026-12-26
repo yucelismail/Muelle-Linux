@@ -2,8 +2,10 @@
 //! places, keeps on the screen, and closes at a click outside. Somebody else
 //! knows what is in it and draws it; here a row is only a number.
 //!
-//! Only where the popup's grab is known to work, which Sway's is not: there
-//! the keys can go to the wrong window after the menu has closed.
+//! Where the popup's grab is known to work that does the last part. In Sway
+//! the keys can go to the wrong window after it; there and in compositors that
+//! nobody has tried `catch` has surfaces for the clicks outside, and the keys
+//! stay where they are.
 
 use std::{
     ops::Range,
@@ -17,15 +19,19 @@ use smithay_client_toolkit::{
     error::GlobalError,
     globals::{GlobalData, ProvidesBoundGlobal},
     reexports::protocols::{
-        wp::viewporter::client::wp_viewport::WpViewport,
+        wp::viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
         xdg::shell::client::{
             xdg_positioner::{Anchor, ConstraintAdjustment, Gravity},
             xdg_wm_base::XdgWmBase,
         },
     },
-    shell::xdg::{
-        XdgPositioner,
-        popup::{Popup, PopupConfigure, PopupHandler},
+    shell::{
+        WaylandSurface,
+        wlr_layer::LayerSurface,
+        xdg::{
+            XdgPositioner,
+            popup::{Popup, PopupConfigure, PopupHandler},
+        },
     },
     shm::{
         Shm,
@@ -37,6 +43,7 @@ use wayland_client::{
     globals::GlobalList,
     protocol::{
         wl_keyboard::{self, KeyState, WlKeyboard},
+        wl_output::WlOutput,
         wl_seat::WlSeat,
         wl_surface::WlSurface,
     },
@@ -45,6 +52,7 @@ use wayland_client::{
 use crate::{
     activation::WithToken,
     canvas::{Area, PixelOrder, placed},
+    catch::{Catches, screen_around},
     pixels::PixelFormat,
     press::{Button, Click, Key},
     scale::Scale,
@@ -130,29 +138,47 @@ pub trait Menus {
 
 /// What popups are made with. The toolkit's own type also wants windows, which
 /// there are none of.
-pub(crate) struct Popups(XdgWmBase);
+pub(crate) struct Popups {
+    base: XdgWmBase,
+    /// For `Catches`, where a grab is not known to work.
+    catching: Option<WpViewporter>,
+}
 
 impl Popups {
     pub fn bind(globals: &GlobalList, qh: &QueueHandle<Shell>) -> Option<Self> {
-        globals.bind(qh, 1..=5, GlobalData).ok().map(Self)
+        let grabs = globals.contents().with_list(|globals| {
+            grab_works(globals.iter().map(|global| global.interface.as_str()))
+        });
+        let catching = if grabs {
+            None
+        } else {
+            Some(globals.bind(qh, 1..=1, GlobalData).ok()?)
+        };
+        let base = globals.bind(qh, 1..=5, GlobalData).ok()?;
+        Some(Self { base, catching })
+    }
+
+    /// Whether it needs subsurfaces.
+    pub const fn catches(&self) -> bool {
+        self.catching.is_some()
     }
 }
 
 // For a popup and for its positioner; what was added in 6 is for windows.
 impl ProvidesBoundGlobal<XdgWmBase, 5> for Popups {
     fn bound_global(&self) -> Result<XdgWmBase, GlobalError> {
-        Ok(self.0.clone())
+        Ok(self.base.clone())
     }
 }
 
 impl ProvidesBoundGlobal<XdgWmBase, 6> for Popups {
     fn bound_global(&self) -> Result<XdgWmBase, GlobalError> {
-        Ok(self.0.clone())
+        Ok(self.base.clone())
     }
 }
 
 /// Whether the grab of a popup works in the compositor that offers these.
-pub(crate) fn grab_works<'a>(mut interfaces: impl Iterator<Item = &'a str>) -> bool {
+fn grab_works<'a>(mut interfaces: impl Iterator<Item = &'a str>) -> bool {
     interfaces.any(|name| name == "org_kde_plasma_shell" || name.starts_with("hyprland_"))
 }
 
@@ -187,7 +213,9 @@ type LastWord = Option<(bool, (f64, f64))>;
 pub(crate) struct Menu {
     /// With fractional scales.
     viewport: Option<WpViewport>,
-    /// Only for Escape.
+    /// Without a grab.
+    catches: Option<Catches>,
+    /// Only for Escape, and only with a grab: without one no key comes.
     keyboard: Option<WlKeyboard>,
     popup: Popup,
     pub dock: WlSurface,
@@ -434,14 +462,18 @@ impl Shell {
             }
         };
         dock.layer.get_popup(popup.xdg_popup());
+        let catching = xdg.catching.clone();
         // Before the grab gives the menu the keys. A seat without a keyboard
         // must not be asked for one.
         let seats = &self.pointers.seats;
         let has_keyboard = seats
             .info(&click.seat)
             .is_some_and(|seat| seat.has_keyboard);
-        let keyboard = has_keyboard.then(|| click.seat.get_keyboard(&self.qh, MenuKeys));
-        popup.xdg_popup().grab(&click.seat, click.serial);
+        let mut keyboard = None;
+        if catching.is_none() {
+            keyboard = has_keyboard.then(|| click.seat.get_keyboard(&self.qh, MenuKeys));
+            popup.xdg_popup().grab(&click.seat, click.serial);
+        }
         let viewport = self.capabilities.fractional.as_ref().map(|protocols| {
             let surface = popup.wl_surface();
             protocols
@@ -449,8 +481,18 @@ impl Shell {
                 .get_viewport(surface, &self.qh, GlobalData)
         });
         popup.wl_surface().commit();
+        let catches = catching.map(|viewporter| self.catch_clicks(&viewporter));
+        let catches = match catches.transpose() {
+            Ok(catches) => catches,
+            Err(error) => {
+                // A click on the dock still closes the menu.
+                self.log(&format!("clicks outside of the menu are not seen: {error}"));
+                None
+            }
+        };
         self.menu = Some(Menu {
             viewport,
+            catches,
             keyboard,
             popup,
             dock: click.surface.clone(),
@@ -471,6 +513,77 @@ impl Shell {
             shown: false,
         });
         self.docks[index].menu = true;
+    }
+
+    /// Has all screens tell of clicks that are for no dock.
+    fn catch_clicks(&self, viewporter: &WpViewporter) -> Result<Catches, String> {
+        let mut catches = Catches::new(&self.shm, self.dock_sizes().collect())?;
+        let Some(subcompositor) = &self.capabilities.subcompositor else {
+            return Err("there are no subsurfaces".into());
+        };
+        for dock in &self.docks {
+            let surface = dock.layer.wl_surface();
+            let current = dock.drawn.filter(|_| dock.is_current());
+            let size = current.map_or(dock.geometry.size, |drawn| drawn.size);
+            let edge = dock.geometry.edge();
+            let around = screen_around(edge, size, dock.screen(), dock.span());
+            catches.below(surface, around, subcompositor, viewporter, &self.qh)?;
+            // Another one is about to be drawn, with a size that its buffer does
+            // not have yet: that takes it along.
+            if current.is_some() {
+                surface.commit();
+            }
+        }
+        // Not above a dock whose place is not known.
+        if self.docks.iter().all(|dock| dock.shown_on.is_some()) {
+            let has_dock = |output: &WlOutput| {
+                let mut docks = self.docks.iter();
+                docks.any(|dock| dock.shown_on.as_ref() == Some(output))
+            };
+            for output in self.outputs().filter(|output| !has_dock(output)) {
+                let (layers, compositor) = (&self.layer_shell, &self.compositor);
+                catches.over(&output, layers, compositor, viewporter, &self.qh)?;
+            }
+        }
+        Ok(catches)
+    }
+
+    /// Whether this surface is only there for the clicks outside of the menu.
+    pub(crate) fn catches(&self, surface: &WlSurface) -> bool {
+        let catches = self.menu.as_ref().and_then(|menu| menu.catches.as_ref());
+        catches.is_some_and(|catches| catches.has(surface))
+    }
+
+    fn dock_sizes(&self) -> impl Iterator<Item = (u32, u32)> {
+        self.docks.iter().map(|dock| dock.geometry.size)
+    }
+
+    /// The screens or their docks are others now, and not all of them would tell
+    /// of a click any more.
+    pub(crate) fn close_catching_menu(&mut self) {
+        if self
+            .menu
+            .as_ref()
+            .is_some_and(|menu| menu.catches.is_some())
+        {
+            self.close_menu("the screens have changed");
+        }
+    }
+
+    /// The compositor has closed this layer, which is no dock.
+    pub(crate) fn catch_closed(&mut self, layer: &LayerSurface) {
+        let catches = self.menu.as_ref().and_then(|menu| menu.catches.as_ref());
+        if catches.is_some_and(|catches| catches.has_layer(layer)) {
+            self.close_catching_menu();
+        }
+    }
+
+    /// One of those that are layers has its size.
+    pub(crate) fn catch_configured(&self, layer: &LayerSurface, size: (u32, u32)) {
+        let catches = self.menu.as_ref().and_then(|menu| menu.catches.as_ref());
+        if let Some(Err(error)) = catches.map(|catches| catches.configured(layer, size)) {
+            self.log(&format!("clicks on a screen are not seen: {error}"));
+        }
     }
 
     /// The only way for a menu to go. The dock then hears of what its pointers
@@ -601,8 +714,13 @@ impl Shell {
         } else {
             dock.next_spot(&self.placement(dock.name.as_deref()), &menu.key)
         };
+        let catches = menu.catches.as_ref();
         if next != Some(menu.spot) {
             self.close_menu("its icon has moved");
+        } else if catches
+            .is_some_and(|catches| !self.dock_sizes().eq(catches.docks.iter().copied()))
+        {
+            self.close_menu("another dock has changed");
         }
     }
 

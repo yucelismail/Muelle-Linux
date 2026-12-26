@@ -4,7 +4,7 @@
 |---|---|
 | **Document** | Plan for porting Muelle (the macOS-style dock and menu bar) to Linux |
 | **Owner** | Ismail |
-| **Plan version** | **0.3.9**, 2026-12-26 (section 0.2) |
+| **Plan version** | **0.3.10**, 2026-12-26 (section 0.2) |
 | **First written** | 2026-12-15 |
 | **Base version** | Written for Muelle 0.1.40 (Windows, commit `26c90aa`); features reviewed up to 0.1.50 and its unreleased changes on 2026-12-24 (section 9.1) |
 | **Status** | In use. Phases 0 to 2 are done, Phase 3 is in progress. What is decided is in section 0.1, what is built in section 20 |
@@ -41,7 +41,7 @@ When two parts disagree, the decision log (section 19) wins, then the phase resu
 
 | Question | Answer | Decision |
 |---|---|---|
-| Can I use it as my dock? | Not yet. It shows your pinned and open apps, with a dot for the open ones, magnifies them, and a click starts an app, brings it to the front or minimizes it. In KDE and Hyprland a right click opens the menu of an app, which has its windows, pins it and quits it; Sway has no menus yet. No package and no release date. | Section 20 |
+| Can I use it as my dock? | Not yet. It shows your pinned and open apps, with a dot for the open ones, magnifies them, and a click starts an app, brings it to the front or minimizes it. A right click opens the menu of an app, which has its windows, pins it and quits it. No package and no release date. | Section 20 |
 | X11? | No. Wayland only for the beta. | D-01 |
 | Which desktops? | KDE Plasma 6 first. Then Hyprland, Sway, niri, COSMIC and similar. | D-02 |
 | GNOME? | After the beta, through a Shell extension. A community extension may come earlier: the maintainers accepted one that was offered in [#232](https://github.com/crafter-station/Muelle/issues/232), and its pull request has not arrived yet. | D-02, D-19 |
@@ -75,6 +75,7 @@ One pull request raises it once, by its largest change, and adds a line here:
 | 0.3.7 | 2026-12-26 | In KDE a window goes to the icon as it is seen, also under the pointer |
 | 0.3.8 | 2026-12-26 | A right click on an app opens its menu, in KDE and Hyprland, brought forward from Phase 5 |
 | 0.3.9 | 2026-12-26 | The menu of an app has the titles of its windows, and a group has a menu |
+| 0.3.10 | 2026-12-26 | The menus also open in Sway |
 | 0.3.2 | 2026-12-25 | A click starts an app; apps start as systemd services, not scopes |
 | 0.3.1 | 2026-12-24 | In KDE a window is minimized into its icon in the dock |
 | 0.3.0 | 2026-12-24 | Phase 2 done and Phase 3 in progress; a GNOME extension accepted (D-19); D-20; the files as they are now (section 8); features of Muelle up to 0.1.50 and after; version numbers for the plan |
@@ -617,7 +618,7 @@ windock/
 │  ├─ test-launch.sh                 # what a click starts
 │  ├─ test-bounce.sh                 # how often icons bounce, and until when
 │  ├─ test-hide.sh                   # when a dock that hides comes and goes
-│  ├─ test-menu.sh                   # the menu of an app, in KWin
+│  ├─ test-menu.sh                   # the menu of an app, in Sway or KWin
 │  ├─ test-minimize.sh               # where KWin minimizes the windows to
 │  ├─ test-effect.sh                 # and with which animation
 │  └─ test-apps.sh                   # apps that are installed or removed, and what is saved
@@ -1998,13 +1999,14 @@ A right click on an app opens its menu, on release: the titles of its windows, "
 - **While it is open** the dock stands still and does not hide. What its pointers do meanwhile counts once the menu has closed. The menu closes when its icon gets another place, for example because an app opens.
 - **A press on the dock** only closes the menu. A right click on another icon opens the menu of that one. In Hyprland it takes a second click: the dock is not told of the first one.
 - **Escape** closes it. KWin and Hyprland give the keys to the menu but do not close it themselves, so the dock listens to the keyboard while a menu is open, and only for that key. Arrow keys come with Phase 5.
-- **Only where the grab is known to work:** in KWin and Hyprland, told by the protocols they offer. After a menu in Sway the keys can go to the wrong window, so there, and in other compositors, a right click does nothing yet. They get a menu on a layer surface of its own.
+- **Without a grab:** the grab is known to work in KWin and Hyprland, told by the protocols they offer. After a menu in Sway the keys can go to the wrong window. So there, and in other compositors, the same popup opens without a grab, and transparent surfaces see the clicks outside (`crates/muelle-wayland/src/catch.rs`): one below each dock, as large as its screen, and a layer surface on each screen without a dock. They are one pixel, stretched by the compositor, and are only there while the menu is open. The click that closes a menu does nothing else, and a click on the dock works as in KWin.
+- **What is different there:** Escape does not close the menu, as the dock never takes the keys. The menu also closes when a screen or another dock changes. A panel that lies above the dock in the same layer can take a click without the menu closing. Without `wp_viewporter` or subsurfaces there are no menus, and the log says so.
 
-`scripts/linux/test-menu.sh` passes in virtual KWin 6.6.7 (43 cases at scale 1, and 42 at 1.25, 1.5 and 2). Tried by hand in a Hyprland inside of a virtual KWin, at scales 1 and 1.5: opening, choosing, Escape, a click outside, and the token that brings a new window to the front; at scale 1 also titles in Arabic and with emoji, and the menu of a group.
+`scripts/linux/test-menu.sh` passes in virtual KWin 6.6.7 (43 cases at scale 1, and 42 at 1.25, 1.5 and 2) and in Sway 1.11 without a screen (48 and 47 cases, five of them with two or three outputs), and the part in Sway is in CI. Tried by hand in a Hyprland inside of a virtual KWin, at scales 1 and 1.5: opening, choosing, Escape, a click outside, and the token that brings a new window to the front; at scale 1 also titles in Arabic and with emoji, and the menu of a group.
 
-In a release build in virtual KWin a menu is on the screen 11 ms after the click (median of 52, at most 22 ms), and its titles come at about the same time. With an open menu and after it there is no CPU time and there are no wake-ups. The program has 7.55 MB, 0.21 MB more than without menus.
+In a release build in virtual KWin a menu is on the screen 11 ms after the click (median of 52, at most 22 ms), in Sway 18 ms (median of 25, at most 20 ms), and its titles come at about the same time. With an open menu and after it there is no CPU time and there are no wake-ups. The program has 7.57 MB, 0.22 MB more than without menus.
 
-Not tried: a real Plasma session, two outputs, and a menu by touch.
+Not tried: a real Plasma session, two outputs in KWin, a menu by touch, and compositors other than KWin, Hyprland and Sway.
 
 ## 21. Glossary
 

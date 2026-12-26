@@ -127,6 +127,16 @@ impl Shell {
         }
     }
 
+    /// Outside of the menu, where the dock itself has to see to that.
+    fn off_menu(&mut self, event: &PointerEvent, number: u32) {
+        match event.kind {
+            PointerEventKind::Press { .. } => self.close_menu("a click outside"),
+            // It may have gone down on a dock.
+            PointerEventKind::Release { button, .. } => self.button_up(number, button),
+            _ => {}
+        }
+    }
+
     /// The pointer of this seat is gone.
     fn close_menu_of(&mut self, seat: &WlSeat) {
         if self.menu.as_ref().is_some_and(|menu| &menu.seat == seat) {
@@ -164,6 +174,10 @@ impl PointerHandler for Shell {
         for event in events {
             if self.is_menu(&event.surface) {
                 self.on_menu(event, number);
+                continue;
+            }
+            if self.catches(&event.surface) {
+                self.off_menu(event, number);
                 continue;
             }
             match event.kind {
