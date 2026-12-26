@@ -27,6 +27,26 @@ fn written(texts: Vec<Option<Text>>, mut left: usize) -> Vec<u8> {
 }
 
 #[test]
+fn names_arrive_as_they_were() -> io::Result<()> {
+    let names: [Arc<str>; 4] = [
+        "a b".into(),
+        "".into(),
+        "-\u{1F600}\n".into(),
+        "a\0b".into(),
+    ];
+    let mut bytes = Vec::new();
+    put_together(&names)?.read_to_end(&mut bytes)?;
+    let read: Vec<_> = taken_apart(&bytes).collect();
+    assert_eq!(
+        read,
+        [Some("a b"), Some(""), Some("-\u{1F600}\n"), Some("a b")]
+    );
+    let broken: Vec<_> = taken_apart(b"\xFF\0a\0cut").collect();
+    assert_eq!(broken, [None, Some("a"), None]);
+    Ok(())
+}
+
+#[test]
 fn what_is_written_is_read() {
     let texts = vec![Some(text(5, 3, false)), None, Some(text(100, 40, true))];
     let bytes = written(texts.clone(), BYTES);

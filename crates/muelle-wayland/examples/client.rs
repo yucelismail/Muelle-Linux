@@ -5,7 +5,7 @@
 //! - `open APP_ID [NAME]`, where the other commands call the window by its
 //!   name, which is also its title; without one it is the app ID;
 //! - `dialog APP_ID NAME PARENT`: a window that belongs to another one;
-//! - `rename APP_ID NEW`; `title APP_ID TEXT`; `close APP_ID`;
+//! - `rename APP_ID NEW`; `title APP_ID [TEXT...]`; `close APP_ID`;
 //! - `long APP_ID BYTES`: a title of three-byte characters;
 //! - `storm APP_ID HZ SECONDS`: another title this often;
 //! - `cycle APP_ID TIMES`: opens a window and closes it 10 ms after it
@@ -146,7 +146,7 @@ mod linux {
                     self.open(app_id, name, Some(parent.ok_or("no such window")?));
                 }
                 ["close", app_id] => self.close(app_id),
-                ["title", app_id, title] => window(app_id)?.set_title(*title),
+                ["title", app_id, title @ ..] => window(app_id)?.set_title(title.join(" ")),
                 ["long", app_id, bytes] => {
                     window(app_id)?.set_title("\u{20ac}".repeat(bytes.parse::<usize>()? / 3));
                 }

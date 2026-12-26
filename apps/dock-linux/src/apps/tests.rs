@@ -357,6 +357,31 @@ fn an_open_app_is_shown_even_if_its_program_is_gone() {
 }
 
 #[test]
+fn a_group_has_its_installed_apps_and_can_be_taken_apart() {
+    let mut config = config("AgB", "");
+    config.groups[0].apps.insert(1, "x".into());
+    let mut apps = start(&config);
+    // The lists may still be read anew.
+    assert_eq!(apps.members("muelle:group:1"), None);
+    apps.set_catalog(all());
+    let members = apps.members("muelle:group:1").unwrap_or_default();
+    let ids: Vec<&str> = members.iter().map(|(id, _)| &**id).collect();
+    assert_eq!(ids, ["Y", "Z"]);
+    assert_eq!(
+        (apps.members("A"), apps.members("muelle:group:2")),
+        (None, None)
+    );
+    open(&mut apps, &[]);
+    apps.dissolve("muelle:group:1");
+    assert!(open(&mut apps, &[]));
+    assert_eq!(shown(&apps), "AYZB");
+    // What is not installed is not lost.
+    let lists = apps.lists();
+    assert_eq!(lists.pinned, ["A", "Y", "x", "Z", "B"]);
+    assert!(lists.groups.is_empty());
+}
+
+#[test]
 fn a_group_has_the_dot_of_its_apps() {
     let mut apps = apps("Ag", "");
     assert!(open(&mut apps, &["Z"]));

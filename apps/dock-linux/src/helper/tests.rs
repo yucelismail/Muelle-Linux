@@ -6,7 +6,7 @@ const SOON: Duration = Duration::from_secs(20);
 
 fn shell(script: &str) -> Command {
     let mut command = Command::new("/bin/sh");
-    command.arg("-c").arg(script);
+    command.arg("-c").arg(script).stdin(Stdio::null());
     command
 }
 

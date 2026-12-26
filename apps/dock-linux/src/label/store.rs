@@ -37,6 +37,8 @@ struct Set {
 struct Running {
     scale: u32,
     names: Arc<[Arc<str>]>,
+    /// They are those of a menu.
+    titles: bool,
     stop: Arc<AtomicBool>,
     thread: JoinHandle<()>,
 }
@@ -46,6 +48,8 @@ pub struct Store {
     names: Vec<Arc<str>>,
     /// And of the rows of menus.
     rows: Vec<Arc<str>>,
+    /// And of what only the open menu has, at its scale.
+    titles: (u32, Vec<Arc<str>>),
     request: Request,
     log: fn(&str),
     /// The last one was needed last.
@@ -67,6 +71,7 @@ impl Store {
         Self {
             names,
             rows: Vec::new(),
+            titles: (0, Vec::new()),
             request,
             log,
             sets: Vec::new(),
@@ -83,11 +88,32 @@ impl Store {
     /// the pictures of those that are gone go.
     pub fn set_names(&mut self, names: Vec<Arc<str>>) {
         self.names = names;
-        for set in &mut self.sets {
-            let kept = self.names.iter().chain(&self.rows);
-            set.texts
-                .retain(|name, _| kept.clone().any(|kept| kept == name));
+        self.tidy();
+    }
+
+    /// What the menu that is open now has besides the names and the rows; the
+    /// pictures for the one before go. `start_next` has them drawn, before
+    /// anything else and apart from it: they come from any program, and one
+    /// that cannot be drawn must not cost the dock a label.
+    pub fn set_titles(&mut self, scale: u32, titles: Vec<Arc<str>>) {
+        if titles.is_empty() && self.titles.1.is_empty() {
+            return;
         }
+        self.titles = (scale, titles);
+        self.tidy();
+    }
+
+    fn wants(&self, name: &Arc<str>, scale: u32) -> bool {
+        let titled = self.titles.0 == scale && self.titles.1.contains(name);
+        titled || self.names.contains(name) || self.rows.contains(name)
+    }
+
+    fn tidy(&mut self) {
+        let mut sets = std::mem::take(&mut self.sets);
+        for set in &mut sets {
+            set.texts.retain(|name, _| self.wants(name, set.scale));
+        }
+        self.sets = sets;
     }
 
     /// What the menus need besides the names, from now on. Drawn with them, so
@@ -141,14 +167,25 @@ impl Store {
         if self.failed || self.running.is_some() {
             return;
         }
-        let lacking = |set: &Set| -> Arc<[Arc<str>]> {
-            let more = self.rows.iter().filter(|row| !self.names.contains(row));
-            let names = self.names.iter().chain(more);
+        let lacking = |set: &Set, names: &[&Arc<str>]| -> Arc<[Arc<str>]> {
+            let names = names.iter().copied();
             let lacking = names.filter(|&name| !set.texts.contains_key(name));
             lacking.map(Arc::clone).collect()
         };
-        let sets = self.sets.iter().rev().map(|set| (set.scale, lacking(set)));
-        let Some((scale, names)) = sets.into_iter().find(|(_, names)| !names.is_empty()) else {
+        // One that is also a name is drawn with the names.
+        let known = |title: &Arc<str>| self.names.contains(title) || self.rows.contains(title);
+        let titles = self.titles.1.iter().filter(|title| !known(title));
+        let mut titles: Vec<_> = titles.collect();
+        titles.sort_unstable();
+        titles.dedup();
+        let more = self.rows.iter().filter(|row| !self.names.contains(row));
+        let names: Vec<_> = self.names.iter().chain(more).collect();
+        let sets = || self.sets.iter().rev();
+        let menu = sets().filter(|set| set.scale == self.titles.0);
+        let mut all = menu
+            .map(|set| (set.scale, true, lacking(set, &titles)))
+            .chain(sets().map(|set| (set.scale, false, lacking(set, &names))));
+        let Some((scale, titles, names)) = all.find(|(_, _, names)| !names.is_empty()) else {
             return;
         };
         let request = self.request;
@@ -168,6 +205,7 @@ impl Store {
                 self.running = Some(Running {
                     scale,
                     names,
+                    titles,
                     stop,
                     thread,
                 });
@@ -197,31 +235,35 @@ impl Store {
                 Vec::new()
             }
         };
-        let mut sets = self.sets.iter_mut();
-        let Some(set) = sets.find(|set| set.scale == running.scale) else {
+        let scale = running.scale;
+        let Some(at) = self.sets.iter().position(|set| set.scale == scale) else {
             return false;
         };
         // Those after the last answer are asked for again. Without any answer
         // the first few are not: the others would wait behind them for ever.
         let answered = if texts.is_empty() { TRIES } else { texts.len() };
         for (index, name) in running.names.iter().enumerate().take(answered) {
-            if self.names.contains(name) || self.rows.contains(name) {
+            if self.wants(name, scale) {
                 // A copy that belongs to this thread, as with the icons: what
                 // the other one held is then free.
                 let text = texts.get(index).cloned().flatten();
-                set.texts.insert(Arc::clone(name), text);
+                self.sets[at].texts.insert(Arc::clone(name), text);
             }
         }
         if texts.is_empty() {
             return false;
         }
-        let there = self.names.iter();
-        let there = there.filter(|&name| matches!(set.texts.get(name), Some(Some(_))));
+        let (what, names) = if running.titles {
+            ("titles", &self.titles.1)
+        } else {
+            ("labels", &self.names)
+        };
+        let there = names.iter().filter(|name| self.text(name, scale).is_some());
         (self.log)(&format!(
-            "labels ready: {} of {}, at {}",
+            "{what} ready: {} of {}, at {}",
             there.count(),
-            self.names.len(),
-            f64::from(running.scale) / 120.0
+            names.len(),
+            f64::from(scale) / 120.0
         ));
         true
     }
@@ -357,6 +399,51 @@ mod tests {
         news(&mut store);
         store.start_next();
         assert!(store.running.is_none());
+        assert_eq!(store.sets[0].texts.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn titles_come_first_and_go_with_their_menu() -> std::io::Result<()> {
+        let mut store = store(&["a"])?;
+        store.need(240);
+        store.need(120);
+        store.set_titles(240, named(&["t", "t", "u"]));
+        store.start_next();
+        let asked = store.running.as_ref();
+        assert_eq!(
+            asked.map(|now| (now.scale, now.names.len())),
+            Some((240, 2))
+        );
+        assert!(news(&mut store));
+        assert!(store.text("t", 240).is_some() && store.text("t", 120).is_none());
+        store.set_titles(240, named(&["u", "a"]));
+        assert_eq!(store.text("t", 240), None);
+        store.need(240);
+        store.start_next();
+        assert!(news(&mut store));
+        // A name that both have stays.
+        store.set_titles(0, Vec::new());
+        assert_eq!(store.text("u", 240), None);
+        assert_eq!(widths(&store, 240), [Some(240)]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_title_that_fails_costs_no_name() -> std::io::Result<()> {
+        let mut store = store(&["a"])?;
+        store.need(120);
+        store.set_titles(120, named(&["!", "a"]));
+        store.start_next();
+        assert!(!news(&mut store));
+        store.start_next();
+        assert!(news(&mut store));
+        assert_eq!(widths(&store, 120), [Some(120)]);
+        // Its menu is gone before the picture comes.
+        store.set_titles(120, named(&["t"]));
+        store.start_next();
+        store.set_titles(0, Vec::new());
+        news(&mut store);
         assert_eq!(store.sets[0].texts.len(), 1);
         Ok(())
     }

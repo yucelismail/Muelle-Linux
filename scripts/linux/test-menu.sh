@@ -7,8 +7,8 @@
 #   cargo build -p muelle-wayland --example client --example pointer
 #   scripts/linux/test-menu.sh [PART] [SCALE]
 #
-# The parts are place, close, hide, gone and rows; without one all are run. They
-# may run at the same time.
+# The parts are place, close, hide, gone, rows, titles and groups; without one all
+# are run. They may run at the same time.
 #
 # Needs KWin, dbus-daemon and gdbus. In Sway there are no menus yet.
 #
@@ -22,11 +22,18 @@ command -v gdbus >/dev/null || {
   exit 1
 }
 PART=${1:-all}
-[[ $PART =~ ^(all|place|close|hide|gone|rows)$ ]] || {
+[[ $PART =~ ^(all|place|close|hide|gone|rows|titles|groups)$ ]] || {
   echo "unknown part $PART" >&2
   exit 2
 }
-wanted() { [[ $PART == all || $PART == "$1" ]]; }
+if [[ $PART == all ]]; then
+  # Each in a KWin of its own: they leave windows and desktops behind.
+  for part in place close hide gone rows titles groups; do
+    LOGS=${LOGS:+$LOGS/$part} bash "${BASH_SOURCE[0]}" "$part" "${2:-1}"
+  done
+  exit
+fi
+wanted() { [[ $PART == "$1" ]]; }
 # shellcheck disable=SC2034 # for live.sh
 KWIN_BUS=1 KWIN_FOCUS=4 KWIN_SCALE=${2:-1}
 set -- kwin
@@ -65,6 +72,7 @@ menu() {
 }
 count() { grep -c "$1" "$LOG" || true; }
 menus() { count "menu shown"; }
+icons_shown() { grep "icons shown" "$LOG" | tail -n 1 | sed -E 's/.*of ([0-9]+),.*/\1/'; }
 closed() { count "menu closed"; }
 why() { grep "menu closed" "$LOG" | tail -n 1 | sed 's/.*menu closed: //'; }
 
@@ -133,7 +141,7 @@ start() { # settings
 }
 ends() {
   alive || fail "the dock is gone"
-  ! grep -qwE 'red[0-9]*|r2|yellow|blue|nobody' "$LOG" || fail "a name is in the log"
+  ! grep -qwE 'red[0-9]*|r2|yellow|blue|nobody|secret' "$LOG" || fail "a name is in the log"
   stop_dock
 }
 saved() { # which list
@@ -263,7 +271,8 @@ if wanted close; then
   begin "a click that is not on one row does nothing"
   open_menu 0
   # On the line, down on one row and up on another, and with another button.
-  pointer move $((MX + 60)) $((MY + 5 + 52 + 4))
+  point_at_row 0
+  pointer move $((MX + 60)) $((MY + 5 + 26 + 4))
   left
   point_at_row 0
   pointer press
@@ -484,7 +493,8 @@ if wanted rows; then
   rests
   open_menu 0
   ((MH > 90)) || fail "an open app has $MH"
-  choose 0
+  # After the title of its window.
+  choose 1 1
   expect red2 front
 
   begin "Quit closes all windows of the app, also those on another desktop"
@@ -495,7 +505,8 @@ if wanted rows; then
   expect "r2 red1 red2 yellow" names
   rests
   open_menu 0
-  choose 2 1
+  # After three titles, New Window and Keep in Dock.
+  choose 5 2
   expect yellow names
 
   begin "Keep in Dock takes a pinned app out, and is saved"
@@ -511,13 +522,13 @@ if wanted rows; then
   away
   rests
   open_menu 0
-  choose 1
+  choose 2 1
   expect "" saved pinned
   away
   rests
   open_menu 0
   ((MH > 90)) || fail "an open app has $MH"
-  choose 1
+  choose 2 1
   expect yellow saved pinned
   expect yellow names
 
@@ -535,14 +546,154 @@ if wanted rows; then
   choose 2
   expect "" saved recent
 
-  begin "a window of no app has only Quit"
+  begin "a window of no app has only its title and Quit"
   opens open nobody
   away
   rests
   open_menu 0
-  ((MH < 42)) || fail "it has $MH"
-  choose 0
+  ((MH >= 71 && MH <= 74)) || fail "it has $MH"
+  choose 1 1
   expect yellow names
+  ends
+fi
+
+titled() { count "titles ready: $1 of $1,"; }
+# What the compositor has left of a menu with this many titles and three rows
+# more: how many titles have room, and how far the first one is moved down.
+room() {
+  LEFT=$1
+  while ((LEFT && 10 + 26 * LEFT + 9 + 52 + 9 + 26 > MH)); do LEFT=$((LEFT - 1)); done
+  DOWN=$(((MH - (LEFT ? 9 : 0) - 97 - 26 * LEFT) / 2))
+}
+if wanted titles; then
+  opens open yellow
+  opens open red
+  opens open red r2
+  opens dialog red r3 r2
+  start "{$PINS, \"showRecents\": false}"
+
+  begin "a row for each window, but none for a dialog"
+  open_menu 0
+  # Two windows, New Window, Keep in Dock and Quit.
+  ((MH >= 158 && MH <= 162)) || fail "it is $MH high"
+  expect 1 titled 2
+  choose 0
+  expect red front
+
+  begin "one that is minimized or on another desktop comes too"
+  script "$(window r3).minimized = true; $(window r2).minimized = true;"
+  expect true print "$(window r2).minimized"
+  open_menu 0
+  choose 1
+  expect false print "$(window r2).minimized"
+  script "workspace.createDesktop(1, 'two');"
+  expect 2 print "workspace.desktops.length"
+  script "$(window red).desktops = [workspace.desktops[1]];"
+  rests
+  open_menu 0
+  choose 0
+  expect red front
+  script "workspace.currentDesktop = workspace.desktops[0];"
+  rests
+
+  begin "titles in any script, long, and without anything to see"
+  tell "close r3" "title red مرحبا بالعالم secret" "title r2 😀 secret 文書 $(printf 'long %.0s' {1..60})"
+  opens open red r4
+  tell "title r4 "
+  rests
+  before=$(titled 2)
+  open_menu 0
+  ((MH >= 158 && MH <= 162)) || fail "it is $MH high"
+  expect $((before + 1)) titled 2
+  ((MW >= 344 && MW <= 348)) || fail "it is $MW wide"
+
+  begin "a window that closes while the menu is open"
+  tell "close red"
+  sleep 0.3
+  [[ $(menu) != none ]] || fail "it closed: $(why)"
+  before=$(front)
+  choose 0
+  sleep 0.3
+  alive || fail "the dock is gone"
+  [[ $(front) == "$before" ]] || fail "in front: $(front)"
+  tell "close r2" "close r4"
+
+  begin "thirty windows: twelve titles, and all commands on the screen"
+  for n in {10..39}; do tell "open red red$n"; done
+  expect 30 print "workspace.windowList().filter((w) => /^red[0-9]+/.test(w.caption)).length"
+  away
+  rests
+  open_menu 0
+  ((MY >= 0 && MY + MH <= H)) || fail "it is at $MY, $MH high"
+  room 12
+  echo "  $LEFT titles have room"
+  [[ $KWIN_SCALE != 1 && $LEFT != 0 || $LEFT == 12 ]] || fail "$LEFT titles in $MH"
+  MY=$((MY + DOWN))
+  choose $((LEFT - 1))
+  expect "red$((9 + LEFT))" front
+  open_menu 0
+  MY=$((MY + DOWN))
+  choose $((LEFT + 2)) 2
+  expect yellow names
+
+  begin "titles leave nothing behind"
+  opens open red
+  opens open red r2
+  round() {
+    local n
+    for n in {1..10}; do
+      tell "title r2 another secret $n $1"
+      open_menu 0
+      expect "$n" titled_since "$2"
+      escape
+    done
+    away
+    rests
+  }
+  titled_since() { echo $(($(titled 2) - $1)); }
+  round a "$(titled 2)"
+  read -r old_private old_shm old_files old_threads < <(held)
+  round b "$(titled 2)"
+  read -r private shm files threads < <(held)
+  ((private <= old_private + 400 && shm <= old_shm && files <= old_files && threads <= old_threads)) ||
+    fail "$private $shm KiB, $files files, $threads threads; before $old_private $old_shm $old_files $old_threads"
+  expect_idle
+  ends
+fi
+
+if wanted groups; then
+  X=$((W / 2 - 30))
+  GROUP='{"id": "muelle:group:1", "apps": ["red.desktop", "gone.desktop", "blue.desktop"]}'
+  start "{\"pinned\": [\"yellow.desktop\", \"muelle:group:1\"], \"groups\": [$GROUP], \"showRecents\": false}"
+
+  begin "a row of a group starts its app"
+  open_menu 60
+  # Two apps, a line, and Ungroup.
+  ((MH >= 97 && MH <= 100)) || fail "it is $MH high"
+  choose 1
+  expect blue1 front
+  [[ $(cat "$STARTS") == "blue token:yes" ]] || grep -q "no activation token in time" "$LOG" ||
+    fail "started as: $(cat "$STARTS")"
+
+  begin "or brings its window to the front"
+  opens open yellow
+  script "workspace.activeWindow = $(window yellow);"
+  expect yellow front
+  rests
+  open_menu 60
+  choose 1
+  expect blue1 front
+  [[ $(starts) == 1 ]] || fail "it was started again"
+
+  begin "Ungroup has its apps in its place, and is saved"
+  away
+  rests
+  open_menu 60
+  choose 2 1
+  expect "yellow red gone blue" saved pinned
+  [[ $(python3 -c 'import json, sys; print(len(json.load(open(sys.argv[1]))["groups"]))' "$WORK/home/muelle/config.json") == 0 ]] ||
+    fail "the group is still in the settings"
+  expect 3 icons_shown
   ends
 fi
 

@@ -38,7 +38,7 @@ use crate::{
     },
     launch::{Launches, Starter},
     log, memory,
-    menu::{self, AppMenu, MenuAction, Strings},
+    menu::{self, AppMenu, MenuAction, Row, Strings},
     palette::{self, Palette},
     picture::{Picture, Place, Target},
     plate::{self, Painter, Scene},
@@ -482,10 +482,48 @@ impl Live {
         None
     }
 
+    /// The rows of the menu for this item, if it has one.
+    fn rows(&self, windows: &Windows, key: &str) -> Option<Vec<Row>> {
+        let apps = self.apps.borrow();
+        if let Some(members) = apps.members(key) {
+            let member = |(app, name)| MenuAction::Member { app, name };
+            return Some(menu::group_rows(members.into_iter().map(member).collect()));
+        }
+        let state = apps.menu_state(key)?;
+        let own: Vec<u64> = apps.all_windows_of(key).collect();
+        // A dialog comes with its window.
+        let is_dialog = |id| {
+            let parent = windows.parent(id);
+            parent.is_some_and(|parent| own.contains(&parent.number()))
+        };
+        let open = windows.iter().filter_map(|(id, window)| {
+            let number = id.number();
+            if !own.contains(&number) || is_dialog(id) {
+                return None;
+            }
+            let title = label::name::title(&window.title, menu::TITLE)?.into();
+            Some(MenuAction::Window { number, title })
+        });
+        Some(menu::rows(state, open.take(menu::WINDOWS).collect()))
+    }
+
     /// Does what a row of an app's menu is for, with the windows as they are now.
-    fn choose(self: &Rc<Self>, windows: &Windows, action: MenuAction, click: &Click) -> Chosen {
+    fn choose(self: &Rc<Self>, windows: &Windows, action: &MenuAction, click: &Click) -> Chosen {
         let app = &*click.key;
         match action {
+            MenuAction::Window { number, .. } => {
+                // It may have closed meanwhile.
+                if let Some(id) = windows.numbered(*number) {
+                    windows.activate(id, &click.seat);
+                }
+                return Chosen::default();
+            }
+            MenuAction::Member { app, .. } => {
+                return Chosen {
+                    start: self.click(windows, &click.on(Arc::clone(app))),
+                    rearranged: false,
+                };
+            }
             MenuAction::Open | MenuAction::NewWindow => {
                 return Chosen {
                     start: self.start(windows, click, Instant::now()),
@@ -503,6 +541,7 @@ impl Live {
             }
             MenuAction::Keep { kept } => self.apps.borrow_mut().keep(app, !kept),
             MenuAction::Forget => self.apps.borrow_mut().forget(app),
+            MenuAction::Ungroup => self.apps.borrow_mut().dissolve(app),
         }
         Chosen {
             start: None,
@@ -703,15 +742,28 @@ struct AppMenus {
 }
 
 impl Menus for AppMenus {
-    fn open(&mut self, _: &Windows, click: &Click, scale: u32) -> Option<MenuLayout> {
-        let rows = menu::rows(self.live.apps.borrow().menu_state(&click.key)?);
+    fn open(&mut self, windows: &Windows, click: &Click, scale: u32) -> Option<MenuLayout> {
+        let rows = self.live.rows(windows, &click.key)?;
         if rows.is_empty() {
             return None;
         }
-        let store = self.live.store.borrow();
+        let titles = rows.iter().filter_map(|row| match &row.action {
+            MenuAction::Window { title: name, .. } | MenuAction::Member { name, .. } => {
+                Some(Arc::clone(name))
+            }
+            _ => None,
+        });
+        let mut store = self.live.store.borrow_mut();
+        store.need(scale);
+        store.set_titles(scale, titles.collect());
+        store.start_next();
         let text = |name: &str| store.text(name, scale);
         let menu = AppMenu::new(rows, &self.strings, scale as f32 / 120.0, text);
         Some(self.open.insert(menu).layout())
+    }
+
+    fn fit(&mut self, height: u32) -> Option<MenuLayout> {
+        self.open.as_mut().map(|menu| menu.fit(height))
     }
 
     fn draw(&mut self, canvas: MenuCanvas<'_>) {
@@ -739,11 +791,13 @@ impl Menus for AppMenus {
         let Some(row) = menu.and_then(|menu| menu.rows.get(row)) else {
             return Chosen::default();
         };
-        self.live.choose(windows, row.action, click)
+        self.live.choose(windows, &row.action, click)
     }
 
     fn closed(&mut self) {
         self.open = None;
+        // Titles are only kept for as long as they are seen.
+        self.live.store.borrow_mut().set_titles(0, Vec::new());
     }
 }
 
@@ -1001,9 +1055,9 @@ fn placement(config: &Config, slots: &[Slot], output: Option<&str>) -> Placement
         },
     });
     let keys = slots.iter().map(|slot| match slot {
-        Slot::App { id, .. } => Some(Arc::clone(id)),
-        // A group opens later (plan-linux.md §11).
-        Slot::Separator | Slot::Box { .. } => None,
+        // A group has a menu; a left click opens it later (plan-linux.md §11).
+        Slot::App { id, .. } | Slot::Box { id: Some(id), .. } => Some(Arc::clone(id)),
+        Slot::Separator | Slot::Box { id: None, .. } => None,
     });
     Placement {
         edge: match config.dock_position_for(output) {

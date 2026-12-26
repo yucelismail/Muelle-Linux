@@ -3,7 +3,8 @@
 use std::{
     env,
     ffi::{OsStr, OsString},
-    io::{self, Write},
+    fs::File,
+    io::{self, Read, Seek, Write},
     os::unix::process::ExitStatusExt,
     process::{ExitCode, ExitStatus},
     sync::{Arc, atomic::AtomicBool},
@@ -11,6 +12,7 @@ use std::{
 };
 
 use muelle_xdg::Locale;
+use rustix::fs::{MemfdFlags, memfd_create};
 
 use super::{
     Patch, Text,
@@ -19,8 +21,9 @@ use super::{
 };
 use crate::helper::{self, Limits, collect, confine};
 
-/// `muelle-linux --draw-labels <scale in 120ths> <name>...` writes the
-/// pictures of the names to stdout.
+/// `muelle-linux --draw-labels <scale in 120ths>` writes the pictures of the
+/// names in stdin to stdout. Not of arguments: every user of the computer can
+/// read those, and the title of a window may be nobody's business.
 pub const ARGUMENT: &str = "--draw-labels";
 
 /// More time than for an icon: fontconfig may have to make its cache first.
@@ -60,10 +63,14 @@ pub fn draw(mut arguments: impl Iterator<Item = OsString>) -> ExitCode {
     let Some(mut writer) = Writer::new(fontconfig, language, scale) else {
         return ExitCode::from(NO_FONT);
     };
+    let mut names = Vec::new();
+    if io::stdin().lock().read_to_end(&mut names).is_err() {
+        return ExitCode::FAILURE;
+    }
     let mut output = Vec::new();
     let mut left = BYTES;
-    for name in arguments {
-        let text = name.to_str().and_then(|name| writer.write(name));
+    for name in taken_apart(&names) {
+        let text = name.and_then(|name| writer.write(name));
         append(&mut output, text, &mut left);
     }
     let mut stdout = io::stdout().lock();
@@ -76,6 +83,24 @@ pub fn draw(mut arguments: impl Iterator<Item = OsString>) -> ExitCode {
     } else {
         ExitCode::FAILURE
     }
+}
+
+/// A file without a name that has all names, each with a zero after it. A pipe
+/// would hold up whoever writes for as long as nobody reads.
+fn put_together(names: &[Arc<str>]) -> io::Result<File> {
+    let mut file = File::from(memfd_create("names", MemfdFlags::CLOEXEC)?);
+    for name in names {
+        // Names have none, and one more would shift the others.
+        file.write_all(name.replace('\0', " ").as_bytes())?;
+        file.write_all(&[0])?;
+    }
+    file.rewind()?;
+    Ok(file)
+}
+
+fn taken_apart(names: &[u8]) -> impl Iterator<Item = Option<&str>> {
+    let names = names.split_inclusive(|&byte| byte == 0);
+    names.map(|name| str::from_utf8(name.strip_suffix(&[0])?).ok())
 }
 
 /// From a quarter to eight times.
@@ -196,7 +221,8 @@ pub fn request(
     each_if_crashed(names, |names| {
         let mut command = helper::command(ARGUMENT);
         command.arg(scale.to_string());
-        command.args(names.iter().map(|name| &**name));
+        let names_file = put_together(names).map_err(helper::Failure::from)?;
+        command.stdin(names_file);
         command.envs(env::vars_os().filter(|(name, _)| is_handed_on(name)));
         let most = BYTES + names.len() * HEADER;
         let patience = deadline.saturating_duration_since(Instant::now());

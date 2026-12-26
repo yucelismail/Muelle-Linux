@@ -12,6 +12,7 @@ pub struct Strings {
     pub keep: &'static str,
     pub forget: &'static str,
     pub quit: &'static str,
+    pub ungroup: &'static str,
     pub right_to_left: bool,
 }
 
@@ -47,23 +48,26 @@ impl Strings {
         by_tag(tag).unwrap_or(EN)
     }
 
-    pub const fn of_action(&self, action: MenuAction) -> &'static str {
+    pub fn of_action<'a>(&self, action: &'a MenuAction) -> &'a str {
         match action {
+            MenuAction::Window { title: name, .. } | MenuAction::Member { name, .. } => name,
             MenuAction::Open => self.open,
             MenuAction::NewWindow => self.new_window,
             MenuAction::Keep { .. } => self.keep,
             MenuAction::Forget => self.forget,
             MenuAction::Quit => self.quit,
+            MenuAction::Ungroup => self.ungroup,
         }
     }
 
-    pub const fn all(&self) -> [&'static str; 5] {
+    pub const fn all(&self) -> [&'static str; 6] {
         [
             self.open,
             self.new_window,
             self.keep,
             self.forget,
             self.quit,
+            self.ungroup,
         ]
     }
 }
@@ -97,6 +101,7 @@ const EN: Strings = Strings {
     keep: "Keep in Dock",
     forget: "Remove from Dock",
     quit: "Quit",
+    ungroup: "Ungroup",
     right_to_left: false,
 };
 
@@ -106,6 +111,7 @@ const AR: Strings = Strings {
     keep: "إبقاء في Dock",
     forget: "إزالة من Dock",
     quit: "إنهاء",
+    ungroup: "فك التجميع",
     right_to_left: true,
 };
 
@@ -115,6 +121,7 @@ const BN: Strings = Strings {
     keep: "ডকে রাখুন",
     forget: "ডক থেকে সরান",
     quit: "প্রস্থান",
+    ungroup: "গ্রুপ ভাঙুন",
     right_to_left: false,
 };
 
@@ -124,6 +131,7 @@ const DE: Strings = Strings {
     keep: "Im Dock behalten",
     forget: "Aus dem Dock entfernen",
     quit: "Beenden",
+    ungroup: "Gruppe auflösen",
     right_to_left: false,
 };
 
@@ -133,6 +141,7 @@ const ES: Strings = Strings {
     keep: "Mantener en el Dock",
     forget: "Quitar del Dock",
     quit: "Salir",
+    ungroup: "Desagrupar",
     right_to_left: false,
 };
 
@@ -142,6 +151,7 @@ const FA: Strings = Strings {
     keep: "نگه‌داشتن در داک",
     forget: "حذف از داک",
     quit: "خروج",
+    ungroup: "لغو گروه‌بندی",
     right_to_left: true,
 };
 
@@ -151,6 +161,7 @@ const FR: Strings = Strings {
     keep: "Garder dans le Dock",
     forget: "Retirer du Dock",
     quit: "Quitter",
+    ungroup: "Dégrouper",
     right_to_left: false,
 };
 
@@ -160,6 +171,7 @@ const HI: Strings = Strings {
     keep: "डॉक में रखें",
     forget: "डॉक से हटाएँ",
     quit: "बाहर निकलें",
+    ungroup: "समूह हटाएँ",
     right_to_left: false,
 };
 
@@ -169,6 +181,7 @@ const KO: Strings = Strings {
     keep: "독에 고정",
     forget: "독에서 제거",
     quit: "종료",
+    ungroup: "그룹 해제",
     right_to_left: false,
 };
 
@@ -178,6 +191,7 @@ const PT: Strings = Strings {
     keep: "Manter no Dock",
     forget: "Remover do Dock",
     quit: "Sair",
+    ungroup: "Desagrupar",
     right_to_left: false,
 };
 
@@ -187,6 +201,7 @@ const RU: Strings = Strings {
     keep: "Оставить в Dock",
     forget: "Убрать из Dock",
     quit: "Выйти",
+    ungroup: "Разгруппировать",
     right_to_left: false,
 };
 
@@ -196,6 +211,7 @@ const TR: Strings = Strings {
     keep: "Dock’ta Tut",
     forget: "Dock’tan Kaldır",
     quit: "Çık",
+    ungroup: "Grubu Çöz",
     right_to_left: false,
 };
 
@@ -205,6 +221,7 @@ const ZH: Strings = Strings {
     keep: "保留在程序坞中",
     forget: "从程序坞中移除",
     quit: "退出",
+    ungroup: "取消分组",
     right_to_left: false,
 };
 
@@ -214,6 +231,7 @@ const ZH_TW: Strings = Strings {
     keep: "保留在程式塢中",
     forget: "從程式塢中移除",
     quit: "退出",
+    ungroup: "取消分組",
     right_to_left: false,
 };
 

@@ -36,6 +36,10 @@ mod linux {
             None
         }
 
+        fn fit(&mut self, _: u32) -> Option<MenuLayout> {
+            None
+        }
+
         fn draw(&mut self, _: MenuCanvas<'_>) {}
 
         fn choose(&mut self, _: &Windows, _: usize, _: &Click) -> Chosen {
