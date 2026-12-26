@@ -26,7 +26,14 @@ PART=${1:-all}
   echo "unknown part $PART" >&2
   exit 2
 }
-wanted() { [[ $PART == all || $PART == "$1" ]]; }
+if [[ $PART == all ]]; then
+  # Each in a KWin of its own: they leave windows and desktops behind.
+  for part in place close hide gone rows titles groups; do
+    LOGS=${LOGS:+$LOGS/$part} bash "${BASH_SOURCE[0]}" "$part" "${2:-1}"
+  done
+  exit
+fi
+wanted() { [[ $PART == "$1" ]]; }
 # shellcheck disable=SC2034 # for live.sh
 KWIN_BUS=1 KWIN_FOCUS=4 KWIN_SCALE=${2:-1}
 set -- kwin
@@ -562,7 +569,7 @@ if wanted titles; then
   opens open yellow
   opens open red
   opens open red r2
-  tell "dialog red r3 r2"
+  opens dialog red r3 r2
   start "{$PINS, \"showRecents\": false}"
 
   begin "a row for each window, but none for a dialog"
@@ -575,6 +582,7 @@ if wanted titles; then
 
   begin "one that is minimized or on another desktop comes too"
   script "$(window r3).minimized = true; $(window r2).minimized = true;"
+  expect true print "$(window r2).minimized"
   open_menu 0
   choose 1
   expect false print "$(window r2).minimized"
