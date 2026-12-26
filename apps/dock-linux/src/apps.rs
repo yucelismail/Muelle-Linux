@@ -60,6 +60,8 @@ struct App {
     lasting: bool,
     /// `None` if nobody knows how to start it.
     command: Option<Command>,
+    /// For one more window, if that is something else.
+    new_window: Option<Command>,
 }
 
 impl App {
@@ -70,6 +72,7 @@ impl App {
             installed: entry.is_installed(path),
             lasting: !entry.no_display,
             command: Command::of(entry),
+            new_window: Command::of_new_window(entry),
         }
     }
 }
@@ -601,10 +604,13 @@ impl Apps {
     }
 
     /// The name of an app and how it is started; `None` for what stands for a
-    /// window of no app.
-    pub fn to_start(&self, app: &str) -> Option<(Arc<str>, Option<Command>)> {
-        let app = self.catalog.apps.get(app)?;
-        Some((Arc::clone(&app.name), app.command.clone()))
+    /// window of no app. One that is open is to open one more window.
+    pub fn to_start(&self, id: &str) -> Option<(Arc<str>, Option<Command>)> {
+        let app = self.catalog.apps.get(id)?;
+        let is_open = self.all_windows_of(id).next().is_some();
+        let another = app.new_window.as_ref().filter(|_| is_open);
+        let command = another.or(app.command.as_ref());
+        Some((Arc::clone(&app.name), command.cloned()))
     }
 
     /// All windows of an app, also those that no dock counts.

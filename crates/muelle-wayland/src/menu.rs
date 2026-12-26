@@ -395,8 +395,8 @@ fn place(positioner: &XdgPositioner, edge: DockEdge) {
 }
 
 impl Shell {
-    /// Opens the menu for a click of the right button. `Click::serial` is that
-    /// of the press: by the protocol only that takes a grab.
+    /// Opens the menu for a click. By the protocol only the serial of the press
+    /// takes a grab.
     pub(crate) fn open_menu(&mut self, click: &Click) {
         self.close_menu("another one opens");
         let Some(xdg) = &self.xdg else {
@@ -472,7 +472,7 @@ impl Shell {
         let mut keyboard = None;
         if catching.is_none() {
             keyboard = has_keyboard.then(|| click.seat.get_keyboard(&self.qh, MenuKeys));
-            popup.xdg_popup().grab(&click.seat, click.serial);
+            popup.xdg_popup().grab(&click.seat, click.pressed);
         }
         let viewport = self.capabilities.fractional.as_ref().map(|protocols| {
             let surface = popup.wl_surface();
@@ -653,10 +653,17 @@ impl Shell {
                 seat,
                 surface: menu.popup.wl_surface().clone(),
                 serial,
+                pressed: serial,
             };
             // `settle` does it once the list of windows is the newest one.
             self.chosen = Some((row, click));
         }
+    }
+
+    /// Whether a button that goes down now closes a menu, or has just done so.
+    pub(crate) fn closes_menu(&self) -> bool {
+        let dismissed = self.dismissed.as_ref();
+        self.menu.is_some() || dismissed.is_some_and(|last| last.at.elapsed() < SAME_CLICK)
     }
 
     /// A button went down on a dock. Returns whether that is for the icon it is

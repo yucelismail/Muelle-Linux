@@ -66,12 +66,17 @@ STARTS=$WORK/starts.log PROGRAM=$WORK/program
 cat >"$PROGRAM" <<APP
 #!/bin/bash
 echo "\$1 token:\${XDG_ACTIVATION_TOKEN:+yes}" >>"$STARTS"
+[[ \$2 != --activate || ! -e "$WORK/opened-\$1" ]] || exit 0
+: >"$WORK/opened-\$1"
 exec "$CLIENT" "\$1" "\$1\$(wc -l <"$STARTS")"
 APP
 chmod +x "$PROGRAM"
 for name in red yellow blue; do
   sed -i "s|^Exec=.*|Exec=\"$PROGRAM\" $name|" "$DATA/applications/$name.desktop"
 done
+# This one only opens one more window if it is asked for that.
+sed -i "s|^Exec=.*|Exec=\"$PROGRAM\" blue --activate\nActions=new-window;|" "$DATA/applications/blue.desktop"
+printf '%s\n' '' '[Desktop Action new-window]' Name=New "Exec=\"$PROGRAM\" blue" >>"$DATA/applications/blue.desktop"
 
 # What closes a menu at a click elsewhere.
 OUTSIDE="by the compositor"
@@ -335,6 +340,33 @@ if wanted close; then
   first=$MX
   open_menu 60
   ((MX > first + 30)) || fail "it is at $MX, the first one was at $first"
+
+  # The icons slide away under the pointer once the dock no longer stands still.
+  begin "also of one that is far away, with a hand that takes its time"
+  ends
+  X=$((W / 2 - 90))
+  start '{"pinned": ["red.desktop", "yellow.desktop", "blue.desktop", "green.desktop"], "showRecents": false}'
+  for pair in "0 180" "180 0" "60 180" "120 0"; do
+    from=${pair% *} to=${pair#* }
+    open_menu "$from"
+    before=$(menus)
+    pointer move $((X + (from + to) / 2)) $((H - 41))
+    pointer move $((X + to)) $((H - 41))
+    sleep 0.15
+    pointer right-press
+    sleep 0.1
+    pointer move $((X + to + 1)) $((H - 41))
+    pointer right-release
+    expect $((before + 1)) menus
+    AT=$to
+    escape
+    away
+    rests
+  done
+  ends
+  X=$((W / 2 - 30))
+  start "{$PINS, \"showRecents\": false}"
+  open_menu 60
 
   begin "a click on another icon only closes it"
   closing
@@ -635,6 +667,29 @@ if wanted rows; then
   ((MH >= 71 && MH <= 74)) || fail "it has $MH"
   choose 1 1
   expect yellow names
+  ends
+
+  begin "New Window asks for one, if the app would only come to the front"
+  rm -f "$WORK/opened-blue"
+  tell "close yellow1"
+  tell "close yellow"
+  expect "" names
+  start '{"pinned": ["blue.desktop"], "showRecents": false}'
+  X=$((W / 2))
+  over 0
+  left
+  blues() { names | tr ' ' '\n' | grep -c blue || true; }
+  expect 1 blues
+  rests
+  open_menu 0
+  choose 1 1
+  expect 2 blues
+  # And so does the middle button.
+  rests
+  over 0
+  pointer middle-press
+  pointer middle-release
+  expect 3 blues
   ends
 fi
 

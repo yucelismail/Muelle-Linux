@@ -41,6 +41,19 @@ pub(crate) struct Pressed {
     pub surface: WlSurface,
     pub key: Key,
     pub serial: u32,
+    /// Where it was, if it has closed a menu. The dock stood still for that,
+    /// and now follows the pointer: the icon may slide away under it.
+    pub still: Option<(f64, f64)>,
+}
+
+impl Pressed {
+    /// Whether it counts for its icon, whatever is there now.
+    pub fn is_still(&self, (x, y): (f64, f64)) -> bool {
+        /// As far as a hand moves with a click, in logical pixels.
+        const NEAR: f64 = 8.0;
+        let away = |(at_x, at_y): (f64, f64)| (x - at_x).hypot(y - at_y);
+        self.still.is_some_and(|at| away(at) <= NEAR)
+    }
 }
 
 /// Names an item for as long as it is in the dock, wherever it stands.
@@ -59,6 +72,8 @@ pub struct Click {
     /// By which the compositor knows the click: that of the release, but for
     /// the right button that of the press.
     pub(crate) serial: u32,
+    /// That of the press.
+    pub(crate) pressed: u32,
 }
 
 impl Click {
@@ -71,6 +86,7 @@ impl Click {
             seat: self.seat.clone(),
             surface: self.surface.clone(),
             serial: self.serial,
+            pressed: self.pressed,
         }
     }
 }

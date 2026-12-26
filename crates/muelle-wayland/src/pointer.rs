@@ -197,6 +197,7 @@ impl PointerHandler for Shell {
                     self.button_down(&event.surface, number, button);
                     let button = Button::from_code(button);
                     let key = self.key_at(&event.surface, event.position);
+                    let still = self.closes_menu().then_some(event.position);
                     let counts = self.menu_lets(&event.surface, key.as_ref(), button);
                     let Some(button) = button else {
                         continue;
@@ -205,6 +206,7 @@ impl PointerHandler for Shell {
                         surface: event.surface.clone(),
                         key,
                         serial,
+                        still,
                     });
                     self.press(number, button, pressed);
                 }
@@ -218,9 +220,11 @@ impl PointerHandler for Shell {
                     };
                     // As long as the button is down, all is told to the
                     // surface where that was, wherever the pointer is.
+                    let is_still = pressed.is_still(event.position);
                     let Pressed { surface, key, .. } = pressed;
                     if surface == event.surface
-                        && self.key_at(&surface, event.position).as_ref() == Some(&key)
+                        && (is_still
+                            || self.key_at(&surface, event.position).as_ref() == Some(&key))
                     {
                         let serial = match button {
                             Button::Right => pressed.serial,
@@ -233,6 +237,7 @@ impl PointerHandler for Shell {
                             seat,
                             surface,
                             serial,
+                            pressed: pressed.serial,
                         });
                     }
                 }
