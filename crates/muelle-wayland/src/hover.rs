@@ -104,6 +104,24 @@ impl Hover {
         self.amount.target = if reach.rise > 0.0 { 1.0 } else { 0.0 };
     }
 
+    /// The same for a pointer that drags something: another zone counts for it,
+    /// whether it is in that knows the caller.
+    pub fn dragged(&mut self, pointer: u32, inside: bool, at: (f32, f32), reach: Reach) {
+        if !inside {
+            if self.by == Some(pointer) {
+                self.left(pointer);
+            }
+            if !self.beside.contains(&pointer) {
+                self.beside.push(pointer);
+            }
+            return;
+        }
+        self.beside.retain(|&other| other != pointer);
+        self.by = Some(pointer);
+        (self.cursor, self.across) = at;
+        self.amount.target = if reach.rise > 0.0 { 1.0 } else { 0.0 };
+    }
+
     /// The bar is another one, which starts this much earlier and is this much
     /// thicker, while the pointer stays where it is on the screen.
     pub fn refit(&mut self, (earlier, thicker): (f32, f32), after: &Reach) {

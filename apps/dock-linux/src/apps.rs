@@ -13,6 +13,7 @@ use muelle_config::{Config, DockApps, DockGroup};
 use muelle_core::roster::{Group, MAX_RECENT, Roster, is_group_id, is_separator_id};
 use muelle_xdg::{AppMatcher, DesktopEntry, matcher};
 
+use crate::drag::{self, Kind};
 use crate::group::Member;
 use crate::{label::name, launch::Command, menu, proc::Process};
 
@@ -39,7 +40,8 @@ pub fn without_own(mut entries: BTreeMap<String, DesktopEntry>) -> BTreeMap<Stri
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Slot {
-    Separator,
+    /// With the ID it has among the pinned items; none for the dock's own.
+    Separator(Option<Arc<str>>),
     /// A group, or the room of one icon in a dock that would have none.
     Box {
         /// Of the group.
@@ -59,6 +61,16 @@ pub enum Slot {
         /// One of its windows asks for it.
         attention: bool,
     },
+}
+
+impl Slot {
+    /// `None` for what is the dock's own.
+    pub fn id(&self) -> Option<&str> {
+        match self {
+            Self::Separator(id) | Self::Box { id, .. } => id.as_deref(),
+            Self::App { id, .. } => Some(id),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -688,6 +700,69 @@ impl Apps {
         }
     }
 
+    /// Whether this item can be dragged. Before all apps are known none can:
+    /// the lists may still be read anew.
+    pub fn drags(&self, item: &str) -> bool {
+        let kind = self.kind(Some(item));
+        self.catalog.matcher.is_some() && matches!(kind, Kind::Pinned | Kind::Open)
+    }
+
+    fn kind(&self, item: Option<&str>) -> Kind {
+        let Some(item) = item else {
+            return Kind::Fixed;
+        };
+        if !self.roster.pinned().iter().any(|pinned| pinned == item) {
+            let is_open = self.open().iter().any(|open| open == item);
+            return if is_open { Kind::Open } else { Kind::Fixed };
+        }
+        if is_separator_id(item) {
+            Kind::Separator
+        } else {
+            Kind::Pinned
+        }
+    }
+
+    /// The apps that are only there while they are open, in order.
+    fn open(&self) -> Vec<String> {
+        let apps = self.roster.apps().into_iter();
+        let open = apps.skip(self.roster.pinned().len());
+        open.map(|app| app.id).collect()
+    }
+
+    /// What the items of the dock on this output are to a drag, in order.
+    pub fn kinds(&self, output: Option<&str>) -> Vec<Kind> {
+        let slots = self.list(output).iter();
+        slots.map(|slot| self.kind(slot.id())).collect()
+    }
+
+    /// Gives an item another place among those of its kind in the dock on this
+    /// output. `follow` then takes what has changed.
+    pub fn move_to(&mut self, output: Option<&str>, item: &str, to: usize) {
+        let kind = self.kind(Some(item));
+        let mut list = match kind {
+            Kind::Pinned => self.roster.pinned().to_vec(),
+            Kind::Open => self.open(),
+            Kind::Separator | Kind::Fixed => return,
+        };
+        list.retain(|id| id != item);
+        let list: Vec<&str> = list.iter().map(String::as_str).collect();
+        let ids = self.list(output).iter().map(Slot::id);
+        let shown: Vec<_> = ids
+            .filter(|&id| id != Some(item))
+            .map(|id| drag::Shown {
+                kind: self.kind(id),
+                id,
+            })
+            .collect();
+        let before = drag::before(kind, &shown, to, &list).map(str::to_owned);
+        if kind == Kind::Pinned {
+            self.roster.pin_before(item, before.as_deref());
+            self.roster.tidy_separators();
+        } else {
+            self.roster.move_running_before(item, before.as_deref());
+        }
+    }
+
     /// Takes a last used app out of the dock. `follow` then takes what has
     /// changed.
     pub fn forget(&mut self, app: &str) {
@@ -713,7 +788,7 @@ impl Apps {
                         .flat_map(|group| &group.apps);
                     apps.filter_map(|app| of(app)).reduce(f32::max)
                 }
-                Slot::Separator | Slot::Box { id: None, .. } => None,
+                Slot::Separator(_) | Slot::Box { id: None, .. } => None,
             };
             any |= lift.is_some();
             lift.unwrap_or(0.0)
@@ -728,7 +803,7 @@ impl Apps {
             let icons = match slot {
                 Slot::App { icon, .. } => std::slice::from_ref(icon),
                 Slot::Box { icons, .. } => icons,
-                Slot::Separator => &[],
+                Slot::Separator(_) => &[],
             };
             icons.iter().flatten()
         }))
@@ -789,10 +864,10 @@ impl Apps {
         let pinned = self.roster.pinned().len();
         for (index, app) in self.roster.apps().iter().enumerate() {
             if index == pinned && self.separate_pinned {
-                list.push(Slot::Separator);
+                list.push(Slot::Separator(None));
             }
             let slot = if is_separator_id(&app.id) {
-                Some(Slot::Separator)
+                Some(Slot::Separator(Some(app.id.as_str().into())))
             } else if let Some(group) = self.roster.group(&app.id) {
                 let apps = || group.apps.iter().filter_map(|app| open.get(app.as_str()));
                 let icon = |id: &String| {
@@ -823,19 +898,19 @@ impl Apps {
             list.extend(slot);
         }
         if self.show_recents {
-            list.push(Slot::Separator);
+            list.push(Slot::Separator(None));
             let recent = self.roster.recent().iter();
             list.extend(recent.filter_map(|id| self.catalog.slot(id, false, false)));
         }
         // What is not shown may leave a separator with nothing to separate.
         let mut after_separator = true;
         list.retain(|slot| {
-            let separator = *slot == Slot::Separator;
+            let separator = matches!(slot, Slot::Separator(_));
             let keep = !(separator && after_separator);
             after_separator = separator;
             keep
         });
-        if list.last() == Some(&Slot::Separator) {
+        if matches!(list.last(), Some(Slot::Separator(_))) {
             list.pop();
         }
         if list.is_empty() {

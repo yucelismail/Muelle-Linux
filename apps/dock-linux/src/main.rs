@@ -12,6 +12,8 @@ mod bounce;
 #[cfg(target_os = "linux")]
 mod click;
 #[cfg(target_os = "linux")]
+mod drag;
+#[cfg(target_os = "linux")]
 mod first;
 #[cfg(target_os = "linux")]
 mod group;

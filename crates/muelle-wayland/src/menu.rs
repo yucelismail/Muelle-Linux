@@ -523,6 +523,7 @@ impl Shell {
     /// takes a grab.
     pub(crate) fn open_menu(&mut self, click: &Click) {
         self.close_menu("another one opens");
+        self.end_drags("a menu opens");
         let Some(xdg) = &self.xdg else {
             return;
         };

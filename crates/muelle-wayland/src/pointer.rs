@@ -80,6 +80,28 @@ impl Pointers {
         Ok(())
     }
 
+    /// What its left button is down on.
+    pub fn on_left(&self, number: u32) -> Option<&Pressed> {
+        let mut known = self.known.iter();
+        let pointer = known.find(|pointer| pointer.number == number)?;
+        pointer.pressed[Button::Left as usize].as_ref()
+    }
+
+    /// Whether this pointer takes along what its left button is down on.
+    pub fn pulls(&self, number: u32, at: (f64, f64)) -> bool {
+        self.on_left(number)
+            .is_some_and(|pressed| pressed.pulls(at))
+    }
+
+    /// Whether a drag may start on this surface with the next motion.
+    pub fn may_drag(&self, surface: &WlSurface) -> bool {
+        let left = |pointer: &Pointer| {
+            let pressed = pointer.pressed[Button::Left as usize].as_ref();
+            pressed.is_some_and(|pressed| pressed.grip.is_some() && &pressed.surface == surface)
+        };
+        self.known.iter().any(left)
+    }
+
     /// Forgets the pointer of a seat. Returns its number.
     fn remove(&mut self, seat: &WlSeat) -> Option<u32> {
         let index = self.known.iter().position(|known| &known.seat == seat)?;
@@ -90,7 +112,7 @@ impl Pointers {
 impl Shell {
     /// Takes what this button of a pointer is pressed on now. Returns what it
     /// was.
-    fn press(
+    pub(crate) fn press(
         &mut self,
         number: u32,
         button: Button,
@@ -100,6 +122,12 @@ impl Shell {
         let pointer = known.find(|pointer| pointer.number == number)?;
         let before = std::mem::replace(&mut pointer.pressed[button as usize], on)?;
         Some((pointer.seat.clone(), before))
+    }
+
+    fn release_all(&mut self, number: u32) {
+        for button in [Button::Left, Button::Middle, Button::Right] {
+            self.press(number, button, None);
+        }
     }
 
     fn on_menu(&mut self, event: &PointerEvent, number: u32) {
@@ -171,7 +199,7 @@ impl PointerHandler for Shell {
         if let Some(failure) = failure {
             self.log(&failure);
         }
-        for event in events {
+        for (index, event) in events.iter().enumerate() {
             if self.is_menu(&event.surface) {
                 self.on_menu(event, number);
                 continue;
@@ -185,15 +213,26 @@ impl PointerHandler for Shell {
                     self.pointer_at(&event.surface, number, true, event.position);
                 }
                 PointerEventKind::Motion { .. } => {
+                    self.drag_to(number, event.position);
                     self.pointer_at(&event.surface, number, false, event.position);
                 }
                 PointerEventKind::Leave { .. } => {
-                    self.press(number, Button::Left, None);
-                    self.press(number, Button::Middle, None);
-                    self.press(number, Button::Right, None);
+                    self.release_all(number);
                     self.pointer_left(number);
                 }
+                PointerEventKind::Press { button, .. }
+                    if self.drags(number) && Button::from_code(button) != Some(Button::Left) =>
+                {
+                    // The right one gives up, and is for nothing else.
+                    if Button::from_code(button) == Some(Button::Right) {
+                        self.drag_lost(number, "the right button");
+                        self.release_all(number);
+                        self.buttons_forgotten(number);
+                    }
+                }
                 PointerEventKind::Press { button, serial, .. } => {
+                    // It would have been let go before.
+                    self.drag_lost(number, "the button is down again");
                     self.button_down(&event.surface, number, button);
                     let button = Button::from_code(button);
                     let key = self.key_at(&event.surface, event.position);
@@ -203,9 +242,14 @@ impl PointerHandler for Shell {
                         continue;
                     };
                     let pressed = key.filter(|_| counts).map(|key| Pressed {
+                        grip: (button == Button::Left && still.is_none())
+                            .then(|| self.grip_at(&event.surface, &key, event.position))
+                            .flatten(),
                         surface: event.surface.clone(),
                         key,
                         serial,
+                        at: event.position,
+                        size: self.size_of(&event.surface),
                         still,
                     });
                     self.press(number, button, pressed);
@@ -215,6 +259,14 @@ impl PointerHandler for Shell {
                     let Some(button) = Button::from_code(button) else {
                         continue;
                     };
+                    let left =
+                        |event: &PointerEvent| matches!(event.kind, PointerEventKind::Leave { .. });
+                    let lost = self.capabilities.lets_go() && events[index..].iter().any(left);
+                    if button == Button::Left && self.drag_released(number, event.position, lost) {
+                        // Where it is now counts as always again.
+                        self.pointer_at(&event.surface, number, false, event.position);
+                        continue;
+                    }
                     let Some((seat, pressed)) = self.press(number, button, None) else {
                         continue;
                     };

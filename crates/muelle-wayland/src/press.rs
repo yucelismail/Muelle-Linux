@@ -4,12 +4,11 @@
 
 use std::sync::Arc;
 
-use muelle_core::frame::Frame;
 use wayland_client::protocol::{wl_seat::WlSeat, wl_surface::WlSurface};
 
 use crate::{
     canvas::{Area, placed},
-    geometry::{Geometry, oriented},
+    geometry::Geometry,
     hover::Pose,
     scale::Scale,
 };
@@ -41,6 +40,12 @@ pub(crate) struct Pressed {
     pub surface: WlSurface,
     pub key: Key,
     pub serial: u32,
+    /// Where it was, and that on the icon, in parts of its side. `None` if it
+    /// cannot be the start of a drag.
+    pub at: (f64, f64),
+    pub grip: Option<(f32, f32)>,
+    /// Of the surface.
+    pub size: (u32, u32),
     /// Where it was, if it has closed a menu. The dock stood still for that,
     /// and now follows the pointer: the icon may slide away under it.
     pub still: Option<(f64, f64)>,
@@ -48,12 +53,21 @@ pub(crate) struct Pressed {
 
 impl Pressed {
     /// Whether it counts for its icon, whatever is there now.
-    pub fn is_still(&self, (x, y): (f64, f64)) -> bool {
-        /// As far as a hand moves with a click, in logical pixels.
-        const NEAR: f64 = 8.0;
-        let away = |(at_x, at_y): (f64, f64)| (x - at_x).hypot(y - at_y);
-        self.still.is_some_and(|at| away(at) <= NEAR)
+    pub fn is_still(&self, now: (f64, f64)) -> bool {
+        self.still.is_some_and(|at| is_near(at, now))
     }
+
+    /// Whether the pointer has taken the icon along.
+    pub fn pulls(&self, now: (f64, f64)) -> bool {
+        self.grip.is_some() && !is_near(self.at, now)
+    }
+}
+
+/// As far as a hand moves with a click.
+fn is_near((from_x, from_y): (f64, f64), (x, y): (f64, f64)) -> bool {
+    /// In logical pixels.
+    const NEAR: f64 = 8.0;
+    (x - from_x).hypot(y - from_y) <= NEAR
 }
 
 /// Names an item for as long as it is in the dock, wherever it stands.
@@ -139,11 +153,7 @@ impl Targets {
     /// screen as far as the bar or the icon goes, whichever is larger.
     pub fn at(&self, pose: Pose, (x, y): (f64, f64)) -> Option<&Key> {
         let geometry = &self.geometry;
-        let edge = geometry.edge();
-        let bar = geometry.bar(self.size);
-        let (_, thickness) = oriented(edge, bar.width, bar.height);
-        let frame = Frame::new(edge, (bar.x as f32, bar.y as f32), thickness as f32);
-        let (along, across) = frame.to_dock(x as f32, y as f32);
+        let (along, across) = geometry.on_bar(self.size, (x, y));
         let (index, icon) = geometry.icon_under(pose, along)?;
         // While the button is down, places beyond the surface are told too.
         let (width, height) = self.size;

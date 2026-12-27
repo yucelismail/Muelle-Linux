@@ -10,10 +10,7 @@ use calloop::{
     timer::{TimeoutAction, Timer},
 };
 use calloop_wayland_source::WaylandSource;
-use muelle_core::{
-    frame::{DockEdge, Frame},
-    layout::Rect,
-};
+use muelle_core::{frame::DockEdge, layout::Rect};
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState, FrameCallbackData, Region},
     delegate_dispatch2, delegate_registry,
@@ -61,6 +58,7 @@ use crate::{
     beside::{self, Beside},
     blur::{Blur, Effect, rounded},
     canvas::{Area, Canvas, Draw, DrawAway, Lifts, Placed, placed, raised},
+    drag::{self, Aside, Drag, Drags, Leaving},
     frames::{Frames, Motion},
     geometry::{Geometry, Hiding, Placement, SHADOW_ROOM, oriented},
     hide::{Hide, Rest, slid, slide_pixels},
@@ -150,6 +148,7 @@ pub struct Options {
     pub windows: FollowWindows,
     pub click: OnClick,
     pub menus: Box<dyn Menus>,
+    pub drags: Box<dyn Drags>,
     pub windows_in: WindowsIn,
     pub lifts: Lifts,
     pub peeks: Peeks,
@@ -183,7 +182,7 @@ pub(crate) struct Capabilities {
     pub pixels: PixelFormat,
     /// For the labels; there are none without it.
     pub subcompositor: Option<SubcompositorState>,
-    /// Where labels need a surface that is not the dock's.
+    /// Where labels and what is dragged need a surface that is not the dock's.
     beside: Option<beside::Needed>,
 }
 
@@ -222,6 +221,11 @@ impl Capabilities {
             )
             .ok(),
         }
+    }
+
+    /// Whether the compositor lets go of buttons by itself.
+    pub fn lets_go(&self) -> bool {
+        self.beside.as_ref().is_some_and(beside::Needed::lets_go)
     }
 
     fn line(&self) -> String {
@@ -263,10 +267,10 @@ enum Phase {
 
 /// What a dock has to fit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Room {
+pub(crate) struct Room {
     /// Length of the edge, once known.
     span: Option<u32>,
-    scale: Scale,
+    pub scale: Scale,
 }
 
 /// What a buffer was drawn for.
@@ -287,15 +291,18 @@ pub(crate) struct Drawn {
     shift: u32,
     /// Nothing of it is there.
     away: bool,
+    /// An item is dragged, and the others are moving aside.
+    aside: Option<Aside>,
 }
 
 impl Drawn {
-    /// Whether the other differs only by magnification and the slide.
+    /// Whether the other differs only by magnification, the slide and a drag.
     fn is_like(&self, other: &Self) -> bool {
         let still = |drawn: &Self| Self {
             pose: Pose::REST,
             shift: 0,
             away: false,
+            aside: None,
             ..*drawn
         };
         still(self) == still(other)
@@ -320,12 +327,16 @@ struct Missed {
 }
 
 pub(crate) struct Dock {
-    /// These four go before the surface they belong to, and the label before
+    /// These go before the surface they belong to, and the first three before
     /// the one beside.
     label: Option<Label>,
-    beside: Option<Beside>,
+    pub drag: Option<Drag>,
+    pub leaving: Option<Leaving>,
+    pub beside: Option<Beside>,
     /// The label is on that, and nowhere while there is none.
     apart: bool,
+    /// The same for what is dragged.
+    pub drags_apart: bool,
     effect: Option<Effect>,
     fractional: Option<Fractional>,
     pub layer: LayerSurface,
@@ -348,9 +359,9 @@ pub(crate) struct Dock {
     room: Room,
     pub geometry: Geometry,
     /// What `geometry` is for.
-    fitted: Room,
+    pub fitted: Room,
     /// The surface's size as last configured.
-    size: (u32, u32),
+    pub size: (u32, u32),
     /// To be drawn, or at least committed, by `settle`.
     due: bool,
     /// What is on the surface; nothing before the first drawing.
@@ -408,7 +419,10 @@ impl Dock {
             // The pointer rests while the bar changes around its middle.
             let earlier = geometry.middle() - self.geometry.middle();
             let thicker = geometry.thickness() - self.geometry.thickness();
-            self.hover.refit((earlier, thicker), &geometry.reach());
+            // During a drag only the dots have changed, and more room counts.
+            if self.drag.is_none() {
+                self.hover.refit((earlier, thicker), &geometry.reach());
+            }
         }
         self.geometry = geometry;
         self.fitted = self.room;
@@ -436,6 +450,20 @@ impl Dock {
         })
     }
 
+    /// Whether the items of this placement would be where they are now.
+    pub fn fits(&self, placement: &Placement) -> bool {
+        let geometry = Geometry::new(placement, self.room.span, self.room.scale);
+        geometry.is_like(&self.geometry)
+    }
+
+    /// Where the icon of this item is on the surface now, in logical pixels.
+    pub fn icon_of(&self, key: &Key) -> Option<Area> {
+        let pose = self.drawn.as_ref()?.pose;
+        let icons = self.targets.as_ref()?.icons(pose);
+        let mut icons = icons.into_iter();
+        icons.find_map(|(own, area)| (own == key).then_some(area))
+    }
+
     /// The logical size of the output it is on, once known.
     pub fn screen(&self) -> Option<(i32, i32)> {
         self.measured.as_ref().map(|&(_, size)| size)
@@ -448,7 +476,7 @@ impl Dock {
 
     /// Whether it is not to go because of a pointer.
     fn is_kept(&self) -> bool {
-        self.hover.is_inside() || self.menu
+        self.hover.is_inside() || self.menu || self.drag.is_some()
     }
 
     /// A pointer has left it.
@@ -489,9 +517,18 @@ impl Dock {
             || self.hover.is_moving()
             || self.hide.is_moving()
             || self.postponed
+            || self.drag.as_ref().is_some_and(Drag::wants_frame)
+            || self.is_to_lose()
+            || self.has_gap()
             || bounces();
         // Without a buffer the dock is not there yet.
         !self.hide.is_away() && wants && !self.waiting && self.drawn.is_some()
+    }
+
+    /// Whether it is still drawn for a drag that has ended, also if there was
+    /// no icon to take away.
+    fn has_gap(&self) -> bool {
+        self.drag.is_none() && self.drawn.is_some_and(|drawn| drawn.aside.is_some())
     }
 
     /// Whether the pointer makes the dock larger than at rest.
@@ -502,6 +539,16 @@ impl Dock {
     /// Where the surface takes the pointer.
     fn input(&self) -> Area {
         let (edge, size) = (self.geometry.edge(), self.size);
+        // So that the compositor has less reason to let go of it.
+        if self.drags_apart && self.drag.as_ref().is_some_and(Drag::is_held) {
+            let (width, height) = size;
+            return Area {
+                x: 0,
+                y: 0,
+                width,
+                height,
+            };
+        }
         if !self.hide.goes() {
             // Also while it comes: it must not lose the one it comes for.
             return self.geometry.input_area(size, self.grows());
@@ -543,7 +590,7 @@ impl Dock {
 
     /// The label for what is on the surface.
     fn label(&self, version: u64, labels: &mut dyn Labels) -> Option<Shown> {
-        if !self.hide.is_out() || self.menu {
+        if !self.hide.is_out() || self.menu || self.drag.is_some() {
             return None;
         }
         let corner = if self.apart {
@@ -567,11 +614,29 @@ impl Dock {
         Some(Shown::new(item, version, icon, plate, room).on(corner))
     }
 
-    /// With the label, which may be a part of it.
+    /// With all that is a part of it.
     pub fn drop_beside(&mut self) {
         if self.beside.is_some() {
-            self.label = None;
+            self.drop_parts_beside();
             self.beside = None;
+        }
+    }
+
+    fn drop_parts_beside(&mut self) {
+        if self.apart {
+            self.label = None;
+        }
+        if self.drags_apart {
+            self.drop_ghost();
+        }
+    }
+
+    /// Where it is, as far as it knows.
+    fn place_on_screen(&self) -> beside::Place {
+        beside::Place {
+            edge: self.geometry.edge(),
+            size: self.size,
+            zone: self.geometry.exclusive_zone(),
         }
     }
 
@@ -937,14 +1002,21 @@ impl Shell {
             }
             return;
         }
-        let geometry = &dock.geometry;
-        let bar = geometry.bar(dock.size);
-        let (_, thickness) = oriented(geometry.edge(), bar.width, bar.height);
-        let origin = (bar.x as f32, bar.y as f32);
-        let frame = Frame::new(geometry.edge(), origin, thickness as f32);
-        let at = frame.to_dock(x as f32, y as f32);
+        let (at, reach) = (
+            dock.geometry.on_bar(dock.size, (x, y)),
+            dock.geometry.reach(),
+        );
         let before = dock.hover.along();
-        dock.hover.moved(pointer, entered, at, geometry.reach());
+        if dock
+            .drag
+            .as_ref()
+            .is_some_and(|drag| drag.is_held_by(pointer))
+        {
+            let near = dock.drag_is_near(at);
+            dock.hover.dragged(pointer, near, at, reach);
+        } else {
+            dock.hover.moved(pointer, entered, at, reach);
+        }
         if dock.hide.goes() && dock.hover.is_inside() && !dock.hide.is_pressed() && !filled {
             // Caught on its way.
             dock.hide.show();
@@ -961,6 +1033,7 @@ impl Shell {
     /// A pointer has left the surface it was on, or is gone.
     pub(crate) fn pointer_left(&mut self, pointer: u32) {
         self.frames.begin();
+        self.drag_lost(pointer, "the pointer has left");
         if let Some(menu) = &mut self.menu {
             menu.keep(pointer, None);
         }
@@ -979,6 +1052,13 @@ impl Shell {
     pub(crate) fn button_up(&mut self, pointer: u32, button: u32) {
         for dock in &mut self.docks {
             dock.hide.released(pointer, button);
+        }
+    }
+
+    /// Whatever this pointer has pressed no longer counts.
+    pub(crate) fn buttons_forgotten(&mut self, pointer: u32) {
+        for dock in &mut self.docks {
+            dock.hide.left(pointer);
         }
     }
 
@@ -1299,8 +1379,11 @@ impl Shell {
         let geometry = Geometry::new(&placement, None, scale);
         self.docks.push(Dock {
             label: None,
+            drag: None,
+            leaving: None,
             beside: None,
             apart: false,
+            drags_apart: false,
             effect: None,
             fractional,
             layer,
@@ -1398,61 +1481,85 @@ impl Shell {
         ));
     }
 
-    /// Where the surface beside this dock is to be, while one is needed: from
-    /// when a pointer comes until the last label has gone.
-    fn wants_beside(&self, index: usize) -> Option<beside::Place> {
+    /// Whether this dock needs the surface beside it: from when a pointer comes
+    /// until the last label has gone, and from when a button goes down on an
+    /// icon until what was dragged has gone.
+    fn wants_beside(&self, index: usize) -> bool {
         let dock = &self.docks[index];
         let label = dock.label.as_ref();
-        let is_used =
+        let labels =
             || dock.hover.is_inside() || label.is_some_and(|label| label.shown().is_some());
-        // Not while there is a menu, which has the grab.
-        (dock.apart && self.menu.is_none() && is_used()).then(|| beside::Place {
-            edge: dock.geometry.edge(),
-            output: dock.shown_on.clone(),
-            screen: dock.screen(),
-            dock: dock.size,
-            zone: dock.geometry.exclusive_zone(),
-        })
+        let drags = || {
+            let surface = dock.layer.wl_surface();
+            dock.drag.is_some() || dock.leaving.is_some() || self.pointers.may_drag(surface)
+        };
+        // There are no labels while there is a menu.
+        (dock.apart && self.menu.is_none() && labels()) || (dock.drags_apart && drags())
+    }
+
+    fn screen_of(&self, index: usize) -> beside::Screen {
+        let dock = &self.docks[index];
+        (dock.shown_on.clone(), dock.screen())
     }
 
     /// Before the dock is drawn: takes away what is no longer in its place.
     fn check_beside(&mut self, index: usize) {
-        let edge = self.docks[index].geometry.edge();
         let needed = self.capabilities.beside.as_ref();
         let works = self.capabilities.subcompositor.is_some() && self.xdg.is_some();
-        self.docks[index].apart = works && needed.is_some_and(|needed| needed.is_for(edge));
-        let wanted = self.wants_beside(index);
+        let needed = needed.filter(|_| works);
         let dock = &mut self.docks[index];
-        if dock.beside.as_ref().map(Beside::place) != wanted.as_ref() {
-            dock.drop_beside();
+        let edge = dock.geometry.edge();
+        dock.apart = needed.is_some_and(|needed| needed.is_for(edge));
+        dock.drags_apart = needed.is_some();
+        let (wanted, screen) = (self.wants_beside(index), self.screen_of(index));
+        let dock = &mut self.docks[index];
+        let place = dock.place_on_screen();
+        if let Some(beside) = &mut dock.beside {
+            if !wanted || !beside.is_on(&screen) {
+                dock.drop_beside();
+            } else if !beside.knows(place) {
+                beside.forget();
+            }
         }
     }
 
     /// After it is drawn, which may have let a pointer in: only then the
     /// compositor has the dock in its size.
     fn place_beside(&mut self, index: usize) {
-        if self.docks[index].beside.is_some() || !self.docks[index].is_settled() {
+        if !self.docks[index].is_settled() || !self.wants_beside(index) {
             return;
         }
-        let Some(place) = self.wants_beside(index) else {
-            return;
-        };
         let (Some(needed), Some(xdg)) = (&self.capabilities.beside, &self.xdg) else {
             return;
         };
+        let compositor = &self.compositor;
         let makers = beside::Makers {
             needed,
-            xdg,
             layers: &self.layer_shell,
-            compositor: &self.compositor,
+            compositor,
             shm: &self.shm,
         };
+        let screen = self.screen_of(index);
         let dock = &mut self.docks[index];
-        // One that was on the dock's own surface.
-        dock.label = None;
-        match Beside::new(place, &dock.layer, makers, &self.qh) {
+        let place = dock.place_on_screen();
+        let beside = match dock.beside.take() {
+            Some(beside) => Ok(beside),
+            None => Beside::new(screen, &makers, &self.qh),
+        };
+        let beside = beside.and_then(|mut beside| {
+            // A menu has to be the last popup.
+            if !beside.knows(place) && self.menu.is_none() {
+                beside.ask(place, &dock.layer, xdg, compositor, &self.qh)?;
+            }
+            Ok(beside)
+        });
+        match beside {
             Ok(beside) => dock.beside = Some(beside),
-            Err(error) => self.fail(Error::Draw(error)),
+            Err(error) => {
+                // What is on it goes first.
+                dock.drop_parts_beside();
+                self.fail(Error::Draw(error));
+            }
         }
     }
 
@@ -1531,6 +1638,7 @@ impl Shell {
             self.tell_icons();
         }
         self.choose();
+        self.settle_drags();
         for click in std::mem::take(&mut self.clicks) {
             if self.menu.is_some()
                 && !self.menu_lets(&click.surface, Some(&click.key), Some(click.button))
@@ -1608,6 +1716,10 @@ impl Shell {
             }
             self.check_beside(index);
             let dock = &mut self.docks[index];
+            if !dock.waiting {
+                dock.take_away_apart();
+                dock.steer(&*self.options.drags);
+            }
             // The strip of a hidden dock may now be another one.
             let told = dock.told.input;
             dock.due |= dock.hide.is_away() && told.is_some_and(|told| told != dock.input());
@@ -1854,7 +1966,8 @@ impl Shell {
         } = self;
         let dock = &mut docks[index];
         dock.moved = false;
-        if dock.hover.is_moving() || dock.hide.is_moving() {
+        let drags = |dock: &Dock| dock.drag.as_ref().is_some_and(Drag::is_moving);
+        if dock.hover.is_moving() || dock.hide.is_moving() || drags(dock) {
             let now = Instant::now();
             // The first frame already shows a step, or it would be for
             // nothing.
@@ -1862,7 +1975,13 @@ impl Shell {
             let seconds = dock.clock.map_or(period, since);
             dock.hover.step(seconds);
             dock.hide.step(seconds);
-            let moves = dock.hover.is_moving() || dock.hide.is_moving();
+            if let Some(drag) = &mut dock.drag {
+                drag.step(seconds);
+            }
+            if dock.drag.as_ref().is_some_and(Drag::is_over) {
+                dock.end_drag();
+            }
+            let moves = dock.hover.is_moving() || dock.hide.is_moving() || drags(dock);
             dock.clock = (moves && !dock.hide.is_away()).then_some(now);
         }
         let edge = dock.geometry.edge();
@@ -1881,17 +2000,19 @@ impl Shell {
             blur: capabilities.blur.protocol().is_some(),
             shift: dock.hide.shift(distance),
             away,
+            aside: dock.drag.as_ref().map(Drag::aside),
         };
         let input = dock.input();
         let lifts = (options.lifts)(dock.name.as_deref(), Instant::now()).filter(|_| !away);
         let is_still = lifts.is_none() && !dock.bounced;
-        let slides = dock.hide.is_moving();
+        let slides = dock.hide.is_moving() || drags(dock);
         let at_rest =
             away || (drawn.pose == Pose::REST && !dock.grows() && lifts.is_none() && !slides);
         // The last steps of a slide are less than a pixel: what is there then
         // stays, but not in the buffers of the motion.
         let swaps = at_rest && dock.ring.is_some();
-        if is_still && !swaps && dock.drawn == Some(drawn) && dock.told.input == Some(input) {
+        let is_same = dock.drawn == Some(drawn) && !dock.is_to_lose();
+        if is_still && !swaps && is_same && dock.told.input == Some(input) {
             dock.postponed = false;
             // While a frame is on its way, the label waits for it.
             let (label, _hidden) = if dock.waiting {
@@ -1907,10 +2028,16 @@ impl Shell {
                     qh,
                 )?
             };
-            if label != Change::None || slides {
+            let carried = if dock.waiting {
+                Change::None
+            } else {
+                dock.carry(tools(shm, capabilities, compositor, options, qh, *version))?
+            };
+            let moves = slides || label != Change::None || carried != Change::None;
+            if moves {
                 dock.wait(qh);
             }
-            if due || label != Change::None || slides {
+            if due || moves {
                 dock.layer.commit();
             }
             if label == Change::Ready {
@@ -1957,7 +2084,9 @@ impl Shell {
         };
         dock.postponed = false;
         dock.bounced = lifts.is_some();
-        let Placed { bar, items } = placed(&dock.geometry, drawn.size, drawn.scale, drawn.pose);
+        let aside = dock.drag.as_ref().map(|drag| drag.arranged(&dock.geometry));
+        let arranged = aside.as_ref().unwrap_or(&dock.geometry);
+        let Placed { bar, items } = placed(arranged, drawn.size, drawn.scale, drawn.pose);
         let sides = dock.geometry.icon_sides();
         let factor = drawn.scale.factor() as f32;
         let raised = raised(
@@ -1983,6 +2112,7 @@ impl Shell {
                 bar,
                 items: &items,
                 raised: &raised,
+                absent: drawn.aside.map(|aside| aside.item),
                 icon_sides,
                 edge: dock.placement.edge,
                 scale: drawn.scale.factor(),
@@ -2072,8 +2202,12 @@ impl Shell {
             options,
             qh,
         )?;
+        let carried = dock.carry(tools(shm, capabilities, compositor, options, qh, *version))?;
+        // Those that were let go: the dock has them now.
+        let _taken = dock.take_away();
+        let waits = label != Change::None || carried != Change::None || dock.leaving.is_some();
         // Also after the last frame of a motion: the pointer may go on.
-        if first || !at_rest || label != Change::None {
+        if first || !at_rest || waits {
             dock.wait(qh);
         }
         if !at_rest {
@@ -2117,6 +2251,24 @@ impl Shell {
     }
 }
 
+const fn tools<'a>(
+    shm: &'a Shm,
+    capabilities: &'a Capabilities,
+    compositor: &'a CompositorState,
+    options: &'a mut Options,
+    qh: &'a QueueHandle<Shell>,
+    version: u64,
+) -> drag::Tools<'a> {
+    drag::Tools {
+        shm,
+        capabilities,
+        compositor,
+        options,
+        qh,
+        version,
+    }
+}
+
 /// Puts the label for what is on the surface there, or takes it away. A commit
 /// of the dock's surface has to follow; what is returned must not go before.
 fn relabel(
@@ -2148,7 +2300,9 @@ fn relabel(
             let fractional = capabilities.fractional.as_ref();
             let viewporter = fractional.map(|protocols| &protocols.viewporter);
             let beside = dock.beside.as_ref().and_then(Beside::surface);
-            let surface = beside.unwrap_or_else(|| dock.layer.wl_surface());
+            let surface = beside
+                .filter(|_| dock.apart)
+                .unwrap_or_else(|| dock.layer.wl_surface());
             let label = Label::new(subcompositor, viewporter, compositor, surface, qh);
             none.insert(label.map_err(Error::Draw)?)
         }
@@ -2167,9 +2321,9 @@ fn relabel(
     Ok((change, None))
 }
 
-/// For a label that is no part of the dock's surface. That is committed next,
-/// so the compositor reads both at once.
-fn commit_beside(dock: &Dock) {
+/// For what is no part of the dock's surface. That is committed next, so the
+/// compositor reads both at once.
+pub(crate) fn commit_beside(dock: &Dock) {
     if let Some(surface) = dock.beside.as_ref().and_then(Beside::surface) {
         surface.commit();
     }
@@ -2287,7 +2441,7 @@ impl LayerShellHandler for Shell {
             let beside = dock.beside.as_ref();
             beside.is_some_and(|beside| beside.is(layer))
         }) {
-            dock.label = None;
+            dock.drop_parts_beside();
             if let Some(beside) = &mut dock.beside {
                 beside.closed();
             }

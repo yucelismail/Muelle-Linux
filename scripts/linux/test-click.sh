@@ -132,11 +132,14 @@ common() {
   pointer move $((W / 2)) 200
   pointer release
   stays "$before"
+  # Picked up and put back.
   over red
   pointer press
   pointer move $((W / 2)) 200
   over red
   pointer release
+  stays "$before"
+  click red
   expect red front
 
   begin "at the very edge of the screen"
