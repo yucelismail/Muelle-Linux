@@ -67,7 +67,8 @@ for line in open(sys.argv[1], errors="replace"):
         if not re.search(r" [26]$", last):
             came = now if came is None else came
         elif came is not None:
-            came, out = None, now - came
+            # The clock counts microseconds in 32 bits.
+            came, out = None, (now - came) % (2**32 / 1000)
 print(round(out) if sys.argv[2] else last)
 PY
 }
