@@ -54,6 +54,9 @@ pub struct Canvas<'a> {
     /// Where they are to be drawn while they bounce, and else the same places.
     /// What belongs to the bar, such as a dot, stays with `items`.
     pub raised: &'a [Rect],
+    /// The item that is dragged, whose place is empty. The others are not in
+    /// their order meanwhile.
+    pub absent: Option<usize>,
     /// Side of an icon at rest, and at its largest.
     pub icon_sides: (u32, u32),
     pub edge: DockEdge,

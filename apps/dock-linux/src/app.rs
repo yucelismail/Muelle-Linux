@@ -20,9 +20,9 @@ use calloop::{
 use muelle_config::{Appearance, Config, DockPosition, Look};
 use muelle_core::{frame::DockEdge, layout::Metrics, roster::is_group_id};
 use muelle_wayland::{
-    Button, Canvas, Chosen, Click, Draw, Hiding, Item, Key, LabelCanvas, Labels, MenuCanvas,
-    MenuDrawn, MenuLayout, MenuPlace, Menus, Options, Peek, PixelOrder, Placement, Shell, WindowId,
-    Windows, WithToken,
+    Button, Canvas, Chosen, Click, DragCanvas, DragOver, Drags, Draw, Dropped, Hiding, Item, Key,
+    LabelCanvas, Labels, MenuCanvas, MenuDrawn, MenuLayout, MenuPlace, Menus, Options, Peek,
+    PixelOrder, Placement, Shell, WindowId, Windows, WithToken,
 };
 use muelle_xdg::{BaseDirs, IconDirs, Locale};
 
@@ -31,6 +31,7 @@ use crate::{
     badge,
     bounce::{self, Bounces},
     click::{self, Able, Action},
+    drag,
     group::{self, Member},
     icon::{
         gallery::{Gallery, Sides},
@@ -163,6 +164,13 @@ fn show(event_loop: &mut EventLoop<'static, Shell>, signals: Signals) -> Result<
         open: None,
         painter: Painter::default(),
     };
+    let drags = ItemDrags {
+        live: Rc::clone(&live),
+        appearance,
+        desktop: Rc::clone(&desktop),
+        tiles: Tiles::default(),
+        boxes: Vec::new(),
+    };
     let other_desktops = config.show_other_workspaces;
     #[cfg(feature = "dbus")]
     let lamp = Rc::new(RefCell::new(None));
@@ -210,6 +218,7 @@ fn show(event_loop: &mut EventLoop<'static, Shell>, signals: Signals) -> Result<
         }),
         click: Box::new(move |windows, click| clicks.click(windows, click)),
         menus: Box::new(menus),
+        drags: Box::new(drags),
         windows_in: Box::new(move |windows, output, tell| owners.windows_in(windows, output, tell)),
         lifts: Box::new(move |output, now| bouncing.lifts(output, now)),
         peeks: Box::new(move || peeking.peeks.take()),
@@ -956,6 +965,60 @@ impl Desktop {
     }
 }
 
+/// The items of the docks as something to drag.
+struct ItemDrags {
+    live: Rc<Live>,
+    appearance: Appearance,
+    desktop: Rc<Desktop>,
+    tiles: Tiles,
+    boxes: Vec<Picture>,
+}
+
+impl Drags for ItemDrags {
+    fn takes(&self, key: &str) -> bool {
+        self.live.apps.borrow().drags(key)
+    }
+
+    fn over(&self, over: &DragOver<'_>) -> usize {
+        let apps = self.live.apps.borrow();
+        let mut slots = apps.list(over.output).iter();
+        let item = slots.position(|slot| slot.id() == Some(over.key));
+        // It is still there, or the drag would have ended.
+        item.map_or(0, |item| drag::place(&apps.kinds(over.output), over, item))
+    }
+
+    fn draw(&mut self, canvas: DragCanvas<'_>) {
+        if plain() {
+            return draw_plain_icon(canvas);
+        }
+        let (rest, largest) = canvas.icon_sides;
+        let sides = (rest as usize, largest as usize);
+        let mut target = Target {
+            pixels: canvas.pixels,
+            width: canvas.width as usize,
+            order: order(canvas.order),
+        };
+        let place = Place {
+            x: canvas.inset as f32,
+            y: canvas.inset as f32,
+            side: largest as f32,
+        };
+        let look = self.desktop.look(self.appearance);
+        let gallery = self.live.gallery.borrow();
+        let apps = self.live.apps.borrow();
+        let slot = apps.list(canvas.output).get(canvas.item);
+        let icon = slot.and_then(|slot| self.tiles.icon(slot, sides, look, &gallery));
+        let picture = icon.unwrap_or_else(|| neutral(&mut self.boxes, sides));
+        picture.draw(&mut target, place);
+    }
+
+    fn dropped(&mut self, windows: &Windows, dropped: Dropped<'_>) -> bool {
+        let Dropped { output, key, to } = dropped;
+        self.live.apps.borrow_mut().move_to(output, key, to);
+        self.live.follow(windows)
+    }
+}
+
 fn drawing(appearance: Appearance, desktop: Rc<Desktop>, live: Rc<Live>) -> Draw {
     let mut painter = Painter::default();
     let mut boxes: Vec<Picture> = Vec::new();
@@ -968,7 +1031,9 @@ fn drawing(appearance: Appearance, desktop: Rc<Desktop>, live: Rc<Live>) -> Draw
         let items: Vec<plate::Item> = canvas
             .items
             .iter()
-            .filter_map(|&(item, place)| match item {
+            .enumerate()
+            .filter(|(index, _)| canvas.absent != Some(*index))
+            .filter_map(|(_, &(item, place))| match item {
                 Item::Separator => Some(plate::Item::Separator(place)),
                 Item::Icon { running: true } => Some(plate::Item::Running(place)),
                 Item::Icon { running: false } => None,
@@ -1003,22 +1068,14 @@ fn drawing(appearance: Appearance, desktop: Rc<Desktop>, live: Rc<Live>) -> Draw
         let apps = live.apps.borrow();
         let slots = apps.list(canvas.output);
         for (index, (&place, slot)) in canvas.raised.iter().zip(slots).enumerate() {
-            if *slot != Slot::Separator {
+            if canvas.absent != Some(index) && !matches!(slot, Slot::Separator(_)) {
                 let place = Place {
                     x: place.x,
                     y: place.y,
                     side: place.width,
                 };
-                let icon = match slot {
-                    Slot::App {
-                        icon: Some(icon), ..
-                    } => gallery.picture(icon, sides),
-                    Slot::Box {
-                        id: Some(_), icons, ..
-                    } => Some(tiles.of(icons, sides, look, &gallery)),
-                    _ => None,
-                };
-                let picture = icon
+                let picture = tiles
+                    .icon(slot, sides, look, &gallery)
                     .or_else(|| trials.get(index))
                     .unwrap_or_else(|| neutral(&mut boxes, sides));
                 picture.draw(&mut target, place);
@@ -1050,6 +1107,25 @@ struct Tile {
 }
 
 impl Tiles {
+    /// The picture of an app or a group, if it is there.
+    fn icon<'a>(
+        &'a mut self,
+        slot: &Slot,
+        sides: Sides,
+        look: Look,
+        gallery: &'a Gallery,
+    ) -> Option<&'a Picture> {
+        match slot {
+            Slot::App {
+                icon: Some(icon), ..
+            } => gallery.picture(icon, sides),
+            Slot::Box {
+                id: Some(_), icons, ..
+            } => Some(self.of(icons, sides, look, gallery)),
+            _ => None,
+        }
+    }
+
     fn of(
         &mut self,
         icons: &[Option<Arc<str>>],
@@ -1134,6 +1210,16 @@ fn draw_plain(canvas: Canvas<'_>, light: bool) -> Option<f32> {
     None
 }
 
+/// Also of one color, which nothing else has.
+fn draw_plain_icon(canvas: DragCanvas<'_>) {
+    let (from, side) = (canvas.inset as usize, canvas.icon_sides.1 as usize);
+    let pixels = canvas.pixels.as_chunks_mut::<4>().0;
+    let lines = pixels.chunks_exact_mut(canvas.width as usize);
+    for line in lines.skip(from).take(side) {
+        line[from..from + side].fill([0xFF, 0x00, 0xFF, 0xFF]);
+    }
+}
+
 /// Keeps the docks in the desktop's colors, and starts apps. Without a session
 /// bus there is nothing to follow, but the thread is there for the apps.
 /// Returns whether an answer is to be expected; whatever comes first then
@@ -1215,7 +1301,7 @@ fn describe(theme: &muelle_desktop::Theme) -> String {
 fn placement(config: &Config, slots: &[Slot], output: Option<&str>) -> Placement {
     let (gap, padding) = config.dock_density.spacing();
     let items = slots.iter().map(|slot| match slot {
-        Slot::Separator => Item::Separator,
+        Slot::Separator(_) => Item::Separator,
         Slot::Box { running, .. } | Slot::App { running, .. } => Item::Icon {
             running: *running && config.show_indicators,
         },
@@ -1223,7 +1309,7 @@ fn placement(config: &Config, slots: &[Slot], output: Option<&str>) -> Placement
     let keys = slots.iter().map(|slot| match slot {
         // A group has a menu; a left click opens it later (plan-linux.md §11).
         Slot::App { id, .. } | Slot::Box { id: Some(id), .. } => Some(Arc::clone(id)),
-        Slot::Separator | Slot::Box { id: None, .. } => None,
+        Slot::Separator(_) | Slot::Box { id: None, .. } => None,
     });
     Placement {
         edge: match config.dock_position_for(output) {
@@ -1346,6 +1432,7 @@ mod tests {
             bar,
             items: &[],
             raised: &[],
+            absent: None,
             icon_sides: (48, 77),
             edge: DockEdge::Bottom,
             scale: 1.0,
@@ -1420,7 +1507,7 @@ mod tests {
             running: true,
             attention: false,
         };
-        let slots = [app, Slot::Separator, group(false)];
+        let slots = [app, Slot::Separator(None), group(false)];
         let placement = placement(&config, &slots, None);
         let metrics = Metrics {
             edge_padding: 9.0,

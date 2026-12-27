@@ -2,7 +2,7 @@
 //! pixels. The numbers are those of the Windows dock.
 
 use muelle_core::{
-    frame::DockEdge,
+    frame::{DockEdge, Frame},
     layout::{ItemKind, Layout, Metrics, Rect, layout},
     magnify::{Magnified, Magnifier, magnify},
 };
@@ -69,6 +69,7 @@ pub(crate) struct Geometry {
     /// The bar at rest, in the coordinates of `muelle_core::frame`.
     layout: Layout,
     magnifier: Magnifier,
+    metrics: Metrics,
     /// Side of an icon at rest.
     icon: f32,
     /// Between two of them.
@@ -108,6 +109,7 @@ impl Geometry {
             items: placement.items.clone(),
             layout: bar,
             magnifier,
+            metrics,
             icon: metrics.icon,
             gap: metrics.gap,
         }
@@ -121,6 +123,35 @@ impl Geometry {
     pub fn slots(&self) -> impl Iterator<Item = (Item, Rect)> {
         let slots = self.items.iter().zip(&self.layout.slots);
         slots.map(|(&item, slot)| (item, slot.rect))
+    }
+
+    /// Where each item begins along the bar at rest if they stand in this order,
+    /// which has each of them once.
+    pub fn places_in(&self, order: &[usize]) -> Vec<f32> {
+        let kind = |&index: &usize| self.layout.slots.get(index).map(|slot| slot.kind);
+        let kinds: Vec<_> = order.iter().filter_map(kind).collect();
+        let mut places = vec![0.0; self.layout.slots.len()];
+        for (&index, slot) in order.iter().zip(layout(&kinds, &self.metrics).slots) {
+            if let Some(place) = places.get_mut(index) {
+                *place = slot.rect.x;
+            }
+        }
+        places
+    }
+
+    /// The same with the items at these places. Their order stays.
+    pub fn at_places(&self, places: &[f32]) -> Self {
+        let mut moved = self.clone();
+        for (slot, &place) in moved.layout.slots.iter_mut().zip(places) {
+            slot.rect.x = place;
+        }
+        moved
+    }
+
+    /// Whether the other has the same items at the same places. Which of them
+    /// run does not matter.
+    pub fn is_like(&self, other: &Self) -> bool {
+        (self.edge, self.size, &self.layout) == (other.edge, other.size, &other.layout)
     }
 
     /// Whether anything grows under the pointer.
@@ -142,6 +173,22 @@ impl Geometry {
         let magnified = self.magnified(pose);
         let index = magnified.icon_at(&self.layout, along, self.gap)?;
         Some((index, *magnified.rects.get(index)?))
+    }
+
+    /// A place of a surface of `size` along the bar and across it.
+    pub fn on_bar(&self, size: (u32, u32), (x, y): (f64, f64)) -> (f32, f32) {
+        let bar = self.bar(size);
+        let (_, thickness) = oriented(self.edge, bar.width, bar.height);
+        let origin = (bar.x as f32, bar.y as f32);
+        Frame::new(self.edge, origin, thickness as f32).to_dock(x as f32, y as f32)
+    }
+
+    /// How far such a place is from the bar at its largest. Towards the edge of
+    /// the screen nothing is beyond it.
+    pub fn beyond(&self, (along, across): (f32, f32)) -> f32 {
+        let Reach { length, side, rise } = self.reach();
+        let aside = (-side - along).max(along - length - side).max(0.0);
+        aside.hypot((-rise - across).max(0.0))
     }
 
     /// How much longer the bar is at each end than at rest.

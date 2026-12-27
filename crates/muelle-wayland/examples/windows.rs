@@ -25,9 +25,28 @@ mod linux {
     };
     use muelle_core::{frame::DockEdge, layout::Metrics};
     use muelle_wayland::{
-        Chosen, Click, Item, LabelCanvas, Labels, MenuCanvas, MenuDrawn, MenuLayout, MenuPlace,
-        Menus, News, Options, Placement, Shell, WindowId, Windows,
+        Chosen, Click, DragCanvas, DragOver, Drags, Dropped, Item, LabelCanvas, Labels, MenuCanvas,
+        MenuDrawn, MenuLayout, MenuPlace, Menus, News, Options, Placement, Shell, WindowId,
+        Windows,
     };
+
+    struct NoDrags;
+
+    impl Drags for NoDrags {
+        fn takes(&self, _: &str) -> bool {
+            false
+        }
+
+        fn over(&self, _: &DragOver<'_>) -> usize {
+            0
+        }
+
+        fn draw(&mut self, _: DragCanvas<'_>) {}
+
+        fn dropped(&mut self, _: &Windows, _: Dropped<'_>) -> bool {
+            false
+        }
+    }
 
     struct NoMenus;
 
@@ -169,6 +188,7 @@ mod linux {
             labels: Box::new(NoLabels),
             windows: Box::new(tell),
             menus: Box::new(NoMenus),
+            drags: Box::new(NoDrags),
             click: Box::new(|_, _| None),
             windows_in: Box::new(|_, _, _| {}),
             lifts: Box::new(|_, _| None),

@@ -93,7 +93,7 @@ fn shown_on(apps: &Apps, output: Option<&str>) -> String {
     let mut shown = String::new();
     for slot in apps.list(output) {
         let (text, running) = match slot {
-            Slot::Separator => ("|", false),
+            Slot::Separator(_) => ("|", false),
             Slot::Box { running, .. } => ("g", *running),
             Slot::App {
                 id, icon, running, ..
@@ -707,7 +707,7 @@ fn call(opened: &str, asking: &str) -> (String, String) {
 /// Whether each item has the red dot.
 fn dots(apps: &Apps) -> Vec<bool> {
     let dot = |slot: &Slot| match slot {
-        Slot::Separator => None,
+        Slot::Separator(_) => None,
         Slot::Box { attention, .. } | Slot::App { attention, .. } => Some(*attention),
     };
     apps.list(None).iter().filter_map(dot).collect()
@@ -863,4 +863,96 @@ fn a_group_calls_and_bounces_for_its_apps() {
     assert_eq!(lifts(&down), Some(vec![0.0, 0.0, 0.0]));
     let elsewhere = |app: &str| (app == "B").then_some(0.5);
     assert_eq!(lifts(&elsewhere), None);
+}
+
+fn pinned(apps: &Apps) -> String {
+    let pinned = apps.lists().pinned;
+    let letter = |id: &String| match id.as_str() {
+        separator if separator.starts_with("muelle:separator:") => "|".to_owned(),
+        "muelle:group:1" => "g".to_owned(),
+        app => app.to_owned(),
+    };
+    pinned.iter().map(letter).collect()
+}
+
+#[test]
+fn a_moved_item_goes_past_those_that_are_not_there() {
+    for (list, item, to, expected) in [
+        ("AaBC", "C", 1, "ACaB"),
+        ("AaBC", "C", 0, "CAaB"),
+        ("aABC", "C", 0, "aCAB"),
+        ("aABC", "A", 2, "aBCA"),
+        // Two separators that show as one, on whichever side.
+        ("A|x|BC", "C", 1, "AC|x|B"),
+        ("A|x|BC", "C", 2, "A|x|CB"),
+        ("A|x|BC", "A", 1, "|x|ABC"),
+        ("AgB", "muelle:group:1", 0, "gAB"),
+        ("AgB", "A", 1, "gAB"),
+        // What it leaves behind is one separator.
+        ("A|B|C", "B", 0, "BA|C"),
+        ("A|B|C", "B", 4, "A|CB"),
+    ] {
+        let mut apps = apps(list, "");
+        apps.move_to(None, item, to);
+        assert_eq!(pinned(&apps), expected, "{item} of {list} to {to}");
+    }
+}
+
+#[test]
+fn an_open_app_moves_among_the_open_ones() {
+    let mut apps = apps("A", "");
+    open(&mut apps, &["B", "C", "D"]);
+    assert_eq!(shown(&apps), "A|B.C.D.");
+    let before = apps.lists();
+    apps.move_to(None, "B", 4);
+    assert!(open(&mut apps, &["B", "C", "D"]));
+    assert_eq!(shown(&apps), "A|C.D.B.");
+    apps.move_to(None, "B", 2);
+    assert!(open(&mut apps, &["B", "C", "D"]));
+    assert_eq!(shown(&apps), "A|B.C.D.");
+    // The settings have nothing of it.
+    assert_eq!(apps.lists(), before);
+}
+
+#[test]
+fn an_item_moves_past_windows_on_another_output() {
+    let mut apps = with(Config {
+        dock_apps: DockApps::Display,
+        ..config("A", "")
+    });
+    let windows: [(&str, bool, &[&str]); 4] = [
+        ("B", true, &["one"]),
+        ("C", true, &["two"]),
+        ("D", true, &["one"]),
+        ("E", true, &["one"]),
+    ];
+    open_at(&mut apps, &windows);
+    assert_eq!(shown_on(&apps, Some("one")), "A|B.D.E.");
+    apps.move_to(Some("one"), "E", 3);
+    open_at(&mut apps, &windows);
+    assert_eq!(shown_on(&apps, Some("one")), "A|B.E.D.");
+    assert_eq!(shown_on(&apps, None), "A|B.E.C.D.");
+}
+
+#[test]
+fn only_what_the_dock_orders_can_be_dragged() {
+    let mut apps = start(&config("A|gB", "C"));
+    // The lists may still be read anew.
+    assert!(!apps.drags("A"));
+    apps.set_catalog(all());
+    open(&mut apps, &["D"]);
+    assert_eq!(shown(&apps), "A|gB|D.|C");
+    for (item, expected) in [
+        ("A", true),
+        ("muelle:group:1", true),
+        ("D", true),
+        ("C", false),
+        ("muelle:separator:1", false),
+        ("E", false),
+    ] {
+        assert_eq!(apps.drags(item), expected, "{item}");
+    }
+    use Kind::{Fixed, Open, Pinned, Separator};
+    let kinds = [Pinned, Separator, Pinned, Pinned, Fixed, Open, Fixed, Fixed];
+    assert_eq!(apps.kinds(None), kinds);
 }
