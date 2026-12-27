@@ -6,9 +6,9 @@
 # fontconfig of its own.
 #
 # Usage, after `cargo build -p muelle-linux` (a debug build),
-# `cargo build -p muelle-wayland --example pointer` and
+# `cargo build -p muelle-wayland --example pointer --example client` and
 # `cargo build -p muelle-desktop --example fake-portal`:
-#   scripts/linux/test-labels.sh [places] [texts] [changes] [screens] [lasts]
+#   scripts/linux/test-labels.sh [places] [beside] [texts] [changes] [screens] [lasts]
 # By default all of them.
 #
 # Needs the fonts of fonts-noto-core, fonts-noto-color-emoji and
@@ -264,6 +264,128 @@ PY
   W=1280 H=720
   ipc output "$FIRST" mode ${W}x$H >/dev/null
   pointer size $W $H
+}
+
+# Of the dock's surface, and at which scale.
+last_size() { grep -E 'dock (shown|redrawn);' "$LOG" | tail -n 1 | sed 's/.*; \([0-9]*x[0-9]* at [0-9.]*\),.*/\1/'; }
+
+# How many layers for what is beside a dock there are, and popups.
+besides() {
+  python3 - "$WORK/dock.log" <<'PY'
+import re, sys
+log = open(sys.argv[1]).read()
+def there(new, kind):
+    found = set()
+    for made, gone in re.findall(new + rf"|{kind}[@#](\d+)\.destroy\(", log):
+        found.add(made) if made else found.discard(gone)
+    return len(found)
+print(there(r"get_layer_surface\(.*?zwlr_layer_surface_v1[@#](\d+).*muelle-dock-beside", "zwlr_layer_surface_v1"),
+      there(r"xdg_surface[@#]\d+\.get_popup\(.*?xdg_popup[@#](\d+)", "xdg_popup"))
+PY
+}
+
+# One at the bottom that comes after the dock, for docks on the sides: what
+# leaves the dock in the middle of the whole edge is not in the middle of what
+# is free. (The first pixel of the screen has to stay empty.)
+panel() {
+  if command -v swaybar >/dev/null; then
+    ipc bar beside mode dock >/dev/null
+    expect "${W}x$((H - 40))" free_area "$FIRST"
+  elif [[ -z ${SAID:-} ]]; then
+    echo "- skipped: beside another panel (no swaybar)"
+    SAID=1
+  fi
+}
+
+# As in Hyprland, where a label beside a dock on the left is on a layer of its
+# own.
+case_beside() {
+  local edge scale
+  names Files "A Browser" Music
+  use_fonts all MUELLE_BESIDE=1
+  if command -v swaybar >/dev/null; then
+    printf '%s\n' 'xwayland disable' 'output * mode 1280x720' 'bar beside {' \
+      '  position bottom' '  height 40' '  mode invisible' '}' >"$WORK/sway.cfg"
+    ipc reload >/dev/null
+  fi
+  for scale in 1 1.25; do
+    resize "$scale"
+    for edge in bottom left right; do
+      [[ $edge == bottom ]] || panel
+      begin "$edge at $scale, on a layer of its own: beside its icon, and gone with the pointer"
+      EDGE=$edge
+      start "$(pins "$edge")"
+      expect '0 0' besides
+      over "$edge" $SECOND_ICON 30
+      expect_label 1
+      expect '1 0' besides
+      over "$edge" $FIRST_ICON 30
+      expect_label 0
+      expect_not_entered
+      expect_idle
+      away
+      expect_none
+      expect '0 0' besides
+      stop_dock
+      ipc bar beside mode invisible >/dev/null || true
+    done
+  done
+  resize 1
+
+  EDGE=left
+  begin "the dock grows and shrinks under the pointer"
+  start "$(pins left)"
+  over left $SECOND_ICON 30
+  expect_label 1
+  local before app
+  before=$(last_size)
+  isolated_bg env WAYLAND_DISPLAY="$DISPLAY_SOCKET" "${CARGO_TARGET_DIR:-target}/debug/examples/client" other other
+  app=$ISO_LAST
+  size_is_other() { [[ $(last_size) != "$before" ]]; }
+  eventually size_is_other || fail "still $before"
+  kill "$app"
+  expect "$before" last_size
+  expect_label 1
+  expect '1 0' besides
+  stop_dock
+
+  begin "it is not there while there is a menu"
+  start "$(pins left)"
+  over left $SECOND_ICON 30
+  expect_label 1
+  pointer right-press
+  pointer right-release
+  # Sway has no grab: one more surface that is no layer of this kind.
+  expect '0 1' besides
+  away
+  pointer press
+  pointer release
+  expect '0 0' besides
+  over left $SECOND_ICON 30
+  expect_label 1
+  stop_dock
+
+  begin "a dock that hides has labels while it is there"
+  : >"$WORK/dock.log"
+  away
+  start_dock "$(pins left '"autoHide": true')"
+  expect 1 ready
+  pointer move 0 $((H / 2))
+  sleep 0.6
+  over left $SECOND_ICON 30
+  expect_label 1
+  expect '1 0' besides
+  away
+  expect '0 0' besides
+  stop_dock
+
+  begin "whole scales only"
+  use_fonts all MUELLE_BESIDE=1 MUELLE_WHOLE_SCALES=1
+  start "$(pins left)"
+  over left $SECOND_ICON 30
+  expect_label 1
+  stop_dock
+  EDGE=bottom
 }
 
 # The label for a name, as the picture $2.
@@ -544,7 +666,7 @@ invisible_cursor "$WORK/cursors"
 OWN_HOME+=(XCURSOR_PATH="$WORK/cursors" XCURSOR_THEME=default XCURSOR_SIZE=24)
 HEADLESS+=(WLR_NO_HARDWARE_CURSORS=1)
 
-for part in "${@:-places texts changes screens lasts}"; do
+for part in "${@:-places beside texts changes screens lasts}"; do
   for one in $part; do
     isolate_stop
     rm -rf "${ISO_RUNTIME:?}"/*
@@ -554,6 +676,7 @@ for part in "${@:-places texts changes screens lasts}"; do
     echo "$one: $(sway --version), output $FIRST, ${W}x$H"
     case $one in
       places) case_places ;;
+      beside) case_beside ;;
       texts) case_texts ;;
       changes) case_changes ;;
       screens) case_screens ;;

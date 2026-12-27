@@ -58,6 +58,7 @@ use wayland_client::{
 use crate::{
     activation::{Activation, WithToken},
     anchor::Anchor,
+    beside::{self, Beside},
     blur::{Blur, Effect, rounded},
     canvas::{Area, Canvas, Draw, DrawAway, Lifts, Placed, placed, raised},
     frames::{Frames, Motion},
@@ -182,6 +183,8 @@ pub(crate) struct Capabilities {
     pub pixels: PixelFormat,
     /// For the labels; there are none without it.
     pub subcompositor: Option<SubcompositorState>,
+    /// Where labels need a surface that is not the dock's.
+    beside: Option<beside::Needed>,
 }
 
 impl Capabilities {
@@ -211,6 +214,7 @@ impl Capabilities {
             blur: Blur::bind(registry, qh),
             // Until the compositor has told what it takes.
             pixels: PixelFormat::Argb8888,
+            beside: beside::Needed::bind(globals, qh),
             subcompositor: SubcompositorState::bind(
                 compositor.wl_compositor().clone(),
                 globals,
@@ -239,7 +243,7 @@ impl Capabilities {
 
 /// The tests' way to the paths that their compositor would not take. Not in
 /// release builds, except to measure them.
-fn forced(variable: &str) -> bool {
+pub(crate) fn forced(variable: &str) -> bool {
     cfg!(any(debug_assertions, feature = "frame-times")) && std::env::var_os(variable).is_some()
 }
 
@@ -316,8 +320,12 @@ struct Missed {
 }
 
 pub(crate) struct Dock {
-    /// These three go before the surface they belong to.
+    /// These four go before the surface they belong to, and the label before
+    /// the one beside.
     label: Option<Label>,
+    beside: Option<Beside>,
+    /// The label is on that, and nowhere while there is none.
+    apart: bool,
     effect: Option<Effect>,
     fractional: Option<Fractional>,
     pub layer: LayerSurface,
@@ -538,6 +546,11 @@ impl Dock {
         if !self.hide.is_out() || self.menu {
             return None;
         }
+        let corner = if self.apart {
+            self.beside.as_ref()?.offset()?
+        } else {
+            (0, 0)
+        };
         let drawn = self.drawn.as_ref()?;
         let item = self.geometry.icon_at(drawn.pose, self.hover.along()?)?;
         let plate = labels.plate(self.name.as_deref(), item, drawn.scale.in_120ths());
@@ -551,7 +564,15 @@ impl Dock {
             span: self.fitted.span,
             scale: drawn.scale,
         };
-        Some(Shown::new(item, version, icon, plate, room))
+        Some(Shown::new(item, version, icon, plate, room).on(corner))
+    }
+
+    /// With the label, which may be a part of it.
+    pub fn drop_beside(&mut self) {
+        if self.beside.is_some() {
+            self.label = None;
+            self.beside = None;
+        }
     }
 
     /// Whether another label is to be shown, or none. Not more often than
@@ -1278,6 +1299,8 @@ impl Shell {
         let geometry = Geometry::new(&placement, None, scale);
         self.docks.push(Dock {
             label: None,
+            beside: None,
+            apart: false,
             effect: None,
             fractional,
             layer,
@@ -1373,6 +1396,71 @@ impl Shell {
             dock.size,
             zone,
         ));
+    }
+
+    /// Where the surface beside this dock is to be, while one is needed: from
+    /// when a pointer comes until the last label has gone.
+    fn wants_beside(&self, index: usize) -> Option<beside::Place> {
+        let dock = &self.docks[index];
+        let label = dock.label.as_ref();
+        let is_used =
+            || dock.hover.is_inside() || label.is_some_and(|label| label.shown().is_some());
+        // Not while there is a menu, which has the grab.
+        (dock.apart && self.menu.is_none() && is_used()).then(|| beside::Place {
+            edge: dock.geometry.edge(),
+            output: dock.shown_on.clone(),
+            screen: dock.screen(),
+            dock: dock.size,
+            zone: dock.geometry.exclusive_zone(),
+        })
+    }
+
+    /// Before the dock is drawn: takes away what is no longer in its place.
+    fn check_beside(&mut self, index: usize) {
+        let edge = self.docks[index].geometry.edge();
+        let needed = self.capabilities.beside.as_ref();
+        let works = self.capabilities.subcompositor.is_some() && self.xdg.is_some();
+        self.docks[index].apart = works && needed.is_some_and(|needed| needed.is_for(edge));
+        let wanted = self.wants_beside(index);
+        let dock = &mut self.docks[index];
+        if dock.beside.as_ref().map(Beside::place) != wanted.as_ref() {
+            dock.drop_beside();
+        }
+    }
+
+    /// After it is drawn, which may have let a pointer in: only then the
+    /// compositor has the dock in its size.
+    fn place_beside(&mut self, index: usize) {
+        if self.docks[index].beside.is_some() || !self.docks[index].is_settled() {
+            return;
+        }
+        let Some(place) = self.wants_beside(index) else {
+            return;
+        };
+        let (Some(needed), Some(xdg)) = (&self.capabilities.beside, &self.xdg) else {
+            return;
+        };
+        let makers = beside::Makers {
+            needed,
+            xdg,
+            layers: &self.layer_shell,
+            compositor: &self.compositor,
+            shm: &self.shm,
+        };
+        let dock = &mut self.docks[index];
+        // One that was on the dock's own surface.
+        dock.label = None;
+        match Beside::new(place, &dock.layer, makers, &self.qh) {
+            Ok(beside) => dock.beside = Some(beside),
+            Err(error) => self.fail(Error::Draw(error)),
+        }
+    }
+
+    /// The one that this is true of.
+    pub(crate) fn beside(&mut self, is_it: impl Fn(&Beside) -> bool) -> Option<&mut Beside> {
+        let docks = self.docks.iter_mut();
+        let mut all = docks.filter_map(|dock| dock.beside.as_mut());
+        all.find(|beside| is_it(beside))
     }
 
     /// The dock with this anchor.
@@ -1518,6 +1606,7 @@ impl Shell {
             if placed {
                 self.hide_dock(index);
             }
+            self.check_beside(index);
             let dock = &mut self.docks[index];
             // The strip of a hidden dock may now be another one.
             let told = dock.told.input;
@@ -1534,6 +1623,7 @@ impl Shell {
             } else if !self.docks[index].waiting {
                 self.docks[index].motion.forget();
             }
+            self.place_beside(index);
             self.drop_anchor(index);
             let dock = &mut self.docks[index];
             // A panel may have come or gone, which nobody tells.
@@ -2044,6 +2134,9 @@ fn relabel(
             .as_ref()
             .is_some_and(|label| label.shown().is_some());
         let hidden = dock.label.as_mut().and_then(Label::hide);
+        if had {
+            commit_beside(dock);
+        }
         return Ok((if had { Change::Ready } else { Change::None }, hidden));
     };
     let Some(subcompositor) = &capabilities.subcompositor else {
@@ -2054,7 +2147,8 @@ fn relabel(
         none => {
             let fractional = capabilities.fractional.as_ref();
             let viewporter = fractional.map(|protocols| &protocols.viewporter);
-            let surface = dock.layer.wl_surface();
+            let beside = dock.beside.as_ref().and_then(Beside::surface);
+            let surface = beside.unwrap_or_else(|| dock.layer.wl_surface());
             let label = Label::new(subcompositor, viewporter, compositor, surface, qh);
             none.insert(label.map_err(Error::Draw)?)
         }
@@ -2067,7 +2161,18 @@ fn relabel(
         edge: dock.placement.edge,
     };
     let change = label.show(shown, tools).map_err(Error::Draw)?;
+    if change == Change::Ready {
+        commit_beside(dock);
+    }
     Ok((change, None))
+}
+
+/// For a label that is no part of the dock's surface. That is committed next,
+/// so the compositor reads both at once.
+fn commit_beside(dock: &Dock) {
+    if let Some(surface) = dock.beside.as_ref().and_then(Beside::surface) {
+        surface.commit();
+    }
 }
 
 /// The part of a buffer that a dock fills: the bar with its shadow, and the
@@ -2178,6 +2283,14 @@ impl LayerShellHandler for Shell {
         } else if let Some(anchor) = self.anchored(layer) {
             anchor.closed();
             self.icons_due = true;
+        } else if let Some(dock) = self.docks.iter_mut().find(|dock| {
+            let beside = dock.beside.as_ref();
+            beside.is_some_and(|beside| beside.is(layer))
+        }) {
+            dock.label = None;
+            if let Some(beside) = &mut dock.beside {
+                beside.closed();
+            }
         } else {
             self.catch_closed(layer);
         }
@@ -2205,6 +2318,11 @@ impl LayerShellHandler for Shell {
             self.icons_due |= news;
             if news {
                 self.close_catching_menu();
+            }
+        } else if let Some(beside) = self.beside(|beside| beside.is(layer)) {
+            // `settle` then puts the label on it.
+            if let Err(error) = beside.configured(configure.new_size) {
+                self.fail(Error::Draw(error));
             }
         } else {
             self.catch_configured(layer, configure.new_size);
