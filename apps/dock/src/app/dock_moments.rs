@@ -14,7 +14,7 @@ use windows::Win32::{
 
 use super::{App, DOCK_NETWORK_TIMER, DOCK_NOTICE_TIMER, STATUS_NETWORK_CHANGED};
 use crate::{
-    claude,
+    claude::{self, Outlet},
     dock_notice::NoticePopup,
     dock_popup::Context,
     mascot::{Act, Place},
@@ -156,7 +156,13 @@ impl App {
     /// menu bar, that one shows it.
     pub(super) fn show_claude_notice(&mut self) {
         let next = (self.menubar.is_none() && self.config.claude_notices())
-            .then(|| claude::next(!self.fullscreen))
+            .then(|| {
+                claude::next(if self.fullscreen {
+                    Outlet::Nowhere
+                } else {
+                    Outlet::Shown
+                })
+            })
             .flatten();
         let Some((notice, context)) = next.zip(self.notice_context()) else {
             if self.dock_moments.notice.take().is_some() {

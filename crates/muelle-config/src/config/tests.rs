@@ -268,6 +268,22 @@ fn the_menu_bar_stays_visible_unless_another_mode_is_chosen() -> Result<(), serd
 }
 
 #[test]
+fn the_weather_is_read_for_the_dock_or_a_menu_bar_that_shows_it() {
+    let shows = |weather, menu_bar, menu_bar_weather| {
+        Config {
+            weather,
+            menu_bar,
+            menu_bar_weather,
+            ..Config::default()
+        }
+        .shows_weather()
+    };
+    assert!(!Config::default().menu_bar_weather);
+    assert!(shows(true, false, false) && shows(false, true, true));
+    assert!(!shows(false, false, true) && !shows(false, true, false));
+}
+
+#[test]
 fn santa_is_enabled_by_default_without_replacing_saved_mascot_choices()
 -> Result<(), serde_json::Error> {
     assert_eq!(Config::default().mascot_character, MascotCharacter::Santa);

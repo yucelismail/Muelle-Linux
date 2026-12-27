@@ -241,6 +241,11 @@ impl App {
                 return Ok(());
             }
         }
+        if super::desktop_date::only_date_changed(&self.config, &config) {
+            self.config = config;
+            self.desktop_date_changed();
+            return Ok(());
+        }
         if config.start_icon != self.config.start_icon {
             self.redraw_start();
         }
@@ -516,6 +521,8 @@ impl App {
         self.sync_dock_moments();
         self.sync_menu_bar_displays();
         self.apply_edge_settings();
+        self.sync_desktop_icons();
+        self.sync_weather();
     }
 
     /// Copies of the menu bar on the other displays, when chosen; run again

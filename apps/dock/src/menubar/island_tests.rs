@@ -521,11 +521,16 @@ fn native_intelligent_bar_hides_only_while_covered_and_reserves_nothing() -> Res
     bar.set_visible(false)?;
     bar.set_visible(true)?;
     assert!(bar.reserved_strip().is_some());
+    // Windows already keeps the desktop icons off a reserved strip.
+    assert!(bar.open_strips().is_empty());
     bar.set_smart_hide(true)?;
+    assert_eq!(bar.open_strips(), [bar.bounds]);
     // Intelligent: shown, but maximized windows get the whole screen.
     assert!(!bar.auto_hide && bar.reserved_strip().is_none());
     bar.set_covered(&gfx, true)?;
     assert!(bar.auto_hide);
+    // Hidden over a window, it leaves the icons where they are.
+    assert_eq!(bar.open_strips(), [bar.bounds]);
     bar.set_covered(&gfx, false)?;
     assert!(!bar.auto_hide && !bar.revealed && bar.hide_until.is_none());
     // Automatically hide wins: coverage changes nothing.
@@ -2751,5 +2756,169 @@ fn native_quote_keeps_clear_of_the_island_and_the_icons() -> Result<()> {
     look.quote = None;
     bar.apply_look(&gfx, look)?;
     assert!(bar.zones.iter().all(|zone| zone.2 != Action::Quote));
+    Ok(())
+}
+
+#[test]
+#[ignore = "Creates real offscreen menu bar HWND; verifies topmost popup stays above bar on repaint (issue #382)"]
+fn native_menu_bar_repaint_keeps_topmost_tray_popup_above_bar() -> Result<()> {
+    use anyhow::Context;
+    use windows::{
+        Win32::{
+            Foundation::HWND,
+            System::WinRT::{
+                CreateDispatcherQueueController, DQTAT_COM_STA, DQTYPE_THREAD_CURRENT,
+                DispatcherQueueOptions,
+            },
+            UI::WindowsAndMessaging::{
+                CreateWindowExW, DestroyWindow, GW_HWNDNEXT, GetWindow, HWND_TOPMOST,
+                SWP_NOACTIVATE, SWP_SHOWWINDOW, SetWindowPos, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+                WS_EX_TOPMOST, WS_POPUP,
+            },
+        },
+        core::{PCWSTR, w},
+    };
+
+    struct OwnedPopup(HWND);
+    impl Drop for OwnedPopup {
+        fn drop(&mut self) {
+            // SAFETY: Destroys the test popup created on this thread.
+            unsafe {
+                let _ = DestroyWindow(self.0);
+            }
+        }
+    }
+
+    fn is_above(top: HWND, bottom: HWND) -> bool {
+        let mut cursor = top;
+        while let Ok(next) = unsafe { GetWindow(cursor, GW_HWNDNEXT) } {
+            if next == bottom {
+                return true;
+            }
+            if next.0.is_null() {
+                break;
+            }
+            cursor = next;
+        }
+        false
+    }
+
+    // SAFETY: All composition objects stay on this test's STA thread.
+    let _queue = unsafe {
+        CreateDispatcherQueueController(DispatcherQueueOptions {
+            dwSize: size_of::<DispatcherQueueOptions>() as u32,
+            threadType: DQTYPE_THREAD_CURRENT,
+            apartmentType: DQTAT_COM_STA,
+        })?
+    };
+    let gfx = Gfx::new()?;
+    let mut bar = MenuBar::create(&gfx, false, true, MenuBarWidgets::default())?;
+    bar.audio = None;
+    bar.appbar = None;
+    bar.auto_hide = false;
+    bar.hide_setting = false;
+    bar.visible = true;
+    bar.placed_window = None;
+    let mut look = bar.look.clone().context("initial look")?;
+    look.screen = RECT {
+        left: -32_000,
+        top: -32_000,
+        right: -30_080,
+        bottom: -30_920,
+    };
+    look.panel = None;
+    bar.build(&gfx, &look)?;
+
+    // Simulate a third-party topmost tray right-click menu opened above the bar.
+    let popup = OwnedPopup(unsafe {
+        CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            w!("STATIC"),
+            PCWSTR::null(),
+            WS_POPUP,
+            -31_000,
+            -31_990,
+            180,
+            200,
+            None,
+            None,
+            None,
+            None,
+        )?
+    });
+    unsafe {
+        SetWindowPos(
+            popup.0,
+            Some(HWND_TOPMOST),
+            -31_000,
+            -31_990,
+            180,
+            200,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        )?;
+    }
+    assert!(
+        is_above(popup.0, bar.hwnd),
+        "setup: tray popup should start above the menu bar"
+    );
+
+    // Routine repaint (e.g. hover leave, clock/system monitor tick, tray refresh)
+    // must not yank the menu bar back above the open tray popup.
+    look.clock = "12:01".to_owned();
+    bar.build(&gfx, &look)?;
+    assert!(
+        is_above(popup.0, bar.hwnd),
+        "menu bar routine repaint must not cover an open topmost tray context menu"
+    );
+
+    bar.set_visible(false)?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "Native compositor coverage; synthetic notice, no Claude Code files"]
+fn native_notice_opens_and_closes_on_every_visible_bar() -> Result<()> {
+    use anyhow::Context;
+    use windows::Win32::System::WinRT::{
+        CreateDispatcherQueueController, DQTAT_COM_STA, DQTYPE_THREAD_CURRENT,
+        DispatcherQueueOptions,
+    };
+
+    let _queue = unsafe {
+        CreateDispatcherQueueController(DispatcherQueueOptions {
+            dwSize: size_of::<DispatcherQueueOptions>() as u32,
+            threadType: DQTYPE_THREAD_CURRENT,
+            apartmentType: DQTAT_COM_STA,
+        })?
+    };
+    let gfx = Gfx::new()?;
+    let screen = system::primary_monitor().context("monitor")?.screen;
+    let mut bar = MenuBar::create(&gfx, false, false, MenuBarWidgets::default())?;
+    bar.set_displays(&gfx, &[screen])?;
+    let notice: crate::claude::Notice = serde_json::from_value(serde_json::json!({
+        "key": "demo", "session": "demo", "kind": "Done", "project": "demo",
+        "fingerprint": 0, "window": 0, "created_ms": 0, "expires_ms": 0,
+    }))?;
+    let up = |bar: &MenuBar| {
+        let drawn = bar.look.as_ref().is_some_and(|look| look.notice.is_some());
+        bar.holds_notice() && drawn && bar.panel == Some(Island::Notice)
+    };
+
+    bar.spread_notice(&gfx, Some(&notice))?;
+    // Redrawing the primary bar must not close the copies' notice.
+    bar.refresh(&gfx)?;
+    assert!(up(&bar) && up(&bar.mirrors[0]));
+
+    bar.spread_notice(&gfx, None)?;
+    bar.finish_panel_close(&gfx, None)?;
+    bar.lend(0, |copy| copy.finish_panel_close(&gfx, None))?;
+    for bar in [&bar, &bar.mirrors[0]] {
+        assert!(bar.notice.is_none() && bar.panel.is_none());
+    }
+
+    // A full-screen app on the primary display leaves the copy's.
+    bar.set_visible(false)?;
+    bar.spread_notice(&gfx, Some(&notice))?;
+    assert!(!up(&bar) && up(&bar.mirrors[0]));
     Ok(())
 }

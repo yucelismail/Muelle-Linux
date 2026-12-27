@@ -6,11 +6,12 @@
 
 import type { ReactNode } from "react";
 
-export type SectionId = "appearance" | "dock" | "windows" | "menubar" | "island" | "search" | "system";
+export type SectionId = "appearance" | "dock" | "desktop" | "windows" | "menubar" | "island" | "search" | "system";
 
 const TILES: Record<SectionId, [string, string]> = {
   appearance: ["#5c5c62", "#1c1c1e"],
   dock: ["#4aa3ff", "#0a6cf0"],
+  desktop: ["#5ad0c8", "#17978f"],
   windows: ["#b57bff", "#7d3ff0"],
   menubar: ["#ff9f45", "#f0640a"],
   island: ["#ff6b8f", "#e0245e"],
@@ -24,6 +25,13 @@ const GLYPHS: Record<SectionId, ReactNode> = {
     <>
       <circle cx="12" cy="12" r="6.6" fill="none" stroke="#fff" strokeWidth="1.6" />
       <path d="M12 5.4a6.6 6.6 0 0 1 0 13.2z" fill="#fff" />
+    </>
+  ),
+  // A screen with the day and the date on it.
+  desktop: (
+    <>
+      <rect x="4.5" y="5.5" width="15" height="13" rx="2" fill="none" stroke="#fff" strokeWidth="1.6" />
+      <path d="M8 10.6h8M9.8 13.9h4.4" stroke="#fff" strokeWidth="1.8" strokeLinecap="round" />
     </>
   ),
   // A dock: three icons on a shelf.

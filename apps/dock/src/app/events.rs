@@ -305,6 +305,13 @@ fn press_menu_bar(app: &mut App, window: isize, x: f32, y: f32) -> Result<Option
     if let Some(button) = on(app, window, |bar| bar.system_menu_button(x, y)) {
         return app.system_menu(button);
     }
+    if let Some(button) = on(app, window, |bar| bar.weather_at(x, y)) {
+        let gfx = app.gfx.clone();
+        if let Some(bar) = &mut app.menubar {
+            bar.with_bar(&gfx, window, |bar| bar.dismiss_island(&gfx))?;
+        }
+        return app.press_bar_weather(window, button);
+    }
     let gfx = app.gfx.clone();
     let Some(primary) = &mut app.menubar else {
         return Ok(None);
@@ -1090,7 +1097,9 @@ pub(super) unsafe extern "system" fn wndproc(
             // SAFETY: `hwnd` is this live window on its owning UI thread.
             unsafe { SetTimer(Some(hwnd), BIN_TIMER, BIN_DELAY_MS, None) };
         }
-        WM_SETTINGCHANGE if w.0 == SPI_SETWORKAREA => {}
+        WM_SETTINGCHANGE if w.0 == SPI_SETWORKAREA => {
+            muelle_shell::desktop_icons::work_area_changed()
+        }
         WM_SETTINGCHANGE if w.0 == SPI_SETDESKWALLPAPER.0 as usize => {
             // FindWindow can return either dock HWND. Both must accept Settings'
             // notification; broadcast duplicates share one queued brush update.

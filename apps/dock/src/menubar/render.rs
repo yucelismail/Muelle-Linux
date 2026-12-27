@@ -466,12 +466,30 @@ impl MenuBar {
         if status.buttons.widgets {
             items.push((symbol(&[(glyph::WIDGETS, 1.0)])?, Action::Widgets));
         }
+        // The sky in color, then the degrees, as one control.
+        let mut weather_label = None;
+        if let Some(weather) = &look.weather {
+            let side = (22.0 * size).round();
+            weather_label = Some((
+                items.len(),
+                gfx.text_brush(&weather.degrees, size, false, ink)?,
+            ));
+            items.push((
+                LabelBrush {
+                    brush: gfx.weather_icon(weather.glyph, side / 40.0)?,
+                    width: side,
+                    height: side,
+                },
+                Action::Weather,
+            ));
+        }
         let mut speaker = None;
         for (index, (item, action)) in items.iter().enumerate() {
             let zone_right = right;
             if let Some((_, label)) = battery_label
                 .iter()
                 .chain(accessory_labels.iter())
+                .chain(weather_label.iter())
                 .find(|(item_index, _)| *item_index == index)
             {
                 right -= label.width;

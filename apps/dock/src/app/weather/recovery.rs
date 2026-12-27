@@ -44,7 +44,7 @@ impl App {
         self.clock_resumed();
         self.focus_tick()?;
         self.dock_quote_tick()?;
-        if !self.config.weather {
+        if !self.config.shows_weather() {
             return Ok(());
         }
         self.close_weather_popup();

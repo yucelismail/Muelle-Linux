@@ -470,6 +470,7 @@ fn probe(pid: u32) -> Probe {
 fn restore_desktop() {
     // If the dock exited cleanly, repeating its restoration is harmless.
     taskbar::give_back_on_exit();
+    muelle_shell::desktop_icons::release();
     // After a crash, icons that moved with the taskbar's return go back too.
     muelle_shell::desktop_icons::finish();
     // And the taskbar's overlay calls, if the dock still held them.

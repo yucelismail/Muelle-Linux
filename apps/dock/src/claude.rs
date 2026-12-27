@@ -38,6 +38,8 @@ pub const REMOVE_FLAG: &str = "--remove-claude-hooks";
 const ASK_SHOWN: Duration = Duration::from_secs(10);
 /// How long a finished notice stays.
 const DONE_SHOWN: Duration = Duration::from_secs(4);
+/// How long a notice waits for a full-screen app to leave.
+const HELD: Duration = Duration::from_secs(10 * 60);
 const INPUT_LIMIT: u64 = 4 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,6 +47,25 @@ pub enum Kind {
     Permission,
     Question,
     Done,
+}
+
+impl Kind {
+    fn shown(self) -> Duration {
+        match self {
+            Self::Permission | Self::Question => ASK_SHOWN,
+            Self::Done => DONE_SHOWN,
+        }
+    }
+}
+
+/// Where the notices can go now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outlet {
+    Shown,
+    /// Hidden for now: the newest notice waits.
+    Hidden,
+    /// Nowhere to show them: they are dropped.
+    Nowhere,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,6 +80,9 @@ pub struct Notice {
     pub window: isize,
     created_ms: u64,
     expires_ms: u64,
+    /// Waiting to be seen: its time on screen has not started.
+    #[serde(default)]
+    held: bool,
 }
 
 fn directory() -> Option<PathBuf> {
@@ -104,12 +128,12 @@ fn remove(dir: &Path, key: &str) {
     let _ = std::fs::remove_file(ask_path(dir, key));
 }
 
-/// The notice to show: the newest. Expired ones are dropped.
-pub fn pending() -> Option<Notice> {
-    let dir = directory()?;
-    pick(&dir, now_ms())
+fn write(dir: &Path, notice: &Notice) -> bool {
+    serde_json::to_string(notice)
+        .is_ok_and(|text| write_atomic(&ask_path(dir, &notice.key), &text).is_ok())
 }
 
+/// The notice to show: the newest. Expired ones are dropped.
 fn pick(dir: &Path, now: u64) -> Option<Notice> {
     let (expired, live): (Vec<_>, Vec<_>) = read_notices(dir)
         .into_iter()
@@ -122,16 +146,55 @@ fn pick(dir: &Path, now: u64) -> Option<Notice> {
 
 /// The notice to show now. With nowhere to show it, or with Claude Code
 /// already in front, there is nothing to say and they are dropped.
-pub fn next(shown: bool) -> Option<Notice> {
-    let mut next = pending();
-    while let Some(notice) = &next {
-        if shown && !in_front(notice) {
-            break;
+pub fn next(outlet: Outlet) -> Option<Notice> {
+    let dir = directory()?;
+    choose(&dir, now_ms(), outlet, in_front)
+}
+
+fn choose(
+    dir: &Path,
+    now: u64,
+    outlet: Outlet,
+    in_front: impl Fn(&Notice) -> bool,
+) -> Option<Notice> {
+    while let Some(mut notice) = pick(dir, now) {
+        if outlet == Outlet::Nowhere || in_front(&notice) {
+            remove(dir, &notice.key);
+            continue;
         }
-        dismiss(notice);
-        next = pending();
+        if outlet == Outlet::Hidden {
+            hold(dir, notice);
+            return None;
+        }
+        if notice.held {
+            notice.held = false;
+            notice.expires_ms = now + notice.kind.shown().as_millis() as u64;
+            write(dir, &notice);
+        }
+        return Some(notice);
     }
-    next
+    None
+}
+
+/// Keeps a notice until there is a bar to show it on, instead of older ones.
+fn hold(dir: &Path, mut notice: Notice) {
+    for older in read_notices(dir) {
+        if older.key != notice.key {
+            remove(dir, &older.key);
+        }
+    }
+    if !notice.held {
+        notice.held = true;
+        notice.expires_ms = notice.created_ms + HELD.as_millis() as u64;
+        write(dir, &notice);
+    }
+}
+
+/// Has the dock look at the notices again, once it is done with this event.
+pub fn recheck() {
+    if let Some(dock) = dock_window() {
+        notify(dock);
+    }
 }
 
 /// Brings the window Claude Code runs in to the front, and closes the notice.
@@ -238,12 +301,12 @@ fn handle(event: &Value) {
                 _ => Kind::Permission,
             };
             let key = format!("{session}-{}", std::process::id());
-            show(&dir, event, key, session, kind, ASK_SHOWN);
+            show(&dir, event, key, session, kind);
         }
         "Stop" => {
             clear(&dir, &session, |_| true);
             let key = format!("{session}-done");
-            show(&dir, event, key, session, Kind::Done, DONE_SHOWN);
+            show(&dir, event, key, session, Kind::Done);
         }
         // The user answered in Claude Code's own window, or moved on.
         "PostToolUse" | "UserPromptSubmit" => {
@@ -271,7 +334,7 @@ fn clear(dir: &Path, session: &str, matches: impl Fn(&Notice) -> bool) -> bool {
     any
 }
 
-fn show(dir: &Path, event: &Value, key: String, session: String, kind: Kind, shown: Duration) {
+fn show(dir: &Path, event: &Value, key: String, session: String, kind: Kind) {
     let Some(dock) = dock_window() else {
         return;
     };
@@ -284,11 +347,10 @@ fn show(dir: &Path, event: &Value, key: String, session: String, kind: Kind, sho
         fingerprint: fingerprint(event),
         window: host_window(),
         created_ms: now,
-        expires_ms: now + shown.as_millis() as u64,
+        expires_ms: now + kind.shown().as_millis() as u64,
+        held: false,
     };
-    if let Ok(text) = serde_json::to_string(&notice)
-        && write_atomic(&ask_path(dir, &notice.key), &text).is_ok()
-    {
+    if write(dir, &notice) {
         notify(dock);
     }
 }
@@ -529,10 +591,8 @@ mod tests {
         Ok(dir)
     }
 
-    #[test]
-    fn the_newest_notice_wins_and_expired_ones_are_dropped() -> Result<()> {
-        let dir = temporary("claude-pick")?;
-        let notice = |key: &str, kind, created_ms, expires_ms| Notice {
+    fn notice(key: &str, kind: Kind, created_ms: u64, expires_ms: u64) -> Notice {
+        Notice {
             key: key.into(),
             session: key.into(),
             kind,
@@ -541,7 +601,57 @@ mod tests {
             window: 0,
             created_ms,
             expires_ms,
+            held: false,
+        }
+    }
+
+    #[test]
+    fn a_notice_behind_a_full_screen_app_gets_its_whole_time_afterwards() -> Result<()> {
+        let dir = temporary("claude-held")?;
+        let away = |_: &Notice| false;
+        assert!(write(&dir, &notice("old", Kind::Permission, 0, 10_000)));
+        assert!(write(&dir, &notice("done", Kind::Done, 1_000, 5_000)));
+        assert_eq!(choose(&dir, 1_100, Outlet::Hidden, away), None);
+        assert!(!ask_path(&dir, "old").exists(), "only the newest waits");
+
+        // Long after its four seconds, the bar comes back.
+        let shown = choose(&dir, 60_000, Outlet::Shown, away).context("sin aviso")?;
+        assert_eq!((shown.key.as_str(), shown.expires_ms), ("done", 64_000));
+        // Looking again neither changes it nor gives it more time.
+        assert_eq!(choose(&dir, 63_999, Outlet::Shown, away), Some(shown));
+        assert_eq!(choose(&dir, 64_000, Outlet::Shown, away), None);
+        let _ = std::fs::remove_dir_all(dir);
+        Ok(())
+    }
+
+    #[test]
+    fn a_held_notice_is_dropped_when_answered_old_or_turned_off() -> Result<()> {
+        let dir = temporary("claude-held-drop")?;
+        let away = |_: &Notice| false;
+        let limit = HELD.as_millis() as u64;
+        let hold_one = || {
+            assert!(write(&dir, &notice("ask", Kind::Permission, 0, 10_000)));
+            assert_eq!(choose(&dir, 1, Outlet::Hidden, away), None);
+            assert!(ask_path(&dir, "ask").exists());
         };
+        hold_one();
+        assert!(clear(&dir, "ask", |_| true), "answered in Claude Code");
+        assert_eq!(choose(&dir, 2, Outlet::Shown, away), None);
+        hold_one();
+        assert_eq!(choose(&dir, limit, Outlet::Shown, away), None);
+        hold_one();
+        assert_eq!(choose(&dir, 2, Outlet::Nowhere, away), None);
+        assert!(!ask_path(&dir, "ask").exists(), "turned off");
+        hold_one();
+        assert_eq!(choose(&dir, 2, Outlet::Shown, |_| true), None);
+        assert!(!ask_path(&dir, "ask").exists(), "already in front");
+        let _ = std::fs::remove_dir_all(dir);
+        Ok(())
+    }
+
+    #[test]
+    fn the_newest_notice_wins_and_expired_ones_are_dropped() -> Result<()> {
+        let dir = temporary("claude-pick")?;
         for notice in [
             notice("done", Kind::Done, 30, 100),
             notice("late", Kind::Permission, 20, 100),

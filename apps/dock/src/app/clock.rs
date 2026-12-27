@@ -133,7 +133,7 @@ fn order_for(
 }
 
 /// The local time to the minute, as one number that changes every minute.
-pub(super) fn minute_now() -> (u64, u32) {
+pub(crate) fn minute_now() -> (u64, u32) {
     // SAFETY: Plain query.
     let now = unsafe { GetLocalTime() };
     let stamp = ((u64::from(now.wYear) * 13 + u64::from(now.wMonth)) * 32 + u64::from(now.wDay))

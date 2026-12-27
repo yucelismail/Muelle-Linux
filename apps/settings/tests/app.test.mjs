@@ -113,6 +113,8 @@ function fixture(section = "menubar", config = {}, save = async () => { }, galle
           case "wallpaper_preview": return galleryNative.preview?.() ?? null;
           case "initial_section": return galleryNative.section ?? null;
           case "menu_icon_preview": return null;
+          case "date_fonts": return { display: "data:font/woff2;base64,AA", text: "data:font/woff2;base64,AA", own: null };
+          case "desktop_date_preview": return { words: { day: "SATURDAY", date: "14 NOVEMBER, 2026.", time: "- 12:53 PM -" }, color: "#ffffff", light: true };
           case "linked_mascot": { const link = galleryNative.mascotLink ?? null; galleryNative.mascotLink = null; return link; }
           case "read_mascot": return { design: args.text.startsWith("muelle:") ? { name: "Linked" } : JSON.parse(args.text), art: { src: "data:,", width: 26, height: 19 } };
           case "mascot_makers": return [];
@@ -514,7 +516,7 @@ test("retired Windows status-item overrides expose no controls and create no sav
       const controls = [...elements(view.body())].filter((node) => "checked" in node.props);
       assert.deepEqual(controls.map((node) => node.props.label), [texts[language].menuBarShow,
       texts[language].menuBarMusic, texts[language].aiUsage,
-      texts[language].accessoryBattery, texts[language].menuBarSystemMonitor,
+      texts[language].accessoryBattery, texts[language].menuBarSystemMonitor, texts[language].weatherShow,
       texts[language].menuBarNotifications, texts[language].menuBarAllDisplays,
       texts[language].menuBarDimInactive,
       texts[language].menuBarLocalMusic,
@@ -1073,6 +1075,25 @@ test("menu bar visibility is one choice of three, like the dock's", async () => 
   } finally { unmount(); }
 });
 
+test("the menu bar's weather saves its own choice, and keeps the place when the Dock's card goes", async () => {
+  const bar = fixture("menubar", { weather: false });
+  const close = await bar.mount();
+  try {
+    bar.change(texts.en.weatherShow, true);
+    bar.fire(32);
+    await settle();
+    assert.deepEqual(bar.calls, [{ menuBarWeather: true }]);
+  } finally { close(); }
+  const view = fixture("weather", { menuBar: true, menuBarWeather: true, weather: true, weatherLocationMode: "city" });
+  const unmount = await view.mount();
+  try {
+    view.change(texts.en.weatherShow, false);
+    assert.deepEqual(view.calls, [{ weather: false }]);
+    const location = [...elements(view.body())].find((node) => node.props.label === texts.en.weatherLocation && "open" in node.props);
+    assert.equal(location.props.open, true);
+  } finally { unmount(); }
+});
+
 test("continuous slider movement reaches the Dock before dragging stops", async () => {
   const view = fixture("dock");
   const unmount = await view.mount();
@@ -1236,6 +1257,27 @@ test("the holiday theme can be turned off without changing other dock choices", 
     view.fire(32);
     await settle();
     assert.deepEqual(view.calls, [{ holidayTheme: false }]);
+  } finally { unmount(); }
+});
+
+test("the date on the desktop is off by default, and its choices are saved apart from its place", async () => {
+  const view = fixture("desktop");
+  const unmount = await view.mount();
+  try {
+    const { DesktopDateSettings } = view.module("DesktopDateSettings.tsx");
+    const { DESKTOP_DATE } = view.module("config.ts");
+    globalThis.window.screen = { width: 1920, height: 1080 };
+    const shown = () => [...elements(view.body())].find((node) => node.type === DesktopDateSettings);
+    const html = () => renderToStaticMarkup(React.createElement(DesktopDateSettings, shown().props));
+    assert.ok(html().includes(texts.en.dateShow) && !html().includes(texts.en.dateSize));
+
+    const desktopDate = { ...DESKTOP_DATE, enabled: true, size: 180 };
+    shown().props.onChange({ desktopDate });
+    view.fire(32);
+    await settle();
+    assert.deepEqual(view.calls, [{ desktopDate }]);
+    const on = html();
+    for (const key of ["dateSize", "dateSpacing", "dateShadow", "dateLocked", "dateColorWallpaper"]) assert.ok(on.includes(texts.en[key]), key);
   } finally { unmount(); }
 });
 

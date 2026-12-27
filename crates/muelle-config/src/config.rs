@@ -144,6 +144,9 @@ pub struct Config {
     /// shows unless the window in front reaches under it. Settings offers it
     /// and `menu_bar_auto_hide` as one choice; auto-hide wins if both are on.
     pub menu_bar_smart_hide: bool,
+    /// The sky and the temperature among the menu bar's status items, apart
+    /// from the Dock's card (`weather`), with the same place and unit.
+    pub menu_bar_weather: bool,
     /// Show supported AI providers' plan usage in the menu bar.
     pub ai_usage: bool,
     /// Show what is playing (title, controls) in the menu bar. With this and
@@ -318,6 +321,9 @@ pub struct Config {
     /// The Santa hat and the snow on the Dock. Without them the frost on its
     /// glass and the cold mist stay. On by default.
     pub holiday_theme: bool,
+    /// The day, the date and the time on the desktop.
+    pub desktop_date: crate::DesktopDate,
+    pub desktop_date_place: crate::DesktopDatePlace,
     /// The mascot comes out for moments worth it (an AI plan resetting or
     /// running out, the charger, energy saver).
     pub mascot: bool,
@@ -418,6 +424,15 @@ impl Config {
         });
         order
     }
+    /// Whether anything shows the weather: the Dock's card or the menu bar.
+    pub fn shows_weather(&self) -> bool {
+        self.weather || self.shows_bar_weather()
+    }
+
+    pub fn shows_bar_weather(&self) -> bool {
+        self.menu_bar && self.menu_bar_weather
+    }
+
     pub fn display_weather_city(&self) -> Option<&WeatherCity> {
         match self.weather_location_mode {
             WeatherLocationMode::City => self.weather_city.as_ref(),
@@ -576,6 +591,8 @@ impl Config {
             .map(|file| file.trim().to_owned())
             .filter(|file| !file.is_empty());
         self.search = self.search.sanitized();
+        self.desktop_date = self.desktop_date.sanitized();
+        self.desktop_date_place = self.desktop_date_place.sanitized();
         self.weather_location = self.weather_location.filter(|location| location.valid());
         self.weather_city = self.weather_city.filter(WeatherCity::valid);
         self.weather_auto_city = self.weather_auto_city.filter(|city| {
@@ -704,6 +721,7 @@ impl Default for Config {
             menu_bar: true,
             menu_bar_auto_hide: false,
             menu_bar_smart_hide: false,
+            menu_bar_weather: false,
             ai_usage: true,
             menu_bar_music: true,
             menu_bar_music_visualizer: true,
@@ -772,6 +790,8 @@ impl Default for Config {
             bounce_on_open: true,
             dock_shimmer: true,
             holiday_theme: true,
+            desktop_date: crate::DesktopDate::default(),
+            desktop_date_place: crate::DesktopDatePlace::default(),
             mascot: true,
             mascot_character: MascotCharacter::Santa,
             mascot_design: None,

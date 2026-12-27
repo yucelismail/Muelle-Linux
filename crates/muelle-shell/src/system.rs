@@ -590,29 +590,35 @@ pub fn window_screen(window: isize) -> Option<RECT> {
     }
 }
 
+/// This thread sees every display in its own physical pixels while it lives.
+pub(crate) struct PerMonitorDpi(windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT);
+
+impl PerMonitorDpi {
+    pub(crate) fn enter() -> Self {
+        use windows::Win32::UI::HiDpi::{
+            DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext,
+        };
+        // SAFETY: Changes only this thread's DPI context, restored on drop.
+        Self(unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) })
+    }
+}
+
+impl Drop for PerMonitorDpi {
+    fn drop(&mut self) {
+        if !self.0.0.is_null() {
+            // SAFETY: Restores this thread's previous DPI context.
+            unsafe {
+                windows::Win32::UI::HiDpi::SetThreadDpiAwarenessContext(self.0);
+            }
+        }
+    }
+}
+
 /// Each connected display with its scale, the primary first, in physical
 /// pixels even when the calling process is not DPI aware.
 #[must_use]
 pub fn monitors() -> Vec<Monitor> {
-    use windows::Win32::UI::HiDpi::{
-        DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
-        SetThreadDpiAwarenessContext,
-    };
-    struct Restore(DPI_AWARENESS_CONTEXT);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            if !self.0.0.is_null() {
-                // SAFETY: Restores this thread's previous DPI context.
-                unsafe {
-                    SetThreadDpiAwarenessContext(self.0);
-                }
-            }
-        }
-    }
-    // SAFETY: Changes only this thread's DPI context, restored on return.
-    let _restore = Restore(unsafe {
-        SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
-    });
+    let _dpi = PerMonitorDpi::enter();
     let primary = primary_monitor();
     let mut all: Vec<Monitor> = monitor_rects()
         .into_iter()
