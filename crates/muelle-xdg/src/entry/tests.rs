@@ -255,6 +255,20 @@ fn incomplete_unlisted_and_repeated_actions_are_left_out() -> Result<(), EntryEr
     Ok(())
 }
 
+/// Each has its name looked up in the catalogs.
+#[test]
+fn of_thousands_of_actions_only_the_first_count() -> Result<(), EntryError> {
+    let ids: Vec<_> = (0..5000).map(|id| id.to_string()).collect();
+    let mut text = format!("Actions={}\n", ids.join(";"));
+    for id in &ids {
+        text += &format!("[Desktop Action {id}]\nName=A\nExec=a\n");
+    }
+    let actions = with(&text)?.actions;
+    let found: Vec<_> = actions.iter().map(|action| &action.id).collect();
+    assert_eq!(found, ids.iter().take(MAX_ACTIONS).collect::<Vec<_>>());
+    Ok(())
+}
+
 #[test]
 fn the_first_named_desktop_decides() -> Result<(), EntryError> {
     for (lines, desktop, expected) in [

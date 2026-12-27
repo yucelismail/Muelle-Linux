@@ -59,7 +59,7 @@ use crate::{
     activation::{Activation, WithToken},
     anchor::Anchor,
     blur::{Blur, Effect, rounded},
-    canvas::{Area, Canvas, Draw, Lifts, Placed, placed, raised},
+    canvas::{Area, Canvas, Draw, DrawAway, Lifts, Placed, placed, raised},
     frames::{Frames, Motion},
     geometry::{Geometry, Hiding, Placement, SHADOW_ROOM, oriented},
     hide::{Hide, Rest, slid, slide_pixels},
@@ -144,6 +144,7 @@ pub struct Options {
     /// anew when one of them turns out to be on another output.
     pub items_by_output: bool,
     pub draw: Draw,
+    pub draw_away: DrawAway,
     pub labels: Box<dyn Labels>,
     pub windows: FollowWindows,
     pub click: OnClick,
@@ -1875,8 +1876,13 @@ impl Shell {
             lifts.as_deref().unwrap_or_default(),
             dock.geometry.bounce() * factor,
         );
+        let icon_sides = (
+            (sides.0 * factor).round().max(1.0) as u32,
+            (sides.1 * factor).ceil() as u32,
+        );
         let radius = if away {
             pixels.fill(0);
+            (options.draw_away)(icon_sides, drawn.scale.factor());
             None
         } else {
             (options.draw)(Canvas {
@@ -1887,10 +1893,7 @@ impl Shell {
                 bar,
                 items: &items,
                 raised: &raised,
-                icon_sides: (
-                    (sides.0 * factor).round().max(1.0) as u32,
-                    (sides.1 * factor).ceil() as u32,
-                ),
+                icon_sides,
                 edge: dock.placement.edge,
                 scale: drawn.scale.factor(),
                 order: capabilities.pixels.order(),

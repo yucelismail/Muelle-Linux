@@ -345,10 +345,11 @@ impl Gallery {
 
     /// Lets go of the sizes no dock was drawn with in this turn. Called a while
     /// after it began, because a drawing may have to wait; when another one has
-    /// begun since, it is too early again. Returns whether it was not.
+    /// begun since, it is too early again. Returns whether it was not. If none
+    /// was drawn at all, they are still to come, and all sizes stay.
     pub fn forget_unused(&mut self, turn: u64) -> bool {
         let rests = self.is_idle() && self.turn == turn;
-        if rests {
+        if rests && self.sets.iter().any(|set| set.turn == turn) {
             self.sets.retain(|set| set.turn == turn);
         }
         rests
@@ -412,7 +413,7 @@ impl Gallery {
     pub fn finish(&mut self) {
         self.stop();
         if let Some(running) = self.running.take() {
-            let _ = running.thread.join();
+            helper::end(running.thread, "icons", self.log);
         }
     }
 }

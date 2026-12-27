@@ -17,6 +17,7 @@ use super::{
     Text,
     process::{Failure, TRIES},
 };
+use crate::helper;
 
 /// One for each scale in use; more only after screens have changed.
 const KEPT: usize = 4;
@@ -150,9 +151,10 @@ impl Store {
     }
 
     /// Lets go of the scales no dock was drawn at in this turn, unless another
-    /// one has begun: the names of new apps would be drawn for them, too.
+    /// one has begun: the names of new apps would be drawn for them, too. As
+    /// with the icons all stay if no dock was drawn.
     pub fn forget_unused(&mut self, turn: u64) {
-        if self.turn == turn {
+        if self.turn == turn && self.sets.iter().any(|set| set.turn == turn) {
             self.sets.retain(|set| set.turn == turn);
         }
     }
@@ -272,7 +274,7 @@ impl Store {
     pub fn finish(&mut self) {
         if let Some(running) = self.running.take() {
             running.stop.store(true, Ordering::Relaxed);
-            let _ = running.thread.join();
+            helper::end(running.thread, "labels", self.log);
         }
     }
 }
@@ -511,6 +513,18 @@ mod tests {
         assert_eq!(widths(&store, 240), [Some(240)]);
         store.start_next();
         assert!(store.running.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn while_no_dock_is_drawn_everything_stays() -> std::io::Result<()> {
+        let mut store = store(&["a"])?;
+        store.need(120);
+        store.start_next();
+        assert!(news(&mut store));
+        store.next_turn();
+        store.forget_unused(store.turn());
+        assert_eq!(widths(&store, 120), [Some(120)]);
         Ok(())
     }
 

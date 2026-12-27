@@ -172,6 +172,7 @@ fn show(event_loop: &mut EventLoop<'static, Shell>, signals: Signals) -> Result<
     let clicks = Rc::clone(&live);
     let owners = Rc::clone(&live);
     let (bouncing, peeking) = (Rc::clone(&live), Rc::clone(&live));
+    let hidden = Rc::clone(&live);
     let options = Options {
         every_output: config.dock_all_displays,
         placement: {
@@ -184,6 +185,9 @@ fn show(event_loop: &mut EventLoop<'static, Shell>, signals: Signals) -> Result<
         } else {
             drawing(appearance, desktop, Rc::clone(&live))
         },
+        draw_away: Box::new(move |sides, scale| {
+            hidden.need((sides.0 as usize, sides.1 as usize), scale);
+        }),
         labels: Box::new(labels),
         windows: Box::new(move |windows, news| {
             if news.first {
@@ -223,9 +227,10 @@ fn show(event_loop: &mut EventLoop<'static, Shell>, signals: Signals) -> Result<
         lamp.end();
     }
     // The event loop keeps it, so its end would not come by itself.
+    // First what saves the settings: nothing may keep it from that.
+    worker.worker.borrow_mut().finish();
     gallery.borrow_mut().finish();
     store.borrow_mut().finish();
-    worker.worker.borrow_mut().finish();
     Ok(result?)
 }
 
@@ -264,6 +269,19 @@ struct Live {
 }
 
 impl Live {
+    /// A dock is drawn with icons of these sizes and at this scale, or will be
+    /// once it is no longer hidden.
+    fn need(&self, sides: Sides, scale: f64) {
+        let mut gallery = self.gallery.borrow_mut();
+        gallery.need(sides);
+        let mut store = self.store.borrow_mut();
+        store.need((scale * 120.0).round() as u32);
+        // Otherwise it starts when the last icon is there.
+        if gallery.is_idle() {
+            store.start_next();
+        }
+    }
+
     /// Lets go of what the docks no longer show, once all of them have been
     /// drawn. Until then an earlier call must not.
     fn tidy_later(self: &Rc<Self>) {
@@ -406,16 +424,18 @@ impl Live {
         apps.lifts(output, |app| bounces.lift(app, output, now))
     }
 
-    /// Tells the windows that count in the dock on this output, with their apps.
+    /// Tells the windows that count in the dock on this output, with the items
+    /// they belong to.
     fn windows_in(
         &self,
         windows: &Windows,
         output: Option<&str>,
         tell: &mut dyn FnMut(&str, WindowId),
     ) {
-        for (app, number) in self.apps.borrow().windows_in(output) {
+        let apps = self.apps.borrow();
+        for (app, number) in apps.windows_in(output) {
             if let Some(id) = windows.numbered(number) {
-                tell(app, id);
+                tell(apps.item_of(app), id);
             }
         }
     }
@@ -441,7 +461,10 @@ impl Live {
         if numbers.is_empty() {
             // It may be open: then a second one is not what the user wants.
             // Nor is it when the first one is still to show its window.
-            let wait = !apps.knows_windows(now) || self.launches.borrow_mut().has(&click.key, now);
+            let is_open = apps.all_windows_of(&click.key).next().is_some();
+            let mut launches = self.launches.borrow_mut();
+            let wait = !apps.knows_windows(now) || launches.has(&click.key, is_open, now);
+            drop(launches);
             drop(apps);
             return if wait {
                 None
@@ -570,11 +593,12 @@ impl Live {
             return None;
         };
         let window = windows.iter().map(|(id, _)| id.number()).max();
+        let running = apps.window_after(key, 0).is_some();
         let number = self
             .launches
             .borrow_mut()
-            .begin(key, window.unwrap_or(0), now);
-        let (output, running) = (click.output.as_deref(), apps.window_after(key, 0).is_some());
+            .begin(key, window.unwrap_or(0), running, now);
+        let output = click.output.as_deref();
         let mut bounces = self.bounces.borrow_mut();
         bounces.launch(key, output, running, now);
         drop(bounces);
@@ -965,19 +989,13 @@ fn drawing(appearance: Appearance, desktop: Rc<Desktop>, live: Rc<Live>) -> Draw
         };
         let sides = canvas.icon_sides;
         let sides = (sides.0 as usize, sides.1 as usize);
-        let mut gallery = live.gallery.borrow_mut();
+        live.need(sides, canvas.scale);
+        let gallery = live.gallery.borrow();
         if cfg!(feature = "frame-times") && gallery.is_empty() {
             // As expensive to draw as icons, where there are none.
             trials.retain(|trial| trial.is_for(sides.0, sides.1));
             let trial = || Picture::trial(sides.0, sides.1);
             trials.resize_with(canvas.items.len(), trial);
-        }
-        gallery.need(sides);
-        let mut store = live.store.borrow_mut();
-        store.need((canvas.scale * 120.0).round() as u32);
-        // Otherwise it starts when the last icon is there.
-        if gallery.is_idle() {
-            store.start_next();
         }
         let apps = live.apps.borrow();
         let slots = apps.list(canvas.output);

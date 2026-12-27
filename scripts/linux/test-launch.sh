@@ -39,9 +39,13 @@ cat >"$PROGRAM" <<APP
 printf '%s in %s,' "\$1" "\$PWD" >"$WORK/line.\$\$"
 printf ' <%s>' "\${@:2}" >>"$WORK/line.\$\$"
 echo " token:\${XDG_ACTIVATION_TOKEN:+yes} old:\${DESKTOP_STARTUP_ID:+yes}" >>"$WORK/line.\$\$"
+# Before the start is counted: the test goes on as soon as it is.
+single=
+[[ ! -e "$WORK/single" ]] || single=yes
 cat "$WORK/line.\$\$" >>"$STARTS"
 count=\$(wc -l <"$STARTS")
 sleep "\$(cat "$WORK/delay")"
+[[ -z \$single ]] || exit 0
 exec "$CLIENT" "\$1" "\$1\$count"
 APP
 chmod +x "$PROGRAM"
@@ -190,6 +194,42 @@ expect "red$((before + 1))" names
 nothing_open
 click red
 expect "red$((before + 2))" names
+nothing_open
+
+if [[ $KIND == kwin ]]; then
+  begin "an app that is open on another desktop starts once here, too"
+  desktop() { # index
+    script "workspace.currentDesktop = workspace.desktops[$1];"
+    expect "$1" print "workspace.desktops.indexOf(workspace.currentDesktop)"
+  }
+  script "workspace.createDesktop(1, 'two');"
+  expect 2 print "workspace.desktops.length"
+  before=$(starts)
+  click red
+  expect "red$((before + 1))" names
+  desktop 1
+  echo 1.5 >"$WORK/delay"
+  click red
+  expect $((before + 2)) starts
+  click red
+  expect "red$((before + 1)) red$((before + 2))" names
+  stays_at $((before + 2))
+  echo 0 >"$WORK/delay"
+  desktop 0
+  nothing_open
+fi
+
+begin "and at once if it was asked for one more window, and opened none"
+before=$(starts)
+click red
+expect "red$((before + 1))" names
+touch "$WORK/single"
+click red middle-
+expect $((before + 2)) starts
+rm "$WORK/single"
+nothing_open
+click red
+expect "red$((before + 3))" names
 nothing_open
 
 # KWin would minimize the window. Sway cannot, so there this only sees that

@@ -67,6 +67,10 @@ pub struct Canvas<'a> {
 /// is behind it is to be blurred, which takes `Canvas::blur`.
 pub type Draw = Box<dyn FnMut(Canvas<'_>) -> Option<f32>>;
 
+/// Told instead of `Draw` while a dock is hidden, with its `icon_sides` and its
+/// `scale`: it comes back with these.
+pub type DrawAway = Box<dyn FnMut((u32, u32), f64)>;
+
 /// How high each item of the dock on this output is at this time, from 0 to 1
 /// for the top of a bounce. `None` if none of them bounces: then, and only
 /// then, no frame follows. Asked after each round of events and for each frame.

@@ -165,6 +165,7 @@ mod linux {
                 canvas.pixels.fill(0xFF);
                 None
             }),
+            draw_away: Box::new(|_, _| {}),
             labels: Box::new(NoLabels),
             windows: Box::new(tell),
             menus: Box::new(NoMenus),

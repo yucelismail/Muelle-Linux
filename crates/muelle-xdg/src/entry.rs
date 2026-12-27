@@ -23,6 +23,8 @@ use crate::{
 
 /// The largest entries in use are about 30 KB, almost all of it translations.
 const MAX_BYTES: u64 = 1024 * 1024;
+/// Apps have a handful. Each may take a look into several catalogs.
+const MAX_ACTIONS: usize = 64;
 const MAIN_GROUP: &str = "Desktop Entry";
 const ACTION_PREFIX: &str = "Desktop Action ";
 /// Which gettext catalog has the texts that the entry itself does not
@@ -199,7 +201,7 @@ impl DesktopEntry {
 }
 
 /// Only the actions named in `Actions` count, in that order. One without a
-/// required key is left out.
+/// required key is left out, and so is what follows after the first few.
 fn actions(
     groups: &HashMap<&str, Group<'_>>,
     main: &Group<'_>,
@@ -208,7 +210,8 @@ fn actions(
 ) -> Vec<DesktopAction> {
     let mut actions = Vec::new();
     let mut seen = HashSet::new();
-    for id in main.list("Actions").unwrap_or_default() {
+    let listed = main.list("Actions").unwrap_or_default();
+    for id in listed.into_iter().take(MAX_ACTIONS) {
         if !seen.insert(id.clone()) {
             continue;
         }
