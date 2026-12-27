@@ -73,6 +73,7 @@ fn main() -> std::process::ExitCode {
     if draws_labels {
         return label::process::draw(arguments);
     }
+    memory::keep_little();
     // Before the first log line: it starts a thread, and a signal that some
     // thread does not block would end the process there, without cleanup.
     let signals = match Signals::new(&[Signal::SIGTERM, Signal::SIGINT, Signal::SIGHUP]) {

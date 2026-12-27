@@ -1,7 +1,7 @@
 //! Puts the settings, the signals and the compositor together.
 
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, LazyCell, RefCell},
     env,
     os::fd::OwnedFd,
     rc::Rc,
@@ -24,7 +24,7 @@ use muelle_wayland::{
     LabelCanvas, Labels, MenuCanvas, MenuDrawn, MenuLayout, MenuPlace, Menus, Options, Peek,
     PixelOrder, Placement, Shell, WindowId, Windows, WithToken,
 };
-use muelle_xdg::{BaseDirs, IconDirs, Locale};
+use muelle_xdg::{BaseDirs, IconDirs, Locale, applications::Finder};
 
 use crate::{
     apps::{Apps, Open, Slot},
@@ -637,7 +637,8 @@ fn failed(launches: &RefCell<Launches>, bounces: &RefCell<Bounces>, number: u64)
 fn apps(config: &Config, dirs: &BaseDirs) -> Apps {
     let locale = Locale::from_env();
     let path = env::var_os("PATH").unwrap_or_default();
-    let find = |id: &str| muelle_xdg::applications::find(dirs, &locale, id);
+    let finder = LazyCell::new(|| Finder::new(dirs, &locale));
+    let find = |id: &str| finder.find(id);
     let apps = Apps::new(config, &path, find);
     let hidden = apps.hidden().join(", ");
     if !hidden.is_empty() {
@@ -927,6 +928,7 @@ impl Menus for AppMenus {
         self.open = None;
         // Titles are only kept for as long as they are seen.
         self.live.store.borrow_mut().set_titles(0, Vec::new());
+        self.live.tidy_later();
     }
 }
 

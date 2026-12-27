@@ -49,6 +49,14 @@ impl Icon {
         }
     }
 
+    /// `at` for two sizes.
+    pub fn both(&self, sides: [usize; 2]) -> [Vec<Pixel>; 2] {
+        match self {
+            Self::Raster(bitmap) => bitmap.both(sides),
+            Self::Vector(_) => sides.map(|side| self.at(side)),
+        }
+    }
+
     /// The picture with this many pixels on each side, premultiplied.
     pub fn at(&self, side: usize) -> Vec<Pixel> {
         match self {

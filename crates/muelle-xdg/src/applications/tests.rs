@@ -36,7 +36,9 @@ impl Scratch {
 
     /// The name of the application with this ID.
     fn find(&self, id: &str) -> Option<String> {
-        find(&self.dirs(), &Locale::default(), id).map(|entry| entry.name)
+        Finder::new(&self.dirs(), &Locale::default())
+            .find(id)
+            .map(|entry| entry.name)
     }
 
     /// The ID and name of everything installed.
@@ -285,7 +287,7 @@ fn names_come_from_the_catalog_that_the_entry_names() -> io::Result<()> {
         ("missing", "Files", "New Window"),
     ] {
         let id = format!("{id}.desktop");
-        let entry = find(&scratch.dirs(), &turkish, &id);
+        let entry = Finder::new(&scratch.dirs(), &turkish).find(&id);
         let texts = entry
             .as_ref()
             .map(|entry| (&*entry.name, &*entry.actions[0].name));
@@ -293,7 +295,7 @@ fn names_come_from_the_catalog_that_the_entry_names() -> io::Result<()> {
         assert_eq!(all.get(&id), entry.as_ref());
     }
     for other in ["C", "en_US.UTF-8", "de_DE.UTF-8"] {
-        let entry = find(&scratch.dirs(), &locale(other), "ubuntu.desktop");
+        let entry = Finder::new(&scratch.dirs(), &locale(other)).find("ubuntu.desktop");
         assert_eq!(entry.map(|entry| entry.name).as_deref(), Some("Files"));
     }
     Ok(())

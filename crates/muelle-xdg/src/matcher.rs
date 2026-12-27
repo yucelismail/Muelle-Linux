@@ -14,6 +14,7 @@ use std::{
     collections::{BTreeMap, HashMap},
     ffi::OsStr,
     path::Path,
+    sync::Arc,
 };
 
 use crate::DesktopEntry;
@@ -140,7 +141,7 @@ pub struct Match<'a> {
 #[derive(Debug, Default)]
 pub struct AppMatcher {
     /// ID without `.desktop` → ID.
-    ids: HashMap<String, String>,
+    ids: HashMap<Box<str>, Arc<str>>,
     wm_classes: Index,
     /// Loose form of the last part of reverse-DNS IDs.
     short_ids: Index,
@@ -166,12 +167,13 @@ impl AppMatcher {
     pub fn new(entries: &BTreeMap<String, DesktopEntry>) -> Self {
         let mut matcher = Self::default();
         for (id, entry) in entries {
+            let id: &Arc<str> = &id.as_str().into();
             let candidate = Candidate {
                 id,
                 shown: !entry.no_display,
             };
             let stem = id.strip_suffix(".desktop").unwrap_or(id);
-            matcher.ids.insert(stem.to_owned(), id.clone());
+            matcher.ids.insert(stem.into(), Arc::clone(id));
             matcher.loose.add(loose(stem), candidate);
             if let Some(class) = &entry.startup_wm_class {
                 matcher.wm_classes.add(class.clone(), candidate);
@@ -323,7 +325,7 @@ impl AppMatcher {
     /// The program, then the command line: any Wine `.exe` in it, and the
     /// first argument that is neither an option nor a launcher, such as an
     /// interpreter's script.
-    fn find_process(&self, window: Window<'_>) -> Option<&String> {
+    fn find_process(&self, window: Window<'_>) -> Option<&Arc<str>> {
         let exe = window
             .exe
             .and_then(Path::file_name)
@@ -360,7 +362,7 @@ impl AppMatcher {
         None
     }
 
-    fn program(&self, name: &str) -> Option<&String> {
+    fn program(&self, name: &str) -> Option<&Arc<str>> {
         let key = program_key(name);
         self.programs
             .get(&key)
@@ -368,34 +370,36 @@ impl AppMatcher {
     }
 }
 
-fn found(id: Option<&String>, rule: Rule) -> Option<Match<'_>> {
+fn found(id: Option<&Arc<str>>, rule: Rule) -> Option<Match<'_>> {
     id.map(|id| Match { id, rule })
 }
 
 #[derive(Debug, Clone, Copy)]
 struct Candidate<'a> {
-    id: &'a str,
+    id: &'a Arc<str>,
     /// Not `NoDisplay`.
     shown: bool,
 }
 
 /// The applications that claim each name.
 #[derive(Debug, Default)]
-struct Index(HashMap<String, Vec<(String, bool)>>);
+struct Index(HashMap<Box<str>, Vec<(Arc<str>, bool)>>);
 
 impl Index {
     fn add(&mut self, key: String, candidate: Candidate<'_>) {
         if key.is_empty() {
             return;
         }
-        let claims = self.0.entry(key).or_default();
+        let claims = self.0.entry(key.into()).or_default();
         if !claims.iter().any(|(id, _)| id == candidate.id) {
-            claims.push((candidate.id.to_owned(), candidate.shown));
+            // Nearly every name has one, and a list starts with room for four.
+            claims.reserve_exact(1);
+            claims.push((Arc::clone(candidate.id), candidate.shown));
         }
     }
 
     /// The only claim, or the only one shown in menus.
-    fn get(&self, key: &str) -> Option<&String> {
+    fn get(&self, key: &str) -> Option<&Arc<str>> {
         match self.0.get(key)?.as_slice() {
             [(id, _)] => Some(id),
             claims => {

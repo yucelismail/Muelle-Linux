@@ -336,6 +336,42 @@ fn no_color_is_stronger_than_its_alpha() {
 }
 
 #[test]
+fn two_sizes_are_the_same_as_each_by_itself() {
+    let noise = |x: usize, y: usize| [(x * 37 + y * 11) as u8, (x * y) as u8, (y * 91) as u8, 255];
+    for (width, height) in [(1, 1), (64, 64), (100, 38), (151, 151), (300, 257)] {
+        let picture = bitmap(width, height, noise);
+        for sides in [[48, 77], [77, 48], [24, 24], [9, 200], [1, 2]] {
+            let expected = sides.map(|side| picture.fitted(side));
+            assert_eq!(picture.both(sides), expected, "{width} {height} {sides:?}");
+        }
+    }
+}
+
+#[test]
+fn half_an_even_size_is_the_mean_of_four() {
+    let level = |side: usize| Level {
+        side,
+        pixels: (0..side * side)
+            .map(|at| (at as u32).wrapping_mul(2_654_435_761).to_le_bytes())
+            .collect(),
+    };
+    for side in [2, 6, 64] {
+        let whole = level(side);
+        let half = whole.halved();
+        assert_eq!((half.side, half.pixels.len()), (side / 2, side * side / 4));
+        for (index, pixel) in half.pixels.iter().enumerate() {
+            let (x, y) = (index % half.side * 2, index / half.side * 2);
+            for (part, &mean) in pixel.iter().enumerate() {
+                let from = |x: usize, y: usize| u32::from(whole.pixels[y * side + x][part]);
+                let sum = from(x, y) + from(x + 1, y) + from(x, y + 1) + from(x + 1, y + 1);
+                assert_eq!(u32::from(mean), (sum + 2) / 4, "{side} {index}");
+            }
+        }
+    }
+    assert_eq!(level(1).halved().side, 0);
+}
+
+#[test]
 fn nothing_can_be_fitted() {
     assert_eq!(bitmap(0, 0, |_, _| [9; 4]).fitted(2), [[0; 4]; 4]);
     assert!(bitmap(3, 3, |_, _| [9; 4]).fitted(0).is_empty());

@@ -23,6 +23,23 @@ impl Bitmap {
     /// The whole picture in the middle of a square with `side` pixels on each
     /// side, as large as it fits.
     pub fn fitted(&self, side: usize) -> Vec<Pixel> {
+        self.square().scaled(side).pixels
+    }
+
+    /// `fitted` for two sizes, with the halves that both need made once.
+    pub fn both(&self, [first, second]: [usize; 2]) -> [Vec<Pixel>; 2] {
+        let larger = first.max(second).max(1);
+        let mut level = self.square();
+        while level.side / 2 >= larger {
+            level = level.halved();
+        }
+        [
+            level.clone().scaled(first).pixels,
+            level.scaled(second).pixels,
+        ]
+    }
+
+    fn square(&self) -> Level {
         let longer = self.width.max(self.height);
         let mut square = vec![[0; 4]; longer * longer];
         let (left, top) = ((longer - self.width) / 2, (longer - self.height) / 2);
@@ -32,11 +49,10 @@ impl Bitmap {
                 line[left..][..self.width].copy_from_slice(from);
             }
         }
-        let level = Level {
+        Level {
             side: longer,
             pixels: square,
-        };
-        level.scaled(side).pixels
+        }
     }
 }
 
@@ -51,6 +67,21 @@ impl Level {
     /// Half the size, rounded down; each pixel is the mean of what it covers.
     fn halved(&self) -> Self {
         let side = self.side / 2;
+        if side > 0 && self.side.is_multiple_of(2) {
+            // The same as below, where each part is then a whole pixel.
+            let mut pixels = Vec::with_capacity(side * side);
+            for lines in self.pixels.chunks_exact(self.side * 2) {
+                let (upper, lower) = lines.split_at(self.side);
+                let pairs = upper.as_chunks::<2>().0.iter().zip(lower.as_chunks().0);
+                pixels.extend(pairs.map(|([a, b], [c, d])| -> Pixel {
+                    std::array::from_fn(|part| {
+                        let sum: u16 = [a, b, c, d].iter().map(|from| u16::from(from[part])).sum();
+                        ((sum + 2) / 4) as u8
+                    })
+                }));
+            }
+            return Self { side, pixels };
+        }
         // Of an odd size it covers a little more than two in each direction:
         // parts of three, in units of which it covers `self.side`.
         let odd = self.side % 2;
