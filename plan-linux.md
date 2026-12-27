@@ -4,7 +4,7 @@
 |---|---|
 | **Document** | Plan for porting Muelle (the macOS-style dock and menu bar) to Linux |
 | **Owner** | Ismail |
-| **Plan version** | **0.3.12**, 2026-12-27 (section 0.2) |
+| **Plan version** | **0.3.13**, 2026-12-27 (section 0.2) |
 | **First written** | 2026-12-15 |
 | **Base version** | Written for Muelle 0.1.40 (Windows, commit `26c90aa`); features reviewed up to 0.1.50 and its unreleased changes on 2026-12-24 (section 9.1) |
 | **Status** | In use. Phases 0 to 2 are done, Phase 3 is in progress. What is decided is in section 0.1, what is built in section 20 |
@@ -78,6 +78,7 @@ One pull request raises it once, by its largest change, and adds a line here:
 | 0.3.10 | 2026-12-26 | The menus also open in Sway |
 | 0.3.11 | 2026-12-26 | After a first trial in a real Plasma session: menus look like those of Windows, a group shows its apps and unfolds them in a fan or a grid, and "New Window" opens one in every app that can |
 | 0.3.12 | 2026-12-27 | Items can be dragged to another place among those of their kind (section 20) |
+| 0.3.13 | 2026-12-27 | An open app is pinned by dragging it among the pinned ones, and an app dropped on another makes a group (section 20) |
 | 0.3.2 | 2026-12-25 | A click starts an app; apps start as systemd services, not scopes |
 | 0.3.1 | 2026-12-24 | In KDE a window is minimized into its icon in the dock |
 | 0.3.0 | 2026-12-24 | Phase 2 done and Phase 3 in progress; a GNOME extension accepted (D-19); D-20; the files as they are now (section 8); features of Muelle up to 0.1.50 and after; version numbers for the plan |
@@ -2017,20 +2018,21 @@ Not tried: two outputs in virtual KWin, a menu by touch, and compositors other t
 
 #### Dragging items (2026-12-27)
 
-An app or a group is picked up with the left button and gets another place in the dock. Pinned items stay among the pinned ones, and open apps among the open ones, whose order is not kept in the settings. Not there yet: pinning by dragging, making groups, and dragging out of the dock or out of a group.
+An app or a group is picked up with the left button and gets another place in the dock. An open app that is let go among the pinned ones is pinned there, up to one gap behind the last of them; among the open ones it only changes its place, which is not kept in the settings. An app that is let go on another one makes a group with it. Pinned items stay pinned wherever they are let go. Not there yet: dragging an app out of a group. Nothing is removed from the dock by dragging.
 
 - **When it starts:** more than 8 px from where the button went down; until then it is a click. From then on it never is one, also if the item is put back. Before all installed apps are known nothing can be dragged, as the lists may still be read anew; nor can an app that is pinned twice, as its two icons cannot be told apart.
 - **What is seen:** the icon follows the pointer at its full size, its place in the bar is empty, and the others move aside in 140 ms. The size of the dock stays. Magnification goes on, names are not shown.
 - **Where it can be let go:** up to 0.8 icons from the bar at its largest. Farther away the icon fades, until nothing of it is left at 2.5 icons, and the others go back. Let go there, it returns to its place and nothing is written.
 - **What ends it:** the right button, which then opens no menu; the item closing or another one coming, but not a mere dot; another scale; the output going away. A dock that hides stays until the end.
-- **Which place:** behind all items whose middle the pointer has passed, in the dock as it is going to stand, so an opened place does not move away again. Pinned apps that are not installed, and windows that only another dock shows, keep their neighbors (`apps/dock-linux/src/drag.rs`). The settings are written once, after the drop.
+- **Groups:** over the middle half of a pinned app or a group a frame shows that the dragged app would join it, as on Windows (`place_merge` in `apps/dock/src/scene.rs`); the places stay as they were last. A group joins nothing, and neither does a window without an installed app, which cannot be pinned either.
+- **Which place:** behind all items whose middle the pointer has passed, in the dock as it is going to stand, so an opened place does not move away again. An app that is put back where it was is not pinned, also where no line is between the two parts. Without a pinned item to be seen nothing can be pinned by dragging, as on Windows. Pinned apps that are not installed, and windows that only another dock shows, keep their neighbors (`apps/dock-linux/src/drag.rs`). The settings are written once, after the drop.
 - **How:** the icon is a subsurface of the dock (`crates/muelle-wayland/src/drag.rs`) that is committed together with it, so the two never show different moments. For a motion the icon only gets another position; it is drawn anew only while it fades. While the pointer stands still there are no wake-ups.
 - **In Hyprland** the parts of a subsurface that are past the right end of a layer surface are squeezed. There the icon is on a transparent layer as large as the screen (`beside.rs`), which is only there from the press to the end; labels of a dock on the left use the same one. Two popups that nobody sees tell where the dock is on the screen. Without a window that has the keyboard, Hyprland lets go of the button by itself as soon as the pointer leaves the dock: a release and a leave in the same frame. That gives up the drag.
 - **In Sway**, a mouse that is unplugged during a drag lets go of the item, as Sway then tells of a release.
 
-`scripts/linux/test-drag.sh` passes in Sway 1.11 (40 cases, at scales 1 and 1.25, half of them with the icon on a layer of its own; in CI) and in virtual KWin 6.6.7 (5 cases each at 1 and 1.25). Tried by hand in a Hyprland inside of a virtual KWin at 1 and 1.25, on three edges, with and without a window, and with a panel that came before or after the dock: the icon is under the pointer and moves with every frame of 60 Hz. The program has 7.67 MB, 0.05 MB more than before.
+`scripts/linux/test-drag.sh` passes in Sway 1.11 (54 cases, at scales 1 and 1.25, half of them with the icon on a layer of its own; in CI) and in virtual KWin 6.6.7 (6 cases each at 1 and 1.25). Before there were groups, tried by hand in a Hyprland inside of a virtual KWin at 1 and 1.25, on three edges, with and without a window, and with a panel that came before or after the dock: the icon is under the pointer and moves with every frame of 60 Hz. The program has 7.72 MB.
 
-Not tried: a real session, and a display of more than 60 Hz.
+Moving items within their part has been tried in a real Plasma session at scale 1. Not tried there yet: pinning and groups. Not tried at all: a display of more than 60 Hz.
 
 ## 21. Glossary
 

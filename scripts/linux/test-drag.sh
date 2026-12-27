@@ -42,12 +42,15 @@ start() { # more settings
   quiet_for 0.8
   stat_of_config=$(stat -c %y "$CONFIG")
 }
-# The pinned items in the settings; `|` for a separator.
+# The pinned items in the settings; `|` for a separator, and for a group its
+# apps with a `+` between them.
 pinned() {
   python3 - "$CONFIG" <<'PY'
 import json, sys
-ids = json.load(open(sys.argv[1]))["pinned"]
-print(*("|" if ":separator:" in id else id.removesuffix(".desktop") for id in ids))
+config = json.load(open(sys.argv[1]))
+name = lambda id: id.removesuffix(".desktop")
+groups = {group["id"]: "+".join(map(name, group["apps"])) for group in config.get("groups", [])}
+print(*("|" if ":separator:" in id else groups.get(id) or name(id) for id in config["pinned"]))
 PY
 }
 is_untouched() {
@@ -173,6 +176,39 @@ common() {
   [[ $before == "$(runs)" ]] || fail "the dock is busy after a drag"
   alive || fail "the dock is gone"
   stop_dock
+
+  begin "$1: an app joins the one under it, and the next one their group"
+  start
+  local three
+  three=$(width)
+  hold "$(x_of 0)" $Y "$(x_of 1)" $Y
+  is_untouched || fail "the settings are written during a drag"
+  # Given up over it, nothing has happened.
+  pointer right-press
+  expect "the right button" ended
+  pointer right-release
+  drop
+  sleep 0.4
+  is_untouched || fail "the settings are written"
+  hold "$(x_of 0)" $Y "$(x_of 1)" $Y $((W / 2)) $((H - 400))
+  drop
+  expect "let go away from the dock" ended
+  is_untouched || fail "the settings are written"
+  hold "$(x_of 0)" $Y "$(x_of 1)" $Y
+  drop
+  expect "put together" ended
+  expect "yellow+red blue" pinned
+  expect $((three - 60)) width
+  # A group only finds a place, also over the middle of an app.
+  hold $((W / 2 - 30)) $Y $((W / 2 + 44)) $Y
+  drop
+  expect "blue yellow+red" pinned
+  hold $((W / 2 - 30)) $Y $((W / 2 + 30)) $Y
+  drop
+  expect "yellow+red+blue" pinned
+  expect $((three - 120)) width
+  alive || fail "the dock is gone"
+  stop_dock
 }
 
 # With windows, in Sway.
@@ -189,7 +225,7 @@ windows_change() {
   equals "red yellow blue" pinned || fail "the order is another one"
   shows "red. yellow blue | green."
 
-  begin "$1: an open app stays among the open ones"
+  begin "$1: an open app moves among the open ones"
   tell "open yellow" "open blue"
   stop_dock
   start_dock '{"pinned": ["red.desktop"], "showRecents": false}'
@@ -201,11 +237,71 @@ windows_change() {
   hold $((W / 2 - 36)) $Y $((W / 2)) $Y $((W / 2 + 160)) $Y
   drop
   shows "red. | $two $three $one"
-  hold $((W / 2 + 96)) $Y $((W / 2)) $Y $((W / 2 - 130)) $Y
+  equals red pinned || fail "an open app is pinned"
+  # Not as far as the pinned one.
+  hold $((W / 2 + 96)) $Y $((W / 2)) $Y $((W / 2 - 50)) $Y
   drop
   shows "red. | $one $two $three"
   equals red pinned || fail "an open app is pinned"
+
+  begin "$1: among the pinned ones it is pinned"
+  hold $((W / 2 + 96)) $Y $((W / 2)) $Y $((W / 2 - 150)) $Y
+  drop
+  expect "moved to another part" ended
+  expect "${three%.} red" pinned
+  shows "$three red. | $one $two"
+  # And stays pinned over the open ones.
+  hold $((W / 2 - 96)) $Y $((W / 2)) $Y $((W / 2 + 160)) $Y
+  drop
+  expect "red ${three%.}" pinned
+  shows "red. $three | $one $two"
+
+  begin "$1: an open app joins a pinned one"
+  # Under the pointer the first icon is farther out than at rest.
+  hold $((W / 2 + 96)) $Y $((W / 2)) $Y $((W / 2 - 125)) $Y
+  drop
+  expect "red+${two%.} ${three%.}" pinned
+  # Over one that is only open it joins nothing.
+  hold $((W / 2 - 6)) $Y $((W / 2 + 66)) $Y
+  drop
+  sleep 0.4
+  equals "red+${two%.} ${three%.}" pinned || fail "something has joined: $(pinned)"
   tell "close red" "close green" "close yellow" "close blue"
+  stop_dock
+
+  begin "$1: a window without an app cannot be pinned"
+  start_dock '{"pinned": ["red.desktop", "yellow.desktop"], "showRecents": false}'
+  shows "red yellow"
+  tell "open nobody"
+  shows "red yellow | program."
+  quiet_for 0.8
+  stat_of_config=$(stat -c %y "$CONFIG")
+  hold $((W / 2 + 66)) $Y $((W / 2)) $Y $((W / 2 - 66)) $Y
+  drop
+  expect "let go in its own place" ended
+  sleep 0.4
+  shows "red yellow | program."
+  is_untouched || fail "the settings are written: $(pinned)"
+  tell "close nobody"
+  stop_dock
+
+  begin "$1: an app that is put back is not pinned where no line is"
+  tell "open blue"
+  start_dock '{"pinned": ["red.desktop", "yellow.desktop"], "showRecents": false, "separatePinned": false, "magnification": false}'
+  shows "red yellow blue."
+  quiet_for 0.8
+  stat_of_config=$(stat -c %y "$CONFIG")
+  hold "$(x_of 2)" $Y $((W / 2 + 32)) $Y "$(x_of 2)" $Y
+  drop
+  expect "let go in its own place" ended
+  is_untouched || fail "the settings are written: $(pinned)"
+  # But right behind the last one it is, though nothing else is seen.
+  hold "$(x_of 2)" $Y $((W / 2 + 32)) $Y
+  drop
+  expect "red yellow blue" pinned
+  shows "red yellow blue."
+  tell "close blue"
+  shows "red yellow blue"
   stop_dock
 }
 
@@ -232,7 +328,37 @@ in_between() {
   pointer release
   expect 1 grep -c 'menu closed' "$LOG"
 
+  begin "$1: a frame is around the one that it would join"
+  # The icon has 48 and is 5 from the frame, whose line has 2. What is dragged
+  # covers its other side.
+  local right=$((W / 2 + 24 + 4)) plain
+  # shellcheck disable=SC2329 # called by expect
+  is_framed() {
+    python3 -c '
+import sys
+red, _, blue = bytes.fromhex(sys.argv[1])
+print("yes" if blue > red + 60 else "no")' "$(color_at "$right" "$Y")"
+  }
+  pointer move $((W / 2)) 200
+  sleep 0.3
+  plain=$(color_at "$right" "$Y")
+  equals no is_framed || fail "there is a frame at rest: $plain"
+  hold "$(x_of 0)" $Y $((W / 2 - 10)) $Y
+  expect yes is_framed
+  # Farther up it finds only a place.
+  pointer move $((W / 2 - 10)) $((Y - 32))
+  expect no is_framed
+  pointer move $((W / 2 - 10)) $Y
+  expect yes is_framed
+  pointer right-press
+  pointer right-release
+  drop
+  expect "$plain" color_at "$right" "$Y"
+  shows "red yellow blue"
+
   begin "$1: a dock that moves under the pointer starts no drag"
+  local started
+  started=$(drags)
   pointer move "$(x_of 0)" $Y
   sleep 0.2
   pointer press
@@ -240,7 +366,7 @@ in_between() {
   shows "red yellow blue | green."
   pointer move $(($(x_of 0) + 1)) $Y
   sleep 0.3
-  equals 1 drags || fail "a drag has started"
+  equals "$started" drags || fail "a drag has started"
   pointer release
   tell "close green"
   stop_dock
@@ -314,6 +440,10 @@ walk(json.load(sys.stdin))'
       expect "yellow blue red" pinned
       # shellcheck disable=SC2046
       expect ff0000 color_at $(at "$EDGE" $THIRD_ICON 33)
+      # shellcheck disable=SC2046
+      hold $(at "$EDGE" $THIRD_ICON 33) $(at "$EDGE" $SECOND_ICON 33)
+      drop
+      expect "yellow blue+red" pinned
       stop_dock
     done
 

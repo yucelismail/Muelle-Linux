@@ -180,6 +180,13 @@ pub const fn attention(light: bool) -> (Color, Color) {
     }
 }
 
+/// What is in the frame around an item that another one would join, and its
+/// line (`merge_fill` and `MERGE_ACCENT` in `apps/dock/src/scene`).
+pub const fn frame(light: bool) -> (Color, Color) {
+    let fill = white(if light { 120 } else { 46 });
+    (fill, rgba(80, 150, 255, 230))
+}
+
 /// What the dock is drawn for. Unlike on Windows every theme is opaque where
 /// nothing blurs what is behind it, and with high contrast.
 pub fn look(choice: Appearance, system_light: bool, high_contrast: bool, blur: bool) -> Look {

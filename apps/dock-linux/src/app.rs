@@ -20,8 +20,8 @@ use calloop::{
 use muelle_config::{Appearance, Config, DockPosition, Look};
 use muelle_core::{frame::DockEdge, layout::Metrics, roster::is_group_id};
 use muelle_wayland::{
-    Button, Canvas, Chosen, Click, DragCanvas, DragOver, Drags, Draw, Dropped, Hiding, Item, Key,
-    LabelCanvas, Labels, MenuCanvas, MenuDrawn, MenuLayout, MenuPlace, Menus, Options, Peek,
+    Aim, Button, Canvas, Chosen, Click, DragCanvas, DragOver, Drags, Draw, Dropped, Hiding, Item,
+    Key, LabelCanvas, Labels, MenuCanvas, MenuDrawn, MenuLayout, MenuPlace, Menus, Options, Peek,
     PixelOrder, Placement, Shell, WindowId, Windows, WithToken,
 };
 use muelle_xdg::{BaseDirs, IconDirs, Locale, applications::Finder};
@@ -31,7 +31,7 @@ use crate::{
     badge,
     bounce::{self, Bounces},
     click::{self, Able, Action},
-    drag,
+    frame,
     group::{self, Member},
     icon::{
         gallery::{Gallery, Sides},
@@ -981,12 +981,8 @@ impl Drags for ItemDrags {
         self.live.apps.borrow().drags(key)
     }
 
-    fn over(&self, over: &DragOver<'_>) -> usize {
-        let apps = self.live.apps.borrow();
-        let mut slots = apps.list(over.output).iter();
-        let item = slots.position(|slot| slot.id() == Some(over.key));
-        // It is still there, or the drag would have ended.
-        item.map_or(0, |item| drag::place(&apps.kinds(over.output), over, item))
+    fn over(&self, over: &DragOver<'_>) -> Aim {
+        self.live.apps.borrow().aim(over)
     }
 
     fn draw(&mut self, canvas: DragCanvas<'_>) {
@@ -1015,8 +1011,8 @@ impl Drags for ItemDrags {
     }
 
     fn dropped(&mut self, windows: &Windows, dropped: Dropped<'_>) -> bool {
-        let Dropped { output, key, to } = dropped;
-        self.live.apps.borrow_mut().move_to(output, key, to);
+        let Dropped { output, key, aim } = dropped;
+        self.live.apps.borrow_mut().drop_at(output, key, aim);
         self.live.follow(windows)
     }
 }
@@ -1076,6 +1072,9 @@ fn drawing(appearance: Appearance, desktop: Rc<Desktop>, live: Rc<Live>) -> Draw
                     y: place.y,
                     side: place.width,
                 };
+                if canvas.onto == Some(index) {
+                    frame::draw(&mut target, place, scene.scale, look.light);
+                }
                 let picture = tiles
                     .icon(slot, sides, look, &gallery)
                     .or_else(|| trials.get(index))
@@ -1435,6 +1434,7 @@ mod tests {
             items: &[],
             raised: &[],
             absent: None,
+            onto: None,
             icon_sides: (48, 77),
             edge: DockEdge::Bottom,
             scale: 1.0,

@@ -29,6 +29,10 @@ pub struct Area {
     pub height: u32,
 }
 
+/// How much larger than an icon, at each end, the frame around it may be. In
+/// parts of its side.
+pub const AROUND: f32 = 0.1;
+
 /// The bytes of a pixel in memory. Colors are premultiplied.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PixelOrder {
@@ -57,6 +61,9 @@ pub struct Canvas<'a> {
     /// The item that is dragged, whose place is empty. The others are not in
     /// their order meanwhile.
     pub absent: Option<usize>,
+    /// The item that the dragged one would be put together with. What is drawn
+    /// around it may go beyond it by `AROUND` of its side.
+    pub onto: Option<usize>,
     /// Side of an icon at rest, and at its largest.
     pub icon_sides: (u32, u32),
     pub edge: DockEdge,

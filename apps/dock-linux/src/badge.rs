@@ -63,7 +63,12 @@ pub fn draw(target: &mut Target<'_>, icon: Place, scale: f32, light: bool) {
 }
 
 /// Lays a color over a premultiplied pixel, as far as it covers it.
-fn blend(pixel: &mut [u8; 4], Color([red, green, blue, alpha]): Color, cover: f32, order: Order) {
+pub fn blend(
+    pixel: &mut [u8; 4],
+    Color([red, green, blue, alpha]): Color,
+    cover: f32,
+    order: Order,
+) {
     let part = f32::from(alpha) / 255.0 * cover;
     let color = match order {
         Order::Rgba => [red, green, blue, 0xFF],

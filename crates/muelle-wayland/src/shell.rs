@@ -57,7 +57,7 @@ use crate::{
     anchor::Anchor,
     beside::{self, Beside},
     blur::{Blur, Effect, rounded},
-    canvas::{Area, Canvas, Draw, DrawAway, Lifts, Placed, placed, raised},
+    canvas::{AROUND, Area, Canvas, Draw, DrawAway, Lifts, Placed, placed, raised},
     drag::{self, Aside, Drag, Drags, Leaving},
     frames::{Frames, Motion},
     geometry::{Geometry, Hiding, Placement, SHADOW_ROOM, oriented},
@@ -2096,6 +2096,7 @@ impl Shell {
             (sides.0 * factor).round().max(1.0) as u32,
             (sides.1 * factor).ceil() as u32,
         );
+        let onto = drawn.aside.and_then(|aside| aside.onto);
         let radius = if away {
             pixels.fill(0);
             (options.draw_away)(icon_sides, drawn.scale.factor());
@@ -2110,6 +2111,7 @@ impl Shell {
                 items: &items,
                 raised: &raised,
                 absent: drawn.aside.map(|aside| aside.item),
+                onto,
                 icon_sides,
                 edge: dock.placement.edge,
                 scale: drawn.scale.factor(),
@@ -2165,7 +2167,9 @@ impl Shell {
             width: columns,
             height: rows,
         };
-        let painted = painted(bar, &raised, drawn.scale, whole);
+        let mut seen = raised;
+        seen.extend(onto.and_then(|index| seen.get(index).copied().map(framed)));
+        let painted = painted(bar, &seen, drawn.scale, whole);
         let damage = match &dock.drawn {
             Some(last) if last.is_like(&drawn) && (last.shift, drawn.shift) == (0, 0) => {
                 joined(painted, dock.painted)
@@ -2345,6 +2349,18 @@ fn painted(bar: Area, items: &[Rect], scale: Scale, whole: Area) -> Area {
         y: top,
         width: right.min(whole.width) - left,
         height: bottom.min(whole.height) - top,
+    }
+}
+
+/// An item with the frame around it.
+fn framed(item: Rect) -> Rect {
+    // The frame is on whole pixels.
+    let by = item.width * AROUND + 1.0;
+    Rect {
+        x: item.x - by,
+        y: item.y - by,
+        width: item.width + 2.0 * by,
+        height: item.height + 2.0 * by,
     }
 }
 
