@@ -3,6 +3,8 @@
 
 #[path = "gfx/backdrop.rs"]
 mod backdrop;
+#[path = "gfx/caption.rs"]
+pub(crate) mod caption;
 #[path = "gfx/fitness.rs"]
 pub(crate) mod fitness;
 #[path = "gfx/media.rs"]

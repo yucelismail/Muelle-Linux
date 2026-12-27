@@ -47,6 +47,8 @@ pub enum SettingsPage {
     /// The phrases, on the menu bar page or among the Dock's cards.
     MenuBar,
     Dock,
+    /// The date on the desktop.
+    Desktop,
 }
 const MAX_REQUEST_BYTES: u64 = 4 * 1024 * 1024;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -133,6 +135,9 @@ impl Action {
                     }
                     SettingsPage::Dock => {
                         command.args(["--section", "dock"]);
+                    }
+                    SettingsPage::Desktop => {
+                        command.args(["--section", "desktop"]);
                     }
                 }
                 let child = command.spawn()?;

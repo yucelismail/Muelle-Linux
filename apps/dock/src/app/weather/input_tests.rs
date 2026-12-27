@@ -116,6 +116,7 @@ fn mount(app: &mut App, edge: DockEdge) -> Result<(POINT, POINT)> {
         hover_zone: zone,
         edge_zone: zone,
         slide_distance: layout.height + 40.0,
+        depth: 0,
         layout,
     });
     // No native network subscription or location: this replay only needs input.

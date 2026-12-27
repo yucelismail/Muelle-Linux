@@ -505,10 +505,11 @@ impl App {
         );
         let frame = DockFrame::new(edge, (dock_x, dock_y), dock.height);
         // A hidden dock leaves the whole screen to maximized windows.
+        let depth = (dock.height + margin + px(key.window_gap as f32)) as i32;
         let strip = if self.config.hides_automatically() {
             0
         } else {
-            (dock.height + margin + px(key.window_gap as f32)) as i32
+            depth
         };
         // The resting dock's box on screen: across the edge it is as deep as
         // the layout is tall.
@@ -701,6 +702,7 @@ impl App {
                 },
             },
             slide_distance: dock.height + margin + room,
+            depth,
             places: Default::default(),
             sizes,
             layout: dock,
@@ -732,6 +734,7 @@ impl App {
             appbar.reserve(side, reservation, strip);
         }
         self.sync_dock_mirrors(screen)?;
+        self.sync_desktop_icons();
         self.sync_desktop_corner();
         Ok(())
     }

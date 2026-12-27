@@ -310,6 +310,8 @@ pub fn run() -> Result<()> {
             edge_free: false,
             fullscreen: false,
             behind_lock_screen: false,
+            bar_behind_lock_screen: false,
+            desktop_date: None,
             smart_hidden: false,
             peek_until: None,
             moving_since: None,
@@ -725,7 +727,9 @@ impl App {
     /// menu bar, which talks to Explorer and can wait on it at sign-in.
     pub(super) fn start_menu_bar(&mut self) -> Result<()> {
         let started = Instant::now();
+        self.bar_behind_lock_screen = tracker::foreground_is_lock_screen();
         self.apply_menu_bar_setting();
+        self.sync_desktop_date();
         self.watch_win_key();
         // A dock that ended without exiting may have left Start's window on
         // another display.

@@ -8,6 +8,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 #[cfg(windows)]
+mod desktop_date;
+#[cfg(windows)]
 mod diagnostics;
 #[cfg(windows)]
 mod mascot_gallery;
@@ -574,6 +576,9 @@ fn main() {
             pick_clock_target,
             pick_menu_icon,
             menu_icon_preview,
+            desktop_date::desktop_date_preview,
+            desktop_date::pick_date_font,
+            desktop_date::date_fonts,
             mascot_maker::mascot_makers,
             mascot_maker::create_mascot,
             mascot_maker::cancel_mascot,

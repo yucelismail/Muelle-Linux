@@ -290,7 +290,21 @@ enum Action {
     SystemMonitor,
     /// The user's phrase: the menu to choose another.
     Quote,
+    /// The weather: its forecast.
+    Weather,
 }
+
+/// The weather as the bar shows it, read by the Dock.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BarWeather {
+    pub degrees: String,
+    pub glyph: crate::gfx::WeatherGlyph,
+    /// The sky in words and the place, on hover.
+    pub tip: String,
+}
+
+/// What a `BarWeather` was made from.
+pub type WeatherKey = (u64, Language, muelle_config::WeatherTemperatureUnit);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MenuBarWidgets {
@@ -394,6 +408,7 @@ struct Look {
     accessories: [Option<AccessoryReading>; 3],
     /// The system monitor's lines (see `MenuBar::monitor_lines`) while on.
     monitor: Option<[String; 4]>,
+    weather: Option<BarWeather>,
     language: Language,
     screen: RECT,
     scale: f32,
@@ -995,6 +1010,7 @@ pub struct MenuBar {
     /// The system monitor's counters, only while it samples (issue #64).
     monitor: Option<muelle_shell::monitor::Sampler>,
     monitor_reading: muelle_shell::monitor::Reading,
+    weather: Option<(WeatherKey, BarWeather)>,
     /// Widest each monitor column has been at this scale: digits changing
     /// width must not shift the rest of the bar every two seconds.
     monitor_widths: (f32, [f32; 2]),

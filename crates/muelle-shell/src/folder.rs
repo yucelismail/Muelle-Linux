@@ -349,6 +349,14 @@ pub fn pick_image(owner: isize, images: &str) -> Option<String> {
     pick_with(owner, None, Pick::Image { images })
 }
 
+/// Asks for a font file; `fonts` names that file type. `None` if cancelled.
+///
+/// Initializes COM on the calling thread for the duration of the call.
+#[must_use]
+pub fn pick_font(owner: isize, fonts: &str) -> Option<String> {
+    pick_with(owner, None, Pick::Font { fonts })
+}
+
 /// What the standard dialog asks for.
 #[derive(Clone, Copy)]
 enum Pick<'a> {
@@ -360,6 +368,9 @@ enum Pick<'a> {
     },
     Image {
         images: &'a str,
+    },
+    Font {
+        fonts: &'a str,
     },
 }
 
@@ -384,7 +395,7 @@ fn start_folder(initial: &str, kind: Pick<'_>) -> Option<String> {
             .filter(|parent| parent.is_absolute())
             .map(|parent| parent.to_string_lossy().into_owned()),
         // Opens wherever Windows last picked one.
-        Pick::Image { .. } => None,
+        Pick::Image { .. } | Pick::Font { .. } => None,
     }
 }
 
@@ -422,6 +433,14 @@ fn pick_in_apartment(
                 dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
                     pszName: PCWSTR(images.as_ptr()),
                     pszSpec: w!("*.png;*.ico;*.jpg;*.jpeg;*.bmp"),
+                }])?;
+            }
+            Pick::Font { fonts } => {
+                dialog.SetOptions(options | FOS_FILEMUSTEXIST)?;
+                let fonts = HSTRING::from(fonts);
+                dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
+                    pszName: PCWSTR(fonts.as_ptr()),
+                    pszSpec: w!("*.ttf;*.otf;*.woff;*.woff2"),
                 }])?;
             }
         }

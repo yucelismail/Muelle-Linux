@@ -90,4 +90,5 @@ windows = { workspace = true, features = [
 ] }
 
 [target.'cfg(windows)'.dev-dependencies]
+muelle-shell = { workspace = true, features = ["test-logs-to-stderr"] }
 windows = { workspace = true, features = ["Win32_System_Pipes", "Win32_System_ProcessStatus"] }

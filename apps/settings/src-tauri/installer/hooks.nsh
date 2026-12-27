@@ -83,6 +83,10 @@
 
 !macro NSIS_HOOK_PREINSTALL
   !insertmacro MUELLE_STOP_DOCK
+  ${If} $MuelleDockStopped <> 1
+    SetErrorLevel 2
+    Abort "Muelle is still running. Installation stopped before replacing app files. Close Muelle and try again."
+  ${EndIf}
 !macroend
 
 !macro NSIS_HOOK_POSTINSTALL
