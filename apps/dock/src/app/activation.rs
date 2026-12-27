@@ -1151,6 +1151,9 @@ impl App {
     pub(super) fn on_foreground_changed(&mut self) -> Result<()> {
         self.close_preview();
         let foreground = tracker::foreground_window();
+        if tracker::is_wallpaper(HWND(foreground as *mut _)) {
+            muelle_shell::desktop_icons::desktop_visited();
+        }
         let identity_changed = self.tracker.refresh_browser(foreground);
         self.flights.retain(|flight| flight.is_current(foreground));
         if identity_changed {
@@ -1177,6 +1180,7 @@ impl App {
             active.repair_work_area();
         }
         self.schedule_stand_in();
+        self.settle_desktop_date();
         if attention_changed {
             self.sync_badge_visuals()?;
             self.render()?;

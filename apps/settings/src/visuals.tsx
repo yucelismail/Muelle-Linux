@@ -330,6 +330,13 @@ export function MonitorTilePreview() {
   </BarStrip>;
 }
 
+/** The sun behind a cloud and the degrees, as in the bar. */
+export function WeatherTilePreview() {
+  return <BarStrip>
+    <span className="bar-item"><svg className="bar-icon" viewBox="0 0 24 24"><circle cx="9" cy="9" r="5" fill="#ffc21a" /><path d="M8 20a4 4 0 0 1 .4-8 5 5 0 0 1 9.4 1.2A3.5 3.5 0 0 1 17.5 20z" fill="#fff" /></svg><b>21°</b></span>
+  </BarStrip>;
+}
+
 /** The bell at the bar's end, after the clock. */
 export function NotificationsTilePreview() {
   return <BarStrip>

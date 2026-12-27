@@ -376,10 +376,11 @@ impl App {
             margin,
         );
         let frame = DockFrame::new(edge, (dock_x, dock_y), dock.height);
+        let depth = (dock.height + margin + px(key.window_gap as f32)) as i32;
         let strip = if self.config.hides_automatically() {
             0
         } else {
-            (dock.height + margin + px(key.window_gap as f32)) as i32
+            depth
         };
         let (box_width, box_height) = if edge.is_vertical() {
             (dock.height, dock.width)
@@ -524,6 +525,7 @@ impl App {
                 },
             },
             slide_distance: dock.height + margin + room,
+            depth,
             places: Default::default(),
             sizes,
             layout: dock,

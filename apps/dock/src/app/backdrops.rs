@@ -113,6 +113,17 @@ impl App {
             self.refresh()?;
             return self.refresh_backdrops();
         }
+        // The bar and its popups share one window, which a new brush cannot
+        // repair either. Once, on arriving at the desktop: the bar has
+        // nothing open yet.
+        if self.bar_behind_lock_screen && !muelle_shell::tracker::foreground_is_lock_screen() {
+            self.bar_behind_lock_screen = false;
+            muelle_shell::log::line(
+                "barra superior creada tras la pantalla de bloqueo; se vuelve a crear",
+            );
+            self.menubar = None;
+            self.apply_menu_bar_setting();
+        }
         if !self.owns_visual
             || self.drag.is_some()
             || !self.flights.is_empty()

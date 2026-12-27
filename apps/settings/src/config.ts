@@ -150,6 +150,30 @@ export type MenuBarIcon = "ring" | "windows" | "macos" | "custom";
 /** Why a picture was refused: `muelle_shell::menu_icon::Problem` codes. */
 export type IconProblem = "format" | "size" | "square" | "dimensions" | "save";
 
+/** `muelle-config`'s `DesktopDate`. */
+export interface DesktopDate {
+  enabled: boolean;
+  size: number;
+  color: "auto" | "wallpaper" | "light" | "dark" | "custom";
+  customColor: string;
+  opacity: number;
+  shadow: boolean;
+  font: "futuristic" | "modern" | "file";
+  fontFile: string | null;
+  spacing: number;
+  align: "left" | "center" | "right";
+  uppercase: boolean;
+  showDate: boolean;
+  format: "styled" | "regional";
+  showTime: boolean;
+  locked: boolean;
+}
+/** In ten-thousandths of its display. */
+export interface DesktopDatePlace { x: number; y: number; monitor: string | null }
+export interface DesktopDatePreview { words: { day: string; date: string; time: string }; color: string; light: boolean }
+/** Data URIs. */
+export interface DateFonts { display: string; text: string; own: string | null }
+
 /** Mirrors `muelle_config::Config`. */
 export interface Config {
   version: number;
@@ -200,6 +224,8 @@ export interface Config {
   menuBar: boolean;
   menuBarAutoHide: boolean;
   menuBarSmartHide?: boolean;
+  /** The sky and the temperature in the menu bar, apart from the Dock's card. */
+  menuBarWeather?: boolean;
   aiUsage: boolean;
   menuBarMusic: boolean;
   /** Recent default-output levels beside the track title; enabled by default, without PCM capture. */
@@ -302,6 +328,9 @@ export interface Config {
   dockShimmer?: boolean;
   /** The Santa hat and the snow on the Dock; the frost on its glass stays. */
   holidayTheme?: boolean;
+  /** The day, the date and the time on the desktop. */
+  desktopDate?: DesktopDate;
+  desktopDatePlace?: DesktopDatePlace;
   mascot: boolean;
   mascotCharacter?: MascotCharacter;
   mascotDesign?: MascotDesign | null;
@@ -380,6 +409,19 @@ export const pickClockTarget = (
 /** The kept copy of the picture chosen; null if the user cancels. */
 export const pickMenuIcon = (current: string | null, images: string) =>
   invoke<string | null>("pick_menu_icon", { current, images });
+export const DESKTOP_DATE: DesktopDate = {
+  enabled: false, size: 100, color: "auto", customColor: "#ffd27a", opacity: 100, shadow: true,
+  font: "futuristic", fontFile: null, spacing: 24, align: "center", uppercase: true,
+  showDate: true, format: "styled", showTime: true, locked: false,
+};
+export const DESKTOP_DATE_PLACE: DesktopDatePlace = { x: 5000, y: 2400, monitor: null };
+/** `area`: the text's left, top, right and bottom, from 0 to 1 of the display. */
+export const desktopDatePreview = (settings: DesktopDate, aspect: number, area: number[]) =>
+  invoke<DesktopDatePreview>("desktop_date_preview", { settings, aspect, area });
+/** The kept copy of the font chosen; null if the user cancels. */
+export const pickDateFont = (current: string | null, fonts: string) =>
+  invoke<string | null>("pick_date_font", { current, fonts });
+export const dateFonts = (file: string | null) => invoke<DateFonts>("date_fonts", { file });
 export const menuIconPreview = (path: string) => invoke<string | null>("menu_icon_preview", { path });
 /** The AIs on this PC that can draw a mascot at once, with the user's plan. */
 export const mascotMakers = () => invoke<MascotMaker[]>("mascot_makers");

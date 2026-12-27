@@ -295,7 +295,10 @@ impl MenuBar {
             .map(|hit| hit.action)
         {
             match action {
-                IslandAction::Notice(button) => return self.press_notice(gfx, button),
+                IslandAction::Notice(button) => {
+                    self.press_notice(button);
+                    return Ok(());
+                }
                 // The shelf tells the primary bar of the change, which
                 // redraws itself and its copies.
                 IslandAction::ShelfRemove(id) => {
@@ -534,7 +537,7 @@ impl MenuBar {
             }
             Some(Action::HiddenIcons) => launcher::toggle_hidden_icons(anchor),
             // Opened outside the app borrow.
-            Some(Action::InputLanguage | Action::Quote) => {}
+            Some(Action::InputLanguage | Action::Quote | Action::Weather) => {}
             // Windows' own pages list which apps use each device.
             Some(Action::Microphone) => {
                 let _ = launcher::open_from("ms-settings:privacy-microphone", origin);
@@ -584,6 +587,25 @@ impl MenuBar {
     /// Shows the circle pressed while its menu is open.
     pub fn set_system_menu(&mut self, gfx: &Gfx, open: bool) -> Result<()> {
         self.hold(gfx, Action::SystemMenu, open)
+    }
+
+    /// The weather, on screen, if `x`, `y` (window pixels) are on it.
+    pub fn weather_at(&self, x: f32, y: f32) -> Option<RECT> {
+        self.button_at(Action::Weather, x, y)
+    }
+
+    /// Where the weather is on screen, while the bar shows it.
+    pub fn weather_button(&self) -> Option<RECT> {
+        let (left, ..) = self
+            .zones
+            .iter()
+            .find(|(_, _, action)| *action == Action::Weather)?;
+        self.weather_at(*left, 0.0)
+    }
+
+    /// Keeps the bar on screen while the forecast hangs from it.
+    pub fn set_weather_open(&mut self, gfx: &Gfx, open: bool) -> Result<()> {
+        self.hold(gfx, Action::Weather, open)
     }
 
     /// Whether `x`, `y` (window pixels) are on the notification bell button.
@@ -777,6 +799,7 @@ impl MenuBar {
                     accessory_readings(&monitor.snapshot())
                 }),
             monitor: self.monitor_lines(),
+            weather: self.weather.as_ref().map(|(_, weather)| weather.clone()),
             language: strings::language(),
             screen: monitor.screen,
             scale: monitor.scale,
@@ -1028,7 +1051,7 @@ impl MenuBar {
             look.status.volume.is_some(),
         );
         // The notice takes the popup's place while it is up.
-        if self.notice.is_some() && self.mirror.is_none() {
+        if self.notice.is_some() {
             self.panel = Some(Island::Notice);
         }
         look.notice = self.notice.clone();

@@ -16,7 +16,7 @@ use super::{
     paint::{add_rounded_box, add_visual, rgba},
 };
 use crate::{
-    claude::{self, Kind, Notice},
+    claude::{self, Kind, Notice, Outlet},
     gfx::{Gfx, Ink},
     strings,
     usage::{self, Provider},
@@ -31,21 +31,49 @@ pub(crate) enum NoticeButton {
 }
 
 impl MenuBar {
-    /// Shows, replaces or closes the notice after the files changed.
+    /// Shows, replaces or closes the notice after the files changed, on the
+    /// primary bar and its copies.
     pub fn claude_changed(&mut self, gfx: &Gfx) -> Result<()> {
-        // A copy on another display shows no notices of its own.
-        if self.mirror.is_some() {
-            return Ok(());
+        let outlet = if !self.widgets.claude_notices {
+            Outlet::Nowhere
+        } else if self.visible || self.mirrors.iter().any(|bar| bar.visible) {
+            Outlet::Shown
+        } else {
+            Outlet::Hidden
+        };
+        let notice = claude::next(outlet);
+        // One timer, the primary bar's, for all of them.
+        // SAFETY: A timer of our own live window.
+        unsafe {
+            if notice.is_some() {
+                SetTimer(Some(self.hwnd), NOTICE_TIMER, POLL_MS, None);
+            } else {
+                let _ = KillTimer(Some(self.hwnd), NOTICE_TIMER);
+            }
         }
-        match claude::next(self.widgets.claude_notices && self.visible) {
-            Some(notice) => self.show_notice(gfx, notice),
+        self.spread_notice(gfx, notice.as_ref())
+    }
+
+    /// The same notice, or none, on every bar.
+    pub(super) fn spread_notice(&mut self, gfx: &Gfx, notice: Option<&Notice>) -> Result<()> {
+        let result = self.set_notice(gfx, notice);
+        for index in 0..self.mirrors.len() {
+            if let Err(error) = self.lend(index, |bar| bar.set_notice(gfx, notice)) {
+                muelle_shell::log::line(&format!("barra superior en otra pantalla: {error:#}"));
+            }
+        }
+        result
+    }
+
+    /// A bar hidden by a full-screen app shows none.
+    fn set_notice(&mut self, gfx: &Gfx, notice: Option<&Notice>) -> Result<()> {
+        match notice.filter(|_| self.visible) {
+            Some(notice) => self.show_notice(gfx, notice.clone()),
             None => self.close_notice(gfx),
         }
     }
 
     fn show_notice(&mut self, gfx: &Gfx, notice: Notice) -> Result<()> {
-        // SAFETY: A timer of our own live window.
-        unsafe { SetTimer(Some(self.hwnd), NOTICE_TIMER, POLL_MS, None) };
         if !self.notice_closing && self.notice.as_ref() == Some(&notice) {
             return Ok(());
         }
@@ -61,10 +89,6 @@ impl MenuBar {
     }
 
     fn close_notice(&mut self, gfx: &Gfx) -> Result<()> {
-        // SAFETY: A timer of our own live window.
-        unsafe {
-            let _ = KillTimer(Some(self.hwnd), NOTICE_TIMER);
-        }
         if self.notice.is_none() || self.notice_closing {
             return Ok(());
         }
@@ -89,14 +113,15 @@ impl MenuBar {
         self.notice.is_some() && !self.notice_closing
     }
 
-    pub(super) fn press_notice(&mut self, gfx: &Gfx, button: NoticeButton) -> Result<()> {
-        let Some(notice) = self.notice.clone() else {
-            return Ok(());
+    pub(super) fn press_notice(&mut self, button: NoticeButton) {
+        let Some(notice) = &self.notice else {
+            return;
         };
         match button {
-            NoticeButton::Open => claude::open(&notice),
+            NoticeButton::Open => claude::open(notice),
         }
-        self.claude_changed(gfx)
+        // This may be a copy: the primary bar closes it on all of them.
+        claude::recheck();
     }
 
     /// Draws the notice under the island, or on its own without one.

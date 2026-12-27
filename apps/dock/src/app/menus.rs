@@ -844,6 +844,9 @@ impl App {
         if matches!(&target, MenuTarget::Usage) {
             return self.dock_usage_command(command, point);
         }
+        if matches!(&target, MenuTarget::DesktopDate) {
+            return self.desktop_date_command(command, point);
+        }
         if let MenuTarget::IconColor { id } = target {
             return self.icon_color_command(id, command);
         }

@@ -140,6 +140,9 @@ impl Options {
 
     /// Whether `path` is an excluded folder or is inside one.
     pub fn excludes(&self, path: &str) -> bool {
+        if self.excluded.is_empty() {
+            return false;
+        }
         let path = path.to_lowercase();
         self.excluded.iter().any(|folder| {
             path.strip_prefix(folder.as_str())
@@ -151,7 +154,10 @@ impl Options {
 /// Walks the roots breadth first, so that if the limit is reached it is the
 /// most deeply buried files that are left out.
 pub fn files(options: &Options) -> Vec<Entry> {
-    walk(options, MAX_FILES)
+    let mut found = walk(options, MAX_FILES);
+    // It is kept until the next walk; growing leaves up to half of it unused.
+    found.shrink_to_fit();
+    found
 }
 
 fn walk(options: &Options, limit: usize) -> Vec<Entry> {

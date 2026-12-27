@@ -3647,3 +3647,144 @@ input.tint-swatch::-webkit-color-swatch {
   border: 0;
   opacity: 0;
 }
+
+/* The date on the desktop, over the user's own wallpaper. `--u` is one pixel
+   of the real screen, so every measure below is the Dock's own. */
+.date-stage {
+  position: relative;
+  container-type: inline-size;
+  margin-bottom: 18px;
+  overflow: hidden;
+  border-radius: 12px;
+  background: linear-gradient(155deg, var(--preview-sky) 20%, var(--preview-land));
+  box-shadow: inset 0 0 0 1px var(--line), 0 6px 20px rgba(0, 0, 0, 0.14);
+}
+
+.date-stage[data-off] .date-text {
+  display: none;
+}
+
+.date-text {
+  --u: calc(100cqw / var(--screen) * var(--size));
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  max-width: 100%;
+  transform: translateX(-50%);
+  border-radius: 6px;
+  outline-offset: 6px;
+  white-space: nowrap;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  direction: ltr;
+}
+
+.date-text:active {
+  cursor: grabbing;
+}
+
+.date-text[data-align="left"] {
+  align-items: flex-start;
+  transform: none;
+}
+
+.date-text[data-align="right"] {
+  align-items: flex-end;
+  transform: translateX(-100%);
+}
+
+/* Sized by their capitals, whatever the font, as the Dock does. */
+.date-text > * {
+  font-family: "Muelle Date Text", system-ui;
+  font-size-adjust: cap-height 0.72;
+  font-weight: 400;
+  line-height: 0.72;
+}
+
+.date-text > b {
+  margin-right: calc(var(--u) * -44 * var(--spacing));
+  font-family: "Muelle Date Display", "Muelle Date Text", system-ui;
+  font-size: calc(var(--u) * 44 / 0.72);
+  letter-spacing: calc(var(--u) * 44 * var(--spacing));
+}
+
+.date-text[data-font="modern"] > b {
+  font-family: "Muelle Date Text", system-ui;
+}
+
+.date-text[data-font="file"] > b {
+  font-family: "Muelle Date Own", "Muelle Date Text", system-ui;
+}
+
+.date-text > span {
+  margin-top: calc(var(--u) * 21.6);
+  font-size: calc(var(--u) * 13 / 0.72);
+  letter-spacing: 0.09em;
+}
+
+.date-text > b + span {
+  margin-top: calc(var(--u) * 33.6);
+}
+
+.date-text[data-shadow="dark"] {
+  text-shadow: 0 calc(var(--u) * 1.5) calc(var(--u) * 10) rgba(0, 0, 0, 0.6);
+}
+
+.date-text[data-shadow="light"] {
+  text-shadow: 0 0 calc(var(--u) * 10) rgba(255, 255, 255, 0.45);
+}
+
+.date-font {
+  display: grid;
+  width: 100%;
+  height: 56px;
+  place-items: center;
+  border-radius: 6px;
+  background: linear-gradient(150deg, #2b3140, #14161c);
+  color: #fff;
+  font-family: "Muelle Date Text", system-ui;
+  font-size: 21px;
+  letter-spacing: 0.16em;
+  text-indent: 0.16em;
+}
+
+.date-font[data-font="futuristic"] {
+  font-family: "Muelle Date Display", system-ui;
+}
+
+.date-font[data-font="file"] {
+  font-family: "Muelle Date Own", system-ui;
+}
+
+.date-font[data-font="none"] {
+  font-size: 26px;
+  font-weight: 300;
+  opacity: 0.75;
+}
+
+.date-ink {
+  display: block;
+  width: 34px;
+  height: 34px;
+  margin: 8px auto;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px rgba(127, 127, 127, 0.45);
+}
+
+.date-ink[data-ink="auto"] {
+  background: linear-gradient(135deg, #fff 50%, #16171b 50%);
+}
+
+.date-ink[data-ink="wallpaper"] {
+  background: conic-gradient(from 200deg, #ffb46b, #ff7d9c, #a98bff, #6cc4ff, #7fe0b0, #ffb46b);
+}
+
+.date-ink[data-ink="light"] {
+  background: #fff;
+}
+
+.date-ink[data-ink="dark"] {
+  background: #16171b;
+}

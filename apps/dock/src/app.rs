@@ -19,6 +19,7 @@ mod assets;
 mod backdrops;
 mod clock;
 mod companion;
+mod desktop_date;
 pub(crate) use companion::companion_poke;
 mod display_apps;
 mod dock_accessories;
@@ -113,6 +114,9 @@ use crate::{
 };
 
 use menus::run_outside;
+
+pub(crate) use clock::minute_now;
+pub(crate) use desktop_date::desktop_date_event;
 
 pub use events::{
     dock_media_popup_event, dock_notice_event, dock_shelf_popup_event, dock_status_volume_event,
@@ -673,6 +677,8 @@ enum MenuTarget {
         jump: Vec<jumplist::Target>,
     },
     Dock,
+    /// The date on the desktop.
+    DesktopDate,
     /// The colors of a Dock item's tile (#195).
     IconColor {
         id: String,
@@ -812,9 +818,30 @@ struct Stage {
     edge_zone: RECT,
     /// How far the dock slides toward its screen edge to hide completely.
     slide_distance: f32,
+    /// How deep the strip at its edge is that it takes up, gaps included.
+    depth: i32,
 }
 
 impl Stage {
+    /// The strip along its whole screen edge that the dock takes up.
+    fn strip(&self) -> RECT {
+        let screen = self.key.screen;
+        match self.key.edge {
+            DockEdge::Bottom => RECT {
+                top: screen.bottom - self.depth,
+                ..screen
+            },
+            DockEdge::Left => RECT {
+                right: screen.left + self.depth,
+                ..screen
+            },
+            DockEdge::Right => RECT {
+                left: screen.right - self.depth,
+                ..screen
+            },
+        }
+    }
+
     /// Dock coordinates (along, across) of a screen point. Across is
     /// negative away from the screen edge.
     fn to_dock(&self, point: POINT) -> (f32, f32) {
@@ -930,6 +957,10 @@ pub(crate) struct App {
     /// at sign-in it can cover the desktop for the whole startup, while the
     /// menu bar's glass was sampled, which then stayed a flat dark colour.
     behind_lock_screen: bool,
+    desktop_date: Option<crate::desktop_date::Widget>,
+    /// The menu bar's window was made behind the lock screen, as at sign-in:
+    /// its glass stays black until it is made again on the desktop.
+    bar_behind_lock_screen: bool,
     smart_hidden: bool,
     /// Until when a hidden dock stays out to show an app asking for
     /// attention (see `App::peek_for_attention`).

@@ -31,6 +31,10 @@ pub enum Model {
     BlackSharkV3,
     /// Compx 2.4 GHz receivers (VID 3554) used by several gaming mice.
     Compx,
+    /// Compx OEM 2.4 GHz receivers that split commands (FF02:0002 17-byte
+    /// feature report) and replies (FF01:0000 17-byte input report 0x09),
+    /// such as the Dareu A950 (issue #361).
+    CompxSplit,
     /// Razer 90-byte HID feature-report receivers/mice (VID 1532).
     Razer,
     /// Yichip / RongYuan 2.4 GHz 0xF7 feature-report dongles (VID 3151).
@@ -41,7 +45,7 @@ impl Model {
     fn interface(self) -> Option<u8> {
         match self {
             Self::NovaDiscrete | Self::NovaPercent | Self::Nova5 | Self::ProX2 => Some(3),
-            Self::Compx => Some(1),
+            Self::Compx | Self::CompxSplit => Some(1),
             Self::BlackSharkV3 => Some(5),
             _ => None,
         }
@@ -65,6 +69,14 @@ impl Profile {
         matches!(self.model, Model::Razer | Model::Yichip)
     }
 
+    /// Minimum HID collections required before a query can run.
+    pub fn min_collections(self) -> usize {
+        match self.model {
+            Model::CompxSplit => 2,
+            _ => 1,
+        }
+    }
+
     /// Maximum HID collections grouped under one receiver entry.
     pub fn max_collections(self) -> usize {
         match self.model {
@@ -74,7 +86,7 @@ impl Profile {
             // (issue #263). Sixteen real paths stay well inside the 4 KiB
             // request to the query process.
             Model::Razer => 16,
-            Model::Logitech => 2,
+            Model::Logitech | Model::CompxSplit => 2,
             _ => 1,
         }
     }
@@ -107,6 +119,18 @@ impl Profile {
                     && usage == self.usage
                     && input == COMPX_LEN
                     && output == COMPX_LEN
+            }
+            Model::CompxSplit => {
+                (page == self.page
+                    && usage == self.usage
+                    && input == 0
+                    && output == 0
+                    && feature == COMPX_LEN)
+                    || (page == COMPX_SPLIT_REPLY_PAGE
+                        && usage == COMPX_SPLIT_REPLY_USAGE
+                        && input == COMPX_LEN
+                        && output == 0
+                        && feature == 0)
             }
             Model::Razer => feature == RAZER_REPORT_LEN,
             Model::Yichip => {
@@ -237,6 +261,17 @@ pub const PROFILES: &[Profile] = &[
         model: Model::Compx,
         slots: 1,
     },
+    // Dareu A950 2.4 GHz receiver (Compx OEM, issue #361). Interface 1:
+    // commands via 17-byte feature report on FF02:0002, replies via 17-byte
+    // input report 0x09 on FF01:0000.
+    Profile {
+        vendor: 0x260d,
+        product: 0x1074,
+        page: 0xff02,
+        usage: 2,
+        model: Model::CompxSplit,
+        slots: 1,
+    },
     // Razer DeathAdder V3 HyperSpeed wireless receiver. 90-byte feature report
     // (91 bytes with report ID 0x00), transaction ID 0x1F (issue #263).
     Profile {
@@ -297,7 +332,7 @@ pub fn receiver_key(path: &str) -> Option<String> {
             profile.vendor, profile.product
         ));
     }
-    if profile.model != Model::Logitech {
+    if !matches!(profile.model, Model::Logitech | Model::CompxSplit) {
         return Some(normalized);
     }
     let parts: Vec<_> = normalized.split('#').collect();
@@ -540,8 +575,11 @@ pub fn nova(model: Model, raw: &[u8]) -> Option<Reading> {
 // Compx frames are 17 bytes: report 08, command, zeros and a checksum that
 // makes the whole frame add up to 0x55. Commands 03 (link) and 04 (battery)
 // only read state; the vendor driver logs them as DeviceOnLine/BatteryLevel.
-const COMPX_LEN: usize = 17;
+pub const COMPX_LEN: usize = 17;
 const COMPX_REPORT: u8 = 0x08;
+pub const COMPX_SPLIT_REPLY_PAGE: u16 = 0xff01;
+pub const COMPX_SPLIT_REPLY_USAGE: u16 = 0x0000;
+const COMPX_SPLIT_REPLY_REPORT: u8 = 0x09;
 const COMPX_ONLINE: u8 = 0x03;
 const COMPX_BATTERY: u8 = 0x04;
 
@@ -595,6 +633,44 @@ pub fn compx(wire: &mut impl Wire) -> Result<Option<Reading>> {
         kind: Kind::Mouse,
         percent: Some(battery[6]),
     }))
+}
+
+pub fn compx_split_matches(command: u8, reply: &[u8]) -> bool {
+    reply.len() == COMPX_LEN
+        && reply[0] == COMPX_SPLIT_REPLY_REPORT
+        && reply[1] == command
+        && reply[COMPX_LEN - 1] == compx_checksum(&reply[..COMPX_LEN - 1])
+}
+
+/// Split-collection Compx receivers (such as Dareu A950, 260D:1074) send
+/// 17-byte feature commands on FF02:0002 and return report 0x09 replies on
+/// FF01:0000. Command 0x03 keeps byte 6 at 0 even while awake, so battery
+/// (0x04) is queried directly: status 0x01 is an empty ack (asleep/unlinked),
+/// status 0x00 carries the percentage in byte 6.
+pub fn compx_split(wire: &mut impl Wire) -> Result<Option<Reading>> {
+    let request = compx_request(COMPX_BATTERY);
+    let reply = wire
+        .exchange(&request, |reply| compx_split_matches(COMPX_BATTERY, reply))
+        .context("Compx split battery query")?;
+    ensure!(
+        compx_split_matches(COMPX_BATTERY, &reply),
+        "invalid Compx split response"
+    );
+    match reply[2] {
+        0x01 => Ok(None),
+        0x00 => {
+            ensure!(
+                reply[5] >= 1 && reply[6] <= 100,
+                "invalid Compx split battery level"
+            );
+            Ok(Some(Reading {
+                slot: 1,
+                kind: Kind::Mouse,
+                percent: Some(reply[6]),
+            }))
+        }
+        other => bail!("unknown Compx split battery status {other:02x}"),
+    }
 }
 
 // Razer 90-byte HID feature report (91 bytes with leading report ID 0x00),
@@ -1201,6 +1277,79 @@ mod tests {
         assert!(!profile.accepts_collection(0xff03, 0, 8, 0, 0));
         assert!(!profile.accepts_collection(0xff02, 2, 17, 0, 0));
         assert_eq!(profile.output_report(17), 8);
+    }
+
+    #[test]
+    fn dareu_a950_split_compx_reads_battery_and_ignores_fake_collections() -> Result<()> {
+        let cmd_path = r"\\?\hid#vid_260d&pid_1074&mi_01&col07#8&12345678&0&0006#{4d1e55b2-f16f-11cf-88cb-001111000030}";
+        let rep_path = r"\\?\hid#vid_260d&pid_1074&mi_01&col05#8&12345678&0&0004#{4d1e55b2-f16f-11cf-88cb-001111000030}";
+        let profile =
+            profile_path(cmd_path).ok_or_else(|| anyhow::anyhow!("missing Dareu A950 profile"))?;
+        assert_eq!(profile.model, Model::CompxSplit);
+        assert_eq!(profile.min_collections(), 2);
+        assert_eq!(profile.max_collections(), 2);
+        assert_eq!(receiver_key(cmd_path), receiver_key(rep_path));
+        assert_ne!(
+            receiver_key(cmd_path),
+            receiver_key(&rep_path.replace("12345678", "87654321"))
+        );
+        assert!(profile_path(&cmd_path.replace("mi_01", "mi_00")).is_none());
+        // Only FF02:0002 (feature 17) and FF01:0000 (input 17) are accepted.
+        assert!(profile.accepts_collection(0xff02, 2, 0, 0, 17));
+        assert!(profile.accepts_collection(0xff01, 0, 17, 0, 0));
+        // COL06 (FF04:0002, feature 8) returns hardcoded fake 100% and must be rejected.
+        assert!(!profile.accepts_collection(0xff04, 2, 0, 0, 8));
+        assert!(!profile.accepts_collection(0xff03, 0, 8, 0, 0));
+        assert!(!profile.accepts_collection(0xff02, 2, 17, 17, 0));
+
+        // Live capture from issue #361: 100% (0x64), not charging.
+        let full = frame("09-04-00-00-00-02-64-00-00-00-00-00-00-00-00-00-E2");
+        assert!(compx_split_matches(COMPX_BATTERY, &full));
+        let mut wire = Compx(std::collections::VecDeque::from([(COMPX_BATTERY, full)]));
+        assert_eq!(
+            compx_split(&mut wire)?,
+            Some(Reading {
+                slot: 1,
+                kind: Kind::Mouse,
+                percent: Some(100),
+            })
+        );
+        assert!(wire.0.is_empty());
+
+        // 60% reading (0x3C) with valid checksum.
+        let mut sixty = frame("09-04-00-00-00-02-3C-00-00-00-00-00-00-00-00-00-00");
+        sixty[16] = compx_checksum(&sixty[..16]);
+        let mut wire = Compx(std::collections::VecDeque::from([(COMPX_BATTERY, sixty)]));
+        assert_eq!(
+            compx_split(&mut wire)?,
+            Some(Reading {
+                slot: 1,
+                kind: Kind::Mouse,
+                percent: Some(60),
+            })
+        );
+
+        // Status 0x01 is an empty ack (mouse asleep/unlinked) -> None.
+        let mut empty_ack = frame("09-04-01-00-00-00-00-00-00-00-00-00-00-00-00-00-00");
+        empty_ack[16] = compx_checksum(&empty_ack[..16]);
+        let mut asleep = Compx(std::collections::VecDeque::from([(
+            COMPX_BATTERY,
+            empty_ack,
+        )]));
+        assert_eq!(compx_split(&mut asleep)?, None);
+
+        // Corrupted checksum or out-of-range percentage fails cleanly.
+        let mut bad_pct = frame("09-04-00-00-00-02-65-00-00-00-00-00-00-00-00-00-00");
+        bad_pct[16] = compx_checksum(&bad_pct[..16]);
+        let mut invalid = Compx(std::collections::VecDeque::from([(COMPX_BATTERY, bad_pct)]));
+        assert!(compx_split(&mut invalid).is_err());
+
+        // Report 0x08 does not match split Compx replies (expects 0x09).
+        assert!(!compx_split_matches(
+            COMPX_BATTERY,
+            &frame("08-04-00-00-00-02-23-00-0E-93-00-00-00-00-00-00-83")
+        ));
+        Ok(())
     }
 
     struct MockFeature {
