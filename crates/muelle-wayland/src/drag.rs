@@ -313,6 +313,13 @@ impl Drop for Ghost {
     }
 }
 
+/// The side of the largest icon in pixels, no more than the `width` of its
+/// buffer: that is rounded to the nearest one, and an `f32` may be just above
+/// a whole number.
+fn largest_side(side: f32, factor: f32, width: u32) -> u32 {
+    ((side * factor).ceil() as u32).min(width)
+}
+
 /// What a ghost is made and drawn with.
 pub(crate) struct Tools<'a> {
     pub shm: &'a Shm,
@@ -586,11 +593,11 @@ impl Dock {
         let look = ghost.look(spot, side, corner);
         let factor = ghost.scale.factor() as f32;
         let (rest, _) = self.geometry.icon_sides();
+        let (width, item) = (ghost.pixels, drag.item);
         let sides = (
             (rest * factor).round().max(1.0) as u32,
-            (side * factor).ceil() as u32,
+            largest_side(side, factor, width),
         );
-        let (width, item) = (ghost.pixels, drag.item);
         let format = tools.capabilities.pixels;
         let drags = &mut tools.options.drags;
         let change = ghost.show(look, format, tools.version, |pixels| {
@@ -868,6 +875,20 @@ mod tests {
         assert_eq!(order(4, 1, 3), [0, 2, 3, 1]);
         assert_eq!(order(4, 1, 9), [0, 2, 3, 1]);
         assert_eq!(order(1, 0, 0), [0]);
+    }
+
+    #[test]
+    fn the_icon_is_never_larger_than_its_buffer() {
+        // An f32 just above a whole number, and a scale without a step.
+        for (scale, side, width) in [(144, 45.0_f32, 54), (288, 45.0, 108), (121, 48.0, 48)] {
+            let scale = Scale::from_120ths(scale).unwrap_or(Scale::ONE);
+            let factor = scale.factor() as f32;
+            let size = (side as u32).next_multiple_of(scale.step());
+            assert_eq!(scale.pixels(size), width);
+            assert_eq!((side * factor).ceil() as u32, width + 1);
+            assert_eq!(largest_side(side, factor, width), width);
+        }
+        assert_eq!(largest_side(77.0, 1.25, 100), 97);
     }
 
     #[test]
