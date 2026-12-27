@@ -875,6 +875,25 @@ fn pinned(apps: &Apps) -> String {
     pinned.iter().map(letter).collect()
 }
 
+fn drop_at(apps: &mut Apps, output: Option<&str>, key: &str, aim: Aim) {
+    apps.drop_at(&Dropped {
+        output,
+        key,
+        out_of: None,
+        aim,
+    });
+}
+
+/// Out of the first group.
+fn take_out(apps: &mut Apps, key: &str, aim: Aim) {
+    apps.drop_at(&Dropped {
+        output: None,
+        key,
+        out_of: Some("muelle:group:1"),
+        aim,
+    });
+}
+
 #[test]
 fn a_moved_item_goes_past_those_that_are_not_there() {
     for (list, item, to, expected) in [
@@ -893,7 +912,7 @@ fn a_moved_item_goes_past_those_that_are_not_there() {
         ("A|B|C", "B", 4, "A|CB"),
     ] {
         let mut apps = apps(list, "");
-        apps.move_to(None, item, to);
+        drop_at(&mut apps, None, item, Aim::home(to));
         assert_eq!(pinned(&apps), expected, "{item} of {list} to {to}");
     }
 }
@@ -904,10 +923,10 @@ fn an_open_app_moves_among_the_open_ones() {
     open(&mut apps, &["B", "C", "D"]);
     assert_eq!(shown(&apps), "A|B.C.D.");
     let before = apps.lists();
-    apps.move_to(None, "B", 4);
+    drop_at(&mut apps, None, "B", Aim::home(4));
     assert!(open(&mut apps, &["B", "C", "D"]));
     assert_eq!(shown(&apps), "A|C.D.B.");
-    apps.move_to(None, "B", 2);
+    drop_at(&mut apps, None, "B", Aim::home(2));
     assert!(open(&mut apps, &["B", "C", "D"]));
     assert_eq!(shown(&apps), "A|B.C.D.");
     // The settings have nothing of it.
@@ -928,7 +947,7 @@ fn an_item_moves_past_windows_on_another_output() {
     ];
     open_at(&mut apps, &windows);
     assert_eq!(shown_on(&apps, Some("one")), "A|B.D.E.");
-    apps.move_to(Some("one"), "E", 3);
+    drop_at(&mut apps, Some("one"), "E", Aim::home(3));
     open_at(&mut apps, &windows);
     assert_eq!(shown_on(&apps, Some("one")), "A|B.E.D.");
     assert_eq!(shown_on(&apps, None), "A|B.E.C.D.");
@@ -954,5 +973,190 @@ fn only_what_the_dock_orders_can_be_dragged() {
     }
     use Kind::{Fixed, Open, Pinned, Separator};
     let kinds = [Pinned, Separator, Pinned, Pinned, Fixed, Open, Fixed, Fixed];
-    assert_eq!(apps.kinds(None), kinds);
+    let shown = apps.to_drag(None);
+    assert_eq!(
+        shown.iter().map(|item| item.kind).collect::<Vec<_>>(),
+        kinds
+    );
+}
+
+const fn stays(to: usize) -> Aim {
+    Aim {
+        crosses: true,
+        ..Aim::home(to)
+    }
+}
+
+const fn onto(item: usize) -> Aim {
+    Aim {
+        onto: Some(item),
+        ..Aim::home(0)
+    }
+}
+
+/// The apps of each group in the settings.
+fn groups(apps: &Apps) -> Vec<String> {
+    let groups = apps.lists().groups.into_iter();
+    groups.map(|group| group.apps.concat()).collect()
+}
+
+#[test]
+fn an_open_app_is_pinned_where_it_is_let_go() {
+    for (list, to, expected) in [
+        ("AB", 0, "DAB"),
+        ("AB", 1, "ADB"),
+        ("AB", 2, "ABD"),
+        // Those that are not there keep their neighbors.
+        ("AaB", 1, "ADaB"),
+        ("aAB", 0, "aDAB"),
+        ("A|B", 1, "AD|B"),
+        ("A|B", 2, "A|DB"),
+        ("Ag", 1, "ADg"),
+    ] {
+        let mut apps = apps(list, "");
+        open(&mut apps, &["C", "D"]);
+        drop_at(&mut apps, None, "D", stays(to));
+        open(&mut apps, &["C", "D"]);
+        assert_eq!(pinned(&apps), expected, "{list} at {to}");
+        assert!(shown(&apps).ends_with("|C."), "{}", shown(&apps));
+    }
+}
+
+#[test]
+fn an_app_is_pinned_past_windows_on_another_output() {
+    let mut apps = with(Config {
+        dock_apps: DockApps::Display,
+        ..config("AB", "")
+    });
+    let windows: [(&str, bool, &[&str]); 2] = [("C", true, &["two"]), ("D", true, &["one"])];
+    open_at(&mut apps, &windows);
+    assert_eq!(shown_on(&apps, Some("one")), "AB|D.");
+    drop_at(&mut apps, Some("one"), "D", stays(1));
+    open_at(&mut apps, &windows);
+    assert_eq!(shown_on(&apps, Some("one")), "AD.B");
+    assert_eq!(shown_on(&apps, Some("two")), "ADB|C.");
+}
+
+#[test]
+fn an_app_is_pinned_even_if_nothing_else_is_seen() {
+    let mut apps = with(Config {
+        separate_pinned: false,
+        ..config("A", "")
+    });
+    open(&mut apps, &["B", "C"]);
+    assert_eq!(shown(&apps), "AB.C.");
+    drop_at(&mut apps, None, "B", stays(1));
+    assert!(!open(&mut apps, &["B", "C"]));
+    assert_eq!(pinned(&apps), "AB");
+}
+
+#[test]
+fn two_apps_make_a_group_and_others_come_into_it() {
+    let mut apps = apps("ABC", "");
+    open(&mut apps, &["D", "E"]);
+    // The first one is the one that was there.
+    drop_at(&mut apps, None, "A", onto(1));
+    open(&mut apps, &["D", "E"]);
+    assert_eq!(
+        (pinned(&apps).as_str(), shown(&apps).as_str()),
+        ("gC", "gC|D.E.")
+    );
+    assert_eq!(groups(&apps), ["BA"]);
+    // One that is only open, too.
+    drop_at(&mut apps, None, "D", onto(0));
+    open(&mut apps, &["D", "E"]);
+    assert_eq!(
+        (groups(&apps), shown(&apps).as_str()),
+        (vec!["BAD".into()], "g.C|E.")
+    );
+    drop_at(&mut apps, None, "E", onto(1));
+    open(&mut apps, &["D", "E"]);
+    assert_eq!(groups(&apps), ["BAD", "CE"]);
+    assert_eq!(shown(&apps), "g.g.");
+}
+
+#[test]
+fn a_group_leaves_one_separator_where_there_were_two() {
+    let mut apps = apps("A|B|C", "");
+    drop_at(&mut apps, None, "B", onto(0));
+    assert_eq!(pinned(&apps), "g|C");
+}
+
+#[test]
+fn what_cannot_join_or_stay_changes_nothing() {
+    let mut apps = apps("gA|B", "");
+    open(&mut apps, &["no-app", "D"]);
+    assert_eq!(shown(&apps), "gA|B|?.D.");
+    let before = apps.lists();
+    let window = "muelle:unmatched:no-app";
+    for (item, aim) in [
+        (window, stays(1)),
+        (window, onto(1)),
+        ("muelle:group:1", onto(1)),
+        // A separator, the dock's own line, an open app, itself, and nothing.
+        ("A", onto(2)),
+        ("A", onto(4)),
+        ("A", onto(6)),
+        ("A", onto(1)),
+        ("A", onto(99)),
+        ("muelle:separator:2", stays(0)),
+        ("C", stays(0)),
+    ] {
+        drop_at(&mut apps, None, item, aim);
+        assert_eq!(apps.lists(), before, "{item} at {aim:?}");
+    }
+}
+
+/// The dock `CgD`, whose group has these apps.
+fn with_group(members: &str) -> Apps {
+    let mut apps = apps("CAD", "");
+    for member in members.chars().skip(1) {
+        apps.roster.pin(&member.to_string());
+        apps.roster.group_with(
+            &member.to_string(),
+            if member == 'B' { "A" } else { "muelle:group:1" },
+        );
+    }
+    open(&mut apps, &[]);
+    apps
+}
+
+#[test]
+fn an_app_leaves_its_group_to_where_the_line_is() {
+    for (members, aim, expected, left) in [
+        ("ABE", Aim::behind(1), "CgBD", vec!["AE"]),
+        ("ABE", Aim::home(0), "BCgD", vec!["AE"]),
+        ("ABE", Aim::home(1), "CBgD", vec!["AE"]),
+        ("ABE", Aim::home(3), "CgDB", vec!["AE"]),
+        ("ABE", onto(2), "Cgg", vec!["AE", "DB"]),
+        // The one that is left alone has the place of the group.
+        ("AB", Aim::behind(1), "CABD", vec![]),
+        ("AB", Aim::home(1), "CBAD", vec![]),
+        ("AB", Aim::home(0), "BCAD", vec![]),
+        ("AB", Aim::home(3), "CADB", vec![]),
+        // Its own group.
+        ("ABE", onto(1), "CgD", vec!["ABE"]),
+    ] {
+        let mut apps = with_group(members);
+        assert_eq!(
+            (pinned(&apps).as_str(), groups(&apps)),
+            ("CgD", vec![members.to_owned()])
+        );
+        take_out(&mut apps, "B", aim);
+        let seen: String = pinned(&apps).replace("muelle:group:2", "g");
+        assert_eq!(
+            (seen.as_str(), groups(&apps)),
+            (expected, left.iter().map(|&left| left.to_owned()).collect()),
+            "{members} {aim:?}"
+        );
+    }
+}
+
+#[test]
+fn an_app_that_has_left_its_group_meanwhile_stays() {
+    let mut apps = with_group("ABE");
+    let before = apps.lists();
+    take_out(&mut apps, "C", Aim::home(3));
+    take_out(&mut apps, "nothing", Aim::home(0));
+    assert_eq!(apps.lists(), before);
 }

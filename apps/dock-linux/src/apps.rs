@@ -11,6 +11,7 @@ use std::{
 
 use muelle_config::{Config, DockApps, DockGroup};
 use muelle_core::roster::{Group, MAX_RECENT, Roster, is_group_id, is_separator_id};
+use muelle_wayland::{Aim, DragOver, Dropped};
 use muelle_xdg::{AppMatcher, DesktopEntry, matcher};
 
 use crate::drag::{self, Kind};
@@ -729,32 +730,106 @@ impl Apps {
         open.map(|app| app.id).collect()
     }
 
-    /// What the items of the dock on this output are to a drag, in order.
-    pub fn kinds(&self, output: Option<&str>) -> Vec<Kind> {
-        let slots = self.list(output).iter();
-        slots.map(|slot| self.kind(slot.id())).collect()
+    /// The items of the dock on this output as a drag sees them, in order.
+    pub fn to_drag(&self, output: Option<&str>) -> Vec<drag::Shown<'_>> {
+        let ids = self.list(output).iter().map(Slot::id);
+        let shown = |id| drag::Shown {
+            kind: self.kind(id),
+            id,
+        };
+        ids.map(shown).collect()
     }
 
-    /// Gives an item another place among those of its kind in the dock on this
-    /// output. `follow` then takes what has changed.
-    pub fn move_to(&mut self, output: Option<&str>, item: &str, to: usize) {
-        let kind = self.kind(Some(item));
+    /// What would become of the dragged item in the dock on this output.
+    pub fn aim(&self, over: &DragOver<'_>) -> Aim {
+        let shown = self.to_drag(over.output);
+        if let Some(group) = over.out_of {
+            let group = shown.iter().position(|item| item.id == Some(group));
+            return group.map_or(over.aim, |group| drag::aim_out(&shown, over, group));
+        }
+        let item = shown.iter().position(|item| item.id == Some(over.key));
+        // It is still there, or the drag would have ended.
+        item.map_or(over.aim, |item| {
+            drag::aim(&shown, over, item, self.is_app(over.key))
+        })
+    }
+
+    /// Not a group, and no window without an app.
+    fn is_app(&self, item: &str) -> bool {
+        self.catalog.apps.contains_key(item)
+    }
+
+    /// The icon of an app, wherever it is.
+    pub fn icon_of(&self, app: &str) -> Option<&str> {
+        self.catalog.apps.get(app)?.icon.as_deref()
+    }
+
+    /// Lets go of an app that was dragged out of this group.
+    fn take_out(&mut self, output: Option<&str>, item: &str, group: &str, aim: Aim) {
+        // It may have left it meanwhile.
+        if self.roster.group_of(item).is_none_or(|own| own.id != group) {
+            return;
+        }
+        let shown = self.to_drag(output);
+        if let Some(onto) = aim.onto {
+            if let Some(target) = shown.get(onto).and_then(|target| target.id)
+                && target != group
+            {
+                let target = target.to_owned();
+                self.roster.group_with(item, &target);
+            }
+            return;
+        }
+        let pinned: Vec<&str> = self.roster.pinned().iter().map(String::as_str).collect();
+        let before = drag::before(Kind::Pinned, &shown, aim.to, &pinned).map(str::to_owned);
+        self.roster.ungroup(item);
+        let before = if before.as_deref() == Some(group) && !self.roster.is_group(group) {
+            // The app that was left alone has its place now, right before this one.
+            let pinned = self.roster.pinned();
+            let at = pinned.iter().position(|pinned| pinned == item);
+            at.and_then(|at| pinned.get(at.checked_sub(1)?).cloned())
+        } else {
+            before
+        };
+        self.roster.pin_before(item, before.as_deref());
+        self.roster.tidy_separators();
+    }
+
+    /// Lets go of an item of the dock on this output where it was aimed. `follow`
+    /// then takes what has changed.
+    pub fn drop_at(&mut self, dropped: &Dropped<'_>) {
+        let &Dropped {
+            output,
+            key: item,
+            out_of,
+            aim,
+        } = dropped;
+        if let Some(group) = out_of {
+            return self.take_out(output, item, group, aim);
+        }
+        let own = self.kind(Some(item));
+        let joins = aim.onto.is_some() || aim.crosses;
+        if !matches!(own, Kind::Pinned | Kind::Open) || (joins && !self.is_app(item)) {
+            return;
+        }
+        let mut shown = self.to_drag(output);
+        if let Some(onto) = aim.onto {
+            // Still one that stays: `group_with` takes no other.
+            if let Some(target) = shown.get(onto).and_then(|target| target.id) {
+                let target = target.to_owned();
+                self.roster.group_with(item, &target);
+            }
+            return;
+        }
+        let kind = if aim.crosses { Kind::Pinned } else { own };
         let mut list = match kind {
             Kind::Pinned => self.roster.pinned().to_vec(),
-            Kind::Open => self.open(),
-            Kind::Separator | Kind::Fixed => return,
+            _ => self.open(),
         };
         list.retain(|id| id != item);
         let list: Vec<&str> = list.iter().map(String::as_str).collect();
-        let ids = self.list(output).iter().map(Slot::id);
-        let shown: Vec<_> = ids
-            .filter(|&id| id != Some(item))
-            .map(|id| drag::Shown {
-                kind: self.kind(id),
-                id,
-            })
-            .collect();
-        let before = drag::before(kind, &shown, to, &list).map(str::to_owned);
+        shown.retain(|other| other.id != Some(item));
+        let before = drag::before(kind, &shown, aim.to, &list).map(str::to_owned);
         if kind == Kind::Pinned {
             self.roster.pin_before(item, before.as_deref());
             self.roster.tidy_separators();

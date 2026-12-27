@@ -55,7 +55,8 @@ use crate::{
     blur::{Effect, rounded},
     canvas::{Area, PixelOrder, placed},
     catch::{Catches, screen_around},
-    press::{Button, Click, Key},
+    drag::Drag,
+    press::{Button, Click, Key, is_near},
     scale::Scale,
     shadow::{Shadow, rows_of},
     shell::{Capabilities, Shell},
@@ -63,13 +64,16 @@ use crate::{
 };
 
 /// As with labels: one on the screen, one on its way there, one to draw into.
-const MOST_BUFFERS: usize = 3;
+pub(crate) const MOST_BUFFERS: usize = 3;
 /// Escape in `linux/input-event-codes.h`. This key is the same on every
 /// keyboard, so nothing has to be known of layouts.
 const ESCAPE: u32 = 1;
 /// Hyprland closes the menu for a click on the dock before it tells the dock
 /// of that click, which then belongs to the menu all the same.
 const SAME_CLICK: Duration = Duration::from_millis(100);
+/// How far a popup goes in each direction while an app is dragged out of it
+/// where the button would not be heard of outside: farther than any screen.
+const BEYOND: i32 = 8192;
 
 /// How large a menu is and where its rows are, in logical pixels.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -91,7 +95,7 @@ pub struct MenuLayout {
 
 impl MenuLayout {
     /// The surface of a menu that has this size.
-    const fn with_shadow(&self, (width, height): (u32, u32)) -> (u32, u32) {
+    pub(crate) const fn with_shadow(&self, (width, height): (u32, u32)) -> (u32, u32) {
         let (sides, above, below) = self.shadow;
         (width + 2 * sides, height + above + below)
     }
@@ -166,6 +170,16 @@ pub struct Chosen {
     pub rearranged: bool,
 }
 
+/// What a drag takes out of a menu.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Taken {
+    pub key: Key,
+    /// The corner of its icon in the menu, and the side of that, in logical
+    /// pixels.
+    pub icon: (f32, f32),
+    pub side: f32,
+}
+
 /// Whoever knows what the menus are for. There is one at a time.
 pub trait Menus {
     /// The menu for this click; `None` if there is none for what it is on.
@@ -183,6 +197,13 @@ pub trait Menus {
 
     /// `click` is the one on the row, for the item whose menu it is.
     fn choose(&mut self, windows: &Windows, row: usize, click: &Click) -> Chosen;
+
+    /// What can be dragged into the dock by this row.
+    fn takes(&self, row: usize) -> Option<Taken>;
+
+    /// The menu goes. Returns whether that is to be seen: `draw` is then asked
+    /// for it, without this row, until nothing moves any more.
+    fn folds(&mut self, without: Option<usize>) -> bool;
 
     /// It is gone, whether something was chosen or not.
     fn closed(&mut self);
@@ -281,7 +302,9 @@ pub(crate) struct Menu {
     output: Option<String>,
     pub seat: WlSeat,
     pub spot: Spot,
-    layout: MenuLayout,
+    pub layout: MenuLayout,
+    /// Its corner on the dock's surface.
+    position: Option<(i32, i32)>,
     /// What the compositor has left of it, once it has answered.
     size: Option<(u32, u32)>,
     pool: SlotPool,
@@ -297,6 +320,16 @@ pub(crate) struct Menu {
     highlighted: Option<usize>,
     /// The row on which the left button went down.
     pressed: Option<usize>,
+    /// Where the pointer was last, and where it was then.
+    pointed: Option<(f64, f64)>,
+    pressed_at: Option<(f64, f64)>,
+    /// It is seen on the dock's surface, and the popup shows nothing.
+    pub aside: bool,
+    /// Only while an app is dragged out of it: the popup cannot be seen, and is
+    /// there for the pointer. Its corner on the dock's surface.
+    lent: Option<(f64, f64)>,
+    /// It goes `BEYOND` its place meanwhile.
+    grown: bool,
     /// What the dock is still to be told: it stands still meanwhile.
     pointers: Vec<(u32, LastWord)>,
     opened: Instant,
@@ -305,11 +338,7 @@ pub(crate) struct Menu {
 
 impl Drop for Menu {
     fn drop(&mut self) {
-        if let Some(keyboard) = &self.keyboard
-            && keyboard.version() >= 3
-        {
-            keyboard.release();
-        }
+        self.let_go_of_keys();
         if let Some(viewport) = &self.viewport {
             viewport.destroy();
         }
@@ -337,6 +366,122 @@ impl Menu {
             }
             None => self.pointers.push((pointer, word)),
         }
+    }
+
+    fn let_go_of_keys(&mut self) {
+        if let Some(keyboard) = self.keyboard.take()
+            && keyboard.version() >= 3
+        {
+            keyboard.release();
+        }
+    }
+
+    /// Its corner on the dock's surface, and its size.
+    pub fn place(&self) -> Option<((i32, i32), (u32, u32))> {
+        Some((self.position?, self.size?))
+    }
+
+    pub const fn is_drawn(&self) -> bool {
+        self.drawn.is_some()
+    }
+
+    pub const fn is_lent(&self) -> bool {
+        self.lent.is_some()
+    }
+
+    /// Whether it stands still and can be shown by the dock: not with glass,
+    /// which only blurs behind the popup. Without a grab the compositor does
+    /// not close it.
+    pub fn may_be_aside(&self) -> bool {
+        !self.aside
+            && !self.waiting
+            && !self.moves
+            && !self.is_lent()
+            && self.shadow.is_none()
+            && self.layout.shadow == (0, 0, 0)
+            && self.catches.is_none()
+            && self.drawn.is_some_and(|drawn| drawn.highlighted.is_none())
+    }
+
+    /// Only takes clicks from now on, until it is drawn again.
+    pub fn show_nothing(&mut self, capabilities: &Capabilities) -> Result<(), String> {
+        let (scale, size) = (self.spot.scale, self.size.unwrap_or_default());
+        let (width, height) = (scale.pixels(size.0), scale.pixels(size.1));
+        self.clear(width.cast_signed(), height.cast_signed(), capabilities)?;
+        self.popup.wl_surface().commit();
+        self.aside = true;
+        Ok(())
+    }
+
+    /// Without a commit.
+    fn clear(
+        &mut self,
+        width: i32,
+        height: i32,
+        capabilities: &Capabilities,
+    ) -> Result<(), String> {
+        self.buffers
+            .retain(|buffer| buffer.slot().has_active_buffers());
+        let (buffer, pixels) = self
+            .pool
+            .create_buffer(width, height, width * 4, capabilities.pixels.shm())
+            .map_err(|error| error.to_string())?;
+        // A slot may be larger than what it was made for.
+        let bytes = width.unsigned_abs() as usize * height.unsigned_abs() as usize * 4;
+        pixels[..bytes].fill(0);
+        let surface = self.popup.wl_surface();
+        buffer
+            .attach_to(surface)
+            .map_err(|error| error.to_string())?;
+        surface.damage_buffer(0, 0, width, height);
+        self.buffers.push(buffer);
+        Ok(())
+    }
+
+    /// Makes the popup invisible, but keeps it: the compositor tells it of the
+    /// button that went down on it.
+    fn lend(
+        &mut self,
+        capabilities: &Capabilities,
+        catching: Option<&WpViewporter>,
+        compositor: &CompositorState,
+        qh: &QueueHandle<Shell>,
+    ) -> Result<(), String> {
+        let ((x, y), size) = self.place().ok_or("it was never placed")?;
+        let scale = self.spot.scale;
+        let surface = self.popup.wl_surface().clone();
+        let (width, height) = if catching.is_some() {
+            (1, 1)
+        } else {
+            (scale.pixels(size.0), scale.pixels(size.1))
+        };
+        self.clear(width.cast_signed(), height.cast_signed(), capabilities)?;
+        self.shadow = None;
+        let _replaced = capabilities
+            .blur
+            .apply(&mut self.effect, &surface, &[], compositor, qh)
+            .map_err(|error| error.to_string())?;
+        let corner = (f64::from(x), f64::from(y));
+        if let Some(viewporter) = catching {
+            // Sway tells nothing of what happens outside of the popup.
+            let new = || viewporter.get_viewport(&surface, qh, GlobalData);
+            let viewport = self.viewport.get_or_insert_with(new);
+            let (wide, high) = (size.0.cast_signed(), size.1.cast_signed());
+            viewport.set_destination(wide + 2 * BEYOND, high + 2 * BEYOND);
+            surface.set_buffer_scale(1);
+            surface.set_input_region(None);
+            let xdg = self.popup.xdg_surface();
+            xdg.set_window_geometry(BEYOND, BEYOND, wide, high);
+        }
+        surface.commit();
+        self.grown = catching.is_some();
+        self.aside = false;
+        self.lent = Some(corner);
+        self.highlighted = None;
+        self.pressed = None;
+        // The dock follows the pointer again.
+        self.pointers.clear();
+        Ok(())
     }
 
     fn row_at(&self, at: (f64, f64)) -> Option<usize> {
@@ -451,6 +596,7 @@ impl Menu {
         self.buffers.push(buffer);
         self.whole = all;
         self.drawn = Some(picture);
+        self.aside = false;
         Ok(true)
     }
 }
@@ -466,6 +612,17 @@ pub(crate) struct Dismissed {
 /// the right button on another icon, for its menu.
 fn counts(button: Button, on_own_icon: bool) -> bool {
     button == Button::Right && !on_own_icon
+}
+
+/// Where the pointer is on a popup as large as it was before it has grown. Sway
+/// 1.11 counts from the corner it has now, once it has come to that, but 1.9
+/// from the one it had when the button went down. No pointer goes that far at
+/// once.
+fn since(before: (f64, f64), at: (f64, f64)) -> (f64, f64) {
+    let beyond = f64::from(BEYOND);
+    let far = |at: (f64, f64)| (at.0 - before.0).hypot(at.1 - before.1);
+    let moved = (at.0 - beyond, at.1 - beyond);
+    if far(moved) < far(at) { moved } else { at }
 }
 
 /// The icon and what is between it and the side of the bar that faces the
@@ -529,6 +686,7 @@ impl Shell {
     /// takes a grab.
     pub(crate) fn open_menu(&mut self, click: &Click) {
         self.close_menu("another one opens");
+        self.end_fold();
         self.end_drags("a menu opens");
         let Some(xdg) = &self.xdg else {
             return;
@@ -670,6 +828,7 @@ impl Shell {
             seat: click.seat.clone(),
             spot,
             layout,
+            position: None,
             size: None,
             pool,
             buffers: Vec::new(),
@@ -679,6 +838,11 @@ impl Shell {
             moves: false,
             highlighted: None,
             pressed: None,
+            pointed: None,
+            pressed_at: None,
+            aside: false,
+            lent: None,
+            grown: false,
             pointers: Vec::new(),
             opened: Instant::now(),
             shown: false,
@@ -760,14 +924,42 @@ impl Shell {
     /// The only way for a menu to go. The dock then hears of what its pointers
     /// did meanwhile. Nothing happens without a menu.
     pub(crate) fn close_menu(&mut self, why: &str) {
+        self.menu_goes(why, false, false);
+    }
+
+    /// The same where the user closes it, who may see how it folds up.
+    pub(crate) fn fold_menu(&mut self, why: &str) {
+        self.menu_goes(why, true, false);
+    }
+
+    /// `dismissed`: the compositor shows the popup no more.
+    fn menu_goes(&mut self, why: &str, folds: bool, dismissed: bool) {
         let Some(mut menu) = self.menu.take() else {
             return;
         };
         self.chosen = None;
         self.log(&format!("menu closed: {why}"));
         let (pointers, surface) = (std::mem::take(&mut menu.pointers), menu.dock.clone());
-        drop(menu);
-        self.options.menus.closed();
+        if menu.is_lent() {
+            self.end_member_drag(&surface, why);
+        } else if folds && self.fold(&menu, None) && !menu.aside && !dismissed {
+            let (capabilities, compositor) = (&self.capabilities, &self.compositor);
+            let gone = menu.lend(capabilities, None, compositor, &self.qh);
+            match (gone, &mut self.fold) {
+                (Ok(()), Some(fold)) => {
+                    // No more clicks and keys for it.
+                    menu.catches = None;
+                    menu.let_go_of_keys();
+                    fold.gone = Some(menu);
+                }
+                (Err(error), _) => self.log(&format!("a menu is seen for longer: {error}")),
+                _ => {}
+            }
+        }
+        self.end_aside();
+        if self.fold.is_none() {
+            self.options.menus.closed();
+        }
         let Some(index) = self.index_of(&surface) else {
             return;
         };
@@ -789,6 +981,7 @@ impl Shell {
     pub(crate) fn menu_pointed(&mut self, at: (f64, f64)) {
         if let Some(menu) = &mut self.menu {
             menu.highlighted = menu.row_at(at);
+            menu.pointed = Some(at);
         }
     }
 
@@ -804,7 +997,86 @@ impl Shell {
         if let Some(menu) = &mut self.menu {
             // Not the place: until the pointer moves, Hyprland's is made up.
             menu.pressed = menu.highlighted;
+            menu.pressed_at = menu.pointed;
         }
+    }
+
+    /// The place on the dock's surface of one on the popup, while an app is
+    /// dragged out of that.
+    pub(crate) fn lent_at(&mut self, at: (f64, f64)) -> Option<(WlSurface, (f64, f64))> {
+        let menu = self.menu.as_mut()?;
+        let corner = menu.lent?;
+        let (x, y) = match menu.pointed {
+            Some(before) if menu.grown => since(before, at),
+            _ => at,
+        };
+        menu.pointed = Some((x, y));
+        Some((menu.dock.clone(), (corner.0 + x, corner.1 + y)))
+    }
+
+    /// Whether the pointer takes along what the button is down on.
+    pub(crate) fn menu_pulls(&self, at: (f64, f64)) -> bool {
+        self.menu.as_ref().is_some_and(|menu| {
+            let from = menu.pressed_at.filter(|_| menu.pressed.is_some());
+            from.is_some_and(|from| !is_near(from, at))
+        })
+    }
+
+    /// Starts to drag an app out of the menu. The rest of that folds up.
+    pub(crate) fn take_out(&mut self, pointer: u32, at: (f64, f64)) {
+        let Some(mut menu) = self.menu.take() else {
+            return;
+        };
+        let taken = self.taken(&menu, pointer, at);
+        let mut fails = false;
+        let lent = taken.and_then(|(index, drag)| {
+            let row = menu.pressed;
+            self.fold(&menu, row);
+            let catching = self.xdg.as_ref().and_then(|xdg| xdg.catching.as_ref());
+            let (capabilities, compositor) = (&self.capabilities, &self.compositor);
+            let lent = menu.lend(capabilities, catching, compositor, &self.qh);
+            if let Err(error) = &lent {
+                self.log(&format!("nothing can be taken out of the menu: {error}"));
+                fails = true;
+            }
+            lent.ok().map(|()| (index, drag))
+        });
+        // Not again with each motion. It can still be a click.
+        menu.pressed_at = None;
+        self.menu = Some(menu);
+        if let Some((index, drag)) = lent {
+            self.docks[index].menu = false;
+            self.docks[index].end_drag();
+            self.docks[index].drag = Some(drag);
+            self.log("drag started: out of a group");
+            self.member_to(pointer, at);
+        } else if fails {
+            // The rest of it folds up already.
+            self.close_menu("it cannot be drawn");
+        }
+    }
+
+    /// The dock of the menu, and what is dragged out of it.
+    fn taken(&self, menu: &Menu, pointer: u32, at: (f64, f64)) -> Option<(usize, Drag)> {
+        let taken = self.options.menus.takes(menu.pressed?)?;
+        let index = self.index_of(&menu.dock)?;
+        let (from, ((x, y), _)) = (menu.pressed_at?, menu.place()?);
+        let part = |at: f64, corner: f32| {
+            let part = (at as f32 - corner) / taken.side.max(1.0);
+            // It may have been the name.
+            part.clamp(0.0, 1.0)
+        };
+        let grip = (part(from.0, taken.icon.0), part(from.1, taken.icon.1));
+        let at = (f64::from(x) + at.0, f64::from(y) + at.1);
+        let may = self.capabilities.subcompositor.is_some()
+            && !self
+                .docks
+                .iter()
+                .any(|dock| dock.drag.as_ref().is_some_and(Drag::is_held))
+            && self.docks[index].arrangement == self.arrangement
+            && self.docks[index].is_current();
+        let drag = self.docks[index].member_drag(pointer, taken.key, &menu.key, grip, at);
+        drag.filter(|_| may).map(|drag| (index, drag))
     }
 
     /// And up again.
@@ -849,7 +1121,7 @@ impl Shell {
         let own = |dock: &WlSurface, own: &Key| dock == surface && key == Some(own);
         let on_own_icon = if let Some(menu) = &self.menu {
             let on_own_icon = own(&menu.dock, &menu.key);
-            self.close_menu("a click on the dock");
+            self.fold_menu("a click on the dock");
             on_own_icon
         } else if let Some(last) = dismissed.filter(|last| last.at.elapsed() < SAME_CLICK) {
             own(&last.dock, &last.key)
@@ -872,7 +1144,17 @@ impl Shell {
         if let Some(then) = chosen.start {
             self.with_token(&click, then);
         }
-        self.close_menu("a row is chosen");
+        self.fold_menu("a row is chosen");
+    }
+
+    /// Where the icon of this item is about to be.
+    pub(crate) fn next_spot(&self, index: usize, key: &Key) -> Option<Spot> {
+        let dock = &self.docks[index];
+        if dock.arrangement == self.arrangement {
+            dock.next_spot(&dock.placement, key)
+        } else {
+            dock.next_spot(&self.placement(dock.name.as_deref()), key)
+        }
     }
 
     /// Closes the menu if its icon is about to be elsewhere.
@@ -884,14 +1166,13 @@ impl Shell {
             return self.close_menu("its dock is gone");
         };
         let dock = &self.docks[index];
+        if menu.is_lent() && !dock.drag.as_ref().is_some_and(Drag::is_held) {
+            return self.close_menu("its app is let go");
+        }
         if dock.hide.goes() {
             return self.close_menu("the dock hides");
         }
-        let next = if dock.arrangement == self.arrangement {
-            dock.next_spot(&dock.placement, &menu.key)
-        } else {
-            dock.next_spot(&self.placement(dock.name.as_deref()), &menu.key)
-        };
+        let next = self.next_spot(index, &menu.key);
         let catches = menu.catches.as_ref();
         if next != Some(menu.spot) {
             self.close_menu("its icon has moved");
@@ -906,7 +1187,7 @@ impl Shell {
         let Some(menu) = &mut self.menu else {
             return;
         };
-        let Some(size) = menu.size.filter(|_| !menu.waiting) else {
+        let Some(size) = menu.size.filter(|_| !menu.waiting && !menu.is_lent()) else {
             return;
         };
         let picture = Picture {
@@ -916,6 +1197,10 @@ impl Shell {
             label_version: self.label_version,
         };
         if menu.drawn == Some(picture) && !menu.moves {
+            if let Err(error) = self.put_aside() {
+                self.log(&format!("cannot draw a menu: {error}"));
+                self.close_menu("it cannot be drawn");
+            }
             return;
         }
         let menus = &mut *self.options.menus;
@@ -946,6 +1231,7 @@ impl Shell {
             let text = format!("menu shown; {width}x{height}, after {took:.1} ms");
             self.log(&text);
         }
+        self.end_aside();
     }
 }
 
@@ -972,6 +1258,7 @@ impl PopupHandler for Shell {
             let size = (fits(configure.width, width), fits(configure.height, height));
             let before = menu.size.map_or(height, |size| size.1);
             menu.size = Some(size);
+            menu.position = Some(configure.position);
             if size.1 != before
                 && let Some(layout) = self.options.menus.fit(size.1)
             {
@@ -1004,7 +1291,7 @@ impl PopupHandler for Shell {
             dock: menu.dock.clone(),
             key: Key::clone(&menu.key),
         });
-        self.close_menu("by the compositor");
+        self.menu_goes("by the compositor", true, true);
     }
 }
 
@@ -1028,7 +1315,7 @@ impl Dispatch2<WlKeyboard, Shell> for MenuKeys {
         {
             let menu = shell.menu.as_ref();
             if menu.is_some_and(|menu| menu.keyboard.as_ref() == Some(keyboard)) {
-                shell.close_menu("Escape");
+                shell.fold_menu("Escape");
             }
         }
     }
@@ -1037,6 +1324,19 @@ impl Dispatch2<WlKeyboard, Shell> for MenuKeys {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_pointer_stays_where_it_is_when_the_popup_grows() {
+        let beyond = f64::from(BEYOND);
+        let mut before = (170.0, 100.0);
+        // From one end of a wide desktop to the other, in both ways to count.
+        for place in [(236.0, -190.0), (-3000.0, -900.0), (900.0, 40.0)] {
+            let grown = (place.0 + beyond, place.1 + beyond);
+            assert_eq!(since(before, place), place);
+            assert_eq!(since(before, grown), place);
+            before = place;
+        }
+    }
 
     fn layout() -> MenuLayout {
         MenuLayout {

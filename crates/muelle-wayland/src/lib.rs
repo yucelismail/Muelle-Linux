@@ -12,6 +12,7 @@ mod canvas;
 mod catch;
 mod clear;
 mod drag;
+mod fold;
 mod frames;
 mod geometry;
 mod hide;
@@ -30,11 +31,11 @@ mod shell;
 mod windows;
 
 pub use activation::WithToken;
-pub use canvas::{Area, Canvas, Draw, DrawAway, Item, Lifts, PixelOrder};
-pub use drag::{DragCanvas, DragOver, Drags, Dropped};
+pub use canvas::{AROUND, Area, Canvas, Draw, DrawAway, Item, Lifts, PixelOrder};
+pub use drag::{Aim, DragCanvas, DragOver, Drags, Dropped};
 pub use geometry::{Hiding, Placement};
 pub use label::{LabelCanvas, Labels};
-pub use menu::{Chosen, MenuCanvas, MenuDrawn, MenuLayout, MenuPlace, Menus};
+pub use menu::{Chosen, MenuCanvas, MenuDrawn, MenuLayout, MenuPlace, Menus, Taken};
 pub use press::{Button, Click, Key};
 pub use shell::{
     Error, FollowWindows, OnClick, Options, Peek, Peeks, PlacementFor, Shell, WindowsIn,

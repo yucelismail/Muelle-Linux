@@ -44,18 +44,58 @@ const GONE: f32 = 2.5;
 /// As with labels: one on the screen, one on its way there, one to draw into.
 const MOST_BUFFERS: usize = 3;
 
+/// What letting an item go would do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Aim {
+    /// The place among all items that it would have.
+    pub to: usize,
+    /// It would belong to another part of the dock than now, which its place
+    /// alone may not tell.
+    pub crosses: bool,
+    /// The item that it would be put together with instead. Meanwhile it keeps
+    /// the place it had last.
+    pub onto: Option<usize>,
+}
+
+impl Aim {
+    /// Nothing: this is the item's own place.
+    pub const fn home(item: usize) -> Self {
+        Self {
+            to: item,
+            crosses: false,
+            onto: None,
+        }
+    }
+
+    /// Right behind the group that an app is dragged out of: where it comes
+    /// when it is let go anywhere else.
+    pub const fn behind(group: usize) -> Self {
+        Self {
+            to: group + 1,
+            ..Self::home(group)
+        }
+    }
+}
+
 /// Where an item is held.
 #[derive(Debug)]
 pub struct DragOver<'a> {
     /// As in `Canvas`.
     pub output: Option<&'a str>,
     pub key: &'a str,
+    /// The group that it is dragged out of. It has no place of its own then, and
+    /// `Aim::to` is before which item it would come, or the number of all.
+    pub out_of: Option<&'a str>,
     /// All items in the order in which they are shown now, the dragged one where
-    /// it would be let go: the index in `Placement::items`, and where the middle
-    /// is along the bar once nothing moves.
-    pub items: &'a [(usize, f32)],
-    /// Where the pointer is along the bar.
-    pub along: f32,
+    /// it would be let go: the index in `Placement::items`, and where it is on
+    /// the bar once nothing moves.
+    pub items: &'a [(usize, Rect)],
+    /// Between two icons at rest.
+    pub gap: f32,
+    /// Where the pointer is along the bar and across it.
+    pub at: (f32, f32),
+    /// What it was last.
+    pub aim: Aim,
 }
 
 /// An item was let go.
@@ -63,8 +103,10 @@ pub struct DragOver<'a> {
 pub struct Dropped<'a> {
     pub output: Option<&'a str>,
     pub key: &'a str,
-    /// Its place among all items, as `Drags::over` has said.
-    pub to: usize,
+    /// As in `DragOver`.
+    pub out_of: Option<&'a str>,
+    /// As `Drags::over` has said.
+    pub aim: Aim,
 }
 
 /// A buffer to draw the icon into. Everywhere else it is transparent.
@@ -73,8 +115,9 @@ pub struct DragCanvas<'a> {
     pub output: Option<&'a str>,
     pub pixels: &'a mut [u8],
     pub width: u32,
-    /// Index in `Placement::items`.
-    pub item: usize,
+    /// Index in `Placement::items`, unless it is dragged out of a group.
+    pub item: Option<usize>,
+    pub key: &'a str,
     /// How far the icon is from the left and from the top, in pixels as all here.
     pub inset: u32,
     /// As in `Canvas`. It is drawn at the larger one.
@@ -87,12 +130,12 @@ pub trait Drags {
     /// Whether this item can be dragged now.
     fn takes(&self, key: &str) -> bool;
 
-    /// The place among all items that it would have if it were let go here.
-    fn over(&self, over: &DragOver<'_>) -> usize;
+    /// What would follow if it were let go here.
+    fn over(&self, over: &DragOver<'_>) -> Aim;
 
     fn draw(&mut self, canvas: DragCanvas<'_>);
 
-    /// It has this place now. Returns whether the docks have other items, as
+    /// It is where it was aimed. Returns whether the docks have other items, as
     /// `Shell::rearrange`.
     fn dropped(&mut self, windows: &Windows, dropped: Dropped<'_>) -> bool;
 }
@@ -189,7 +232,11 @@ enum Phase {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Aside {
     /// Whose place is empty.
-    pub item: usize,
+    pub item: Option<usize>,
+    /// Which one has the frame.
+    pub onto: Option<usize>,
+    /// Before which one there is a line.
+    pub line: Option<usize>,
     turn: u32,
     gone: f32,
 }
@@ -199,6 +246,8 @@ pub(crate) struct Drag {
     ghost: Option<Ghost>,
     pointer: u32,
     key: Key,
+    /// The group that it is dragged out of. `item` is that then.
+    out_of: Option<Key>,
     /// Its index, and all keys: with other ones it ends.
     item: usize,
     keys: Vec<Option<Key>>,
@@ -207,8 +256,8 @@ pub(crate) struct Drag {
     /// Where the pointer is on the dock's surface, or beyond it.
     at: (f64, f64),
     phase: Phase,
-    /// Its place among all items if it is let go now.
-    to: usize,
+    /// What follows if it is let go now.
+    aim: Aim,
     slides: Slides,
     /// The ghost is still to follow.
     moved: bool,
@@ -223,9 +272,14 @@ impl Drag {
         self.pointer == pointer && self.is_held()
     }
 
-    pub const fn aside(&self) -> Aside {
+    pub fn aside(&self) -> Aside {
+        let is_member = self.out_of.is_some();
+        let aim = (!is_member || self.is_held()).then_some(self.aim);
+        let to = aim.filter(|aim| aim.onto.is_none()).map(|aim| aim.to);
         Aside {
-            item: self.item,
+            item: (!is_member).then_some(self.item),
+            onto: aim.and_then(|aim| aim.onto),
+            line: to.filter(|_| is_member),
             turn: self.slides.turn,
             gone: self.slides.gone,
         }
@@ -259,9 +313,22 @@ impl Drag {
         matches!(self.phase, Phase::Back(_, gone) if gone >= 1.0) && self.slides.gone >= 1.0
     }
 
-    fn go_to(&mut self, to: usize, geometry: &Geometry) {
-        self.to = to;
-        let order = order(self.keys.len(), self.item, to);
+    /// Whether nothing follows if it is let go.
+    fn stays(&self) -> bool {
+        if self.out_of.is_some() {
+            self.aim.onto == Some(self.item)
+        } else {
+            self.aim == Aim::home(self.item)
+        }
+    }
+
+    fn turn_to(&mut self, aim: Aim, geometry: &Geometry) {
+        self.aim = aim;
+        if self.out_of.is_some() {
+            // The dock only changes once it is let go.
+            return;
+        }
+        let order = order(self.keys.len(), self.item, aim.to);
         self.slides.go(geometry.places_in(&order));
     }
 }
@@ -495,7 +562,12 @@ impl Dock {
                 x: drag.at.0 as f32 - drag.grip.0 * side,
                 y: drag.at.1 as f32 - drag.grip.1 * side,
                 side,
-                opacity: opacity(self.geometry.beyond(along) / rest),
+                opacity: if drag.out_of.is_some() {
+                    // It was away from the dock from the start.
+                    1.0
+                } else {
+                    opacity(self.geometry.beyond(along) / rest)
+                },
             }
         };
         let spot = match drag.phase {
@@ -505,11 +577,21 @@ impl Dock {
                 let items = placed(&self.geometry, self.size, Scale::ONE, pose).items;
                 let (_, home) = *items.get(drag.item)?;
                 let Rect { x, y, width, .. } = home;
-                let home = Spot {
-                    x,
-                    y,
-                    side: width,
-                    opacity: 1.0,
+                let home = if drag.out_of.is_some() {
+                    // Into its group.
+                    Spot {
+                        x: x + width / 4.0,
+                        y: y + width / 4.0,
+                        side: width / 2.0,
+                        opacity: 0.0,
+                    }
+                } else {
+                    Spot {
+                        x,
+                        y,
+                        side: width,
+                        opacity: 1.0,
+                    }
                 };
                 from.towards(home, eased(gone))
             }
@@ -522,7 +604,7 @@ impl Dock {
         self.geometry.beyond(on_bar) <= NEAR * self.geometry.icon_sides().0
     }
 
-    /// Finds the place that the item would have now.
+    /// Finds what would become of the item now.
     pub fn steer(&mut self, drags: &dyn Drags) {
         let Some(drag) = &self.drag else {
             return;
@@ -530,33 +612,40 @@ impl Dock {
         if !drag.is_held() || !drag.moved {
             return;
         }
-        let (along, across) = self.geometry.on_bar(self.size, drag.at);
-        let to = if self.drag_is_near((along, across)) {
+        let at = self.geometry.on_bar(self.size, drag.at);
+        let aim = if self.drag_is_near(at) {
             // Where they are going to be, or the place would change with each
             // frame of their way.
             let settled = self.geometry.at_places(&drag.slides.to);
             let mut pose = self.hover.goal();
-            pose.cursor = along;
+            pose.cursor = at.0;
             let rects = settled.magnified(pose).rects;
-            let middle = |index: usize| {
-                let rect = rects.get(index)?;
-                Some((index, rect.x + rect.width / 2.0))
+            let place = |index: usize| Some((index, *rects.get(index)?));
+            let to = if drag.out_of.is_some() {
+                drag.item
+            } else {
+                drag.aim.to
             };
-            let items = order(drag.keys.len(), drag.item, drag.to);
-            let items: Vec<_> = items.into_iter().filter_map(middle).collect();
+            let items = order(drag.keys.len(), drag.item, to);
+            let items: Vec<_> = items.into_iter().filter_map(place).collect();
             drags.over(&DragOver {
                 output: self.name.as_deref(),
                 key: &drag.key,
+                out_of: drag.out_of.as_deref(),
                 items: &items,
-                along,
+                gap: self.geometry.gap(),
+                at,
+                aim: drag.aim,
             })
+        } else if drag.out_of.is_some() {
+            Aim::behind(drag.item)
         } else {
-            drag.item
+            Aim::home(drag.item)
         };
         if let Some(drag) = &mut self.drag
-            && drag.to != to
+            && drag.aim != aim
         {
-            drag.go_to(to, &self.geometry);
+            drag.turn_to(aim, &self.geometry);
         }
     }
 
@@ -593,7 +682,8 @@ impl Dock {
         let look = ghost.look(spot, side, corner);
         let factor = ghost.scale.factor() as f32;
         let (rest, _) = self.geometry.icon_sides();
-        let (width, item) = (ghost.pixels, drag.item);
+        let (width, item, key) = (ghost.pixels, drag.item, &*drag.key);
+        let item = drag.out_of.is_none().then_some(item);
         let sides = (
             (rest * factor).round().max(1.0) as u32,
             largest_side(side, factor, width),
@@ -606,6 +696,7 @@ impl Dock {
                 pixels,
                 width,
                 item,
+                key,
                 inset: width.saturating_sub(sides.1) / 2,
                 icon_sides: sides,
                 order: format.order(),
@@ -664,6 +755,35 @@ impl Dock {
         }
     }
 
+    /// One of an app that the menu of this group had.
+    pub fn member_drag(
+        &self,
+        pointer: u32,
+        key: Key,
+        group: &Key,
+        grip: (f32, f32),
+        at: (f64, f64),
+    ) -> Option<Drag> {
+        let keys = self.placement.keys.clone();
+        let is_group = |other: &Option<Key>| other.as_ref() == Some(group);
+        let item = keys.iter().position(is_group)?;
+        let places = self.geometry.places_in(&order(keys.len(), item, item));
+        Some(Drag {
+            ghost: None,
+            pointer,
+            key,
+            out_of: Some(Key::clone(group)),
+            item,
+            keys,
+            grip,
+            at,
+            phase: Phase::Held,
+            aim: Aim::behind(item),
+            slides: Slides::at(places),
+            moved: true,
+        })
+    }
+
     /// Has the icon go back to its place.
     fn send_back(&mut self) {
         let spot = self.drag_spot();
@@ -674,7 +794,7 @@ impl Dock {
             return self.end_drag();
         };
         drag.phase = Phase::Back(spot, 0.0);
-        drag.go_to(drag.item, &self.geometry);
+        drag.turn_to(Aim::home(drag.item), &self.geometry);
     }
 }
 
@@ -767,12 +887,13 @@ impl Shell {
             ghost: None,
             pointer,
             key,
+            out_of: None,
             item,
             keys,
             grip,
             at,
             phase: Phase::Held,
-            to: item,
+            aim: Aim::home(item),
             slides,
             moved: true,
         });
@@ -794,7 +915,8 @@ impl Shell {
         // Before the dock hears that nothing is dragged any more.
         dock.steer(&*self.options.drags);
         let near = dock.drag_is_near(dock.geometry.on_bar(dock.size, at));
-        if let Some(drag) = dock.drag.as_mut().filter(|_| near) {
+        let counts = |drag: &&mut Drag| near || drag.out_of.is_some();
+        if let Some(drag) = dock.drag.as_mut().filter(counts) {
             drag.phase = Phase::Dropped;
         } else {
             self.cancel_drag(index, "let go away from the dock");
@@ -807,6 +929,47 @@ impl Shell {
     pub(crate) fn drag_lost(&mut self, pointer: u32, why: &str) {
         if let Some(index) = self.dragging(pointer) {
             self.cancel_drag(index, why);
+        }
+    }
+
+    /// The pointer that drags an app out of a menu is at this place of that.
+    pub(crate) fn member_to(&mut self, pointer: u32, at: (f64, f64)) {
+        let Some((dock, at)) = self.lent_at(at) else {
+            return;
+        };
+        self.drag_to(pointer, at);
+        if let Some(index) = self.index_of(&dock) {
+            self.point(index, pointer, false, at);
+        }
+    }
+
+    /// And has let go of it there. `check_menu` then closes the menu.
+    pub(crate) fn member_released(&mut self, pointer: u32, at: (f64, f64), lost: bool) {
+        let Some((dock, at)) = self.lent_at(at) else {
+            return;
+        };
+        self.drag_released(pointer, at, lost);
+        // If it is on the dock that hears of it once the popup is gone.
+        if let Some(index) = self.index_of(&dock) {
+            self.docks[index].left(pointer);
+        }
+    }
+
+    /// The menu that an app is dragged out of goes. If that is not because the
+    /// app was let go, it stays in its group.
+    pub(crate) fn end_member_drag(&mut self, dock: &WlSurface, why: &str) {
+        let Some(index) = self.index_of(dock) else {
+            return;
+        };
+        let drag = self.docks[index].drag.as_ref();
+        if let Some(pointer) = drag.filter(|drag| drag.is_held()).map(|drag| drag.pointer) {
+            self.cancel_drag(index, why);
+            self.docks[index].left(pointer);
+        }
+        // Popups that ask for its place are above the menu.
+        let asks = |beside: &&mut Beside| beside.offset().is_none();
+        if let Some(beside) = self.docks[index].beside.as_mut().filter(asks) {
+            beside.forget();
         }
     }
 
@@ -844,21 +1007,28 @@ impl Shell {
             if drag.phase != Phase::Dropped {
                 continue;
             }
-            if drag.to == drag.item {
+            if drag.stays() {
                 self.cancel_drag(index, "let go in its own place");
                 continue;
             }
             let dropped = Dropped {
                 output: dock.name.as_deref(),
                 key: &drag.key,
-                to: drag.to,
+                out_of: drag.out_of.as_deref(),
+                aim: drag.aim,
+            };
+            let what = match drag.aim {
+                Aim { onto: Some(_), .. } => "put together",
+                _ if drag.out_of.is_some() => "out of its group",
+                Aim { crosses: true, .. } => "moved to another part",
+                _ => "moved",
             };
             if self.options.drags.dropped(&self.windows, dropped) {
                 self.docks[index].end_drag();
-                self.log("drag ended: moved");
+                self.log(&format!("drag ended: {what}"));
                 self.rearrange();
             } else {
-                self.cancel_drag(index, "nothing to move");
+                self.cancel_drag(index, "the docks stay as they are");
             }
         }
     }

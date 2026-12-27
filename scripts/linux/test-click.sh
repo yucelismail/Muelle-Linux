@@ -124,7 +124,8 @@ common() {
   sleep 0.35
   over red
   pointer press
-  over yellow
+  # Over its middle it would make a group.
+  pointer move $((W / 2 + 8)) $((H - 41))
   pointer release
   stays "$before"
   over red

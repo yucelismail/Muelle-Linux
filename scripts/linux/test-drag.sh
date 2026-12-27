@@ -42,12 +42,15 @@ start() { # more settings
   quiet_for 0.8
   stat_of_config=$(stat -c %y "$CONFIG")
 }
-# The pinned items in the settings; `|` for a separator.
+# The pinned items in the settings; `|` for a separator, and for a group its
+# apps with a `+` between them.
 pinned() {
   python3 - "$CONFIG" <<'PY'
 import json, sys
-ids = json.load(open(sys.argv[1]))["pinned"]
-print(*("|" if ":separator:" in id else id.removesuffix(".desktop") for id in ids))
+config = json.load(open(sys.argv[1]))
+name = lambda id: id.removesuffix(".desktop")
+groups = {group["id"]: "+".join(map(name, group["apps"])) for group in config.get("groups", [])}
+print(*("|" if ":separator:" in id else groups.get(id) or name(id) for id in config["pinned"]))
 PY
 }
 is_untouched() {
@@ -92,6 +95,14 @@ scale, x, y = float(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4])
 at = header.end() + (int(y * scale) * int(header[1]) + int(x * scale)) * 3
 print(data[at:at + 3].hex())
 PY
+}
+
+# Whether there is something of the frame's blue at a place.
+is_line() { # x
+  python3 -c '
+import sys
+red, _, blue = bytes.fromhex(sys.argv[1])
+sys.exit(blue < red + 60)' "$(color_at "$1" "$Y")"
 }
 
 # `dock` cannot read a picture in which the dock is half away.
@@ -173,6 +184,175 @@ common() {
   [[ $before == "$(runs)" ]] || fail "the dock is busy after a drag"
   alive || fail "the dock is gone"
   stop_dock
+
+  begin "$1: an app joins the one under it, and the next one their group"
+  start
+  local three
+  three=$(width)
+  hold "$(x_of 0)" $Y "$(x_of 1)" $Y
+  is_untouched || fail "the settings are written during a drag"
+  # Given up over it, nothing has happened.
+  pointer right-press
+  expect "the right button" ended
+  pointer right-release
+  drop
+  sleep 0.4
+  is_untouched || fail "the settings are written"
+  hold "$(x_of 0)" $Y "$(x_of 1)" $Y $((W / 2)) $((H - 400))
+  drop
+  expect "let go away from the dock" ended
+  is_untouched || fail "the settings are written"
+  hold "$(x_of 0)" $Y "$(x_of 1)" $Y
+  drop
+  expect "put together" ended
+  expect "yellow+red blue" pinned
+  expect $((three - 60)) width
+  # A group only finds a place, also over the middle of an app.
+  hold $((W / 2 - 30)) $Y $((W / 2 + 44)) $Y
+  drop
+  expect "blue yellow+red" pinned
+  hold $((W / 2 - 30)) $Y $((W / 2 + 30)) $Y
+  drop
+  expect "yellow+red+blue" pinned
+  expect $((three - 120)) width
+  alive || fail "the dock is gone"
+  stop_dock
+}
+
+# The left button on the group, which is the last one of so many items, and then
+# on an app of it: that is held at the last of the places. Without
+# magnification, so that all is where it is at rest.
+# The first app is right above it, and the last one farther to the right.
+GROUP_X=0 FAN=0
+unfolds() { # items
+  GROUP_X=$((W / 2 + 30 * ($1 - 1))) FAN=$((H - 112))
+  local shown
+  shown=$(grep -c 'menu shown' "$LOG" || true)
+  sleep 0.35
+  pointer move $GROUP_X $Y
+  sleep 0.1
+  pointer press
+  pointer release
+  expect $((shown + 1)) grep -c 'menu shown' "$LOG"
+  # It takes its time to unfold.
+  sleep 0.4
+}
+take() { # items x y, and more of these
+  unfolds "$1"
+  shift
+  pointer move $((GROUP_X - 3)) $FAN
+  pointer move $GROUP_X $FAN
+  pointer press
+  local started
+  started=$(drags)
+  pointer move $((GROUP_X + 12)) $((FAN - 4))
+  expect $((started + 1)) drags
+  while (($# > 0)); do
+    pointer move "$1" "$2"
+    shift 2
+  done
+}
+with_group() { # apps of the group
+  stat_of_config=''
+  start_dock "{\"pinned\": [\"yellow.desktop\", \"muelle:group:1\"], \"groups\": [{\"id\": \"muelle:group:1\", \"apps\": [$1]}], \"showRecents\": false, \"magnification\": false}"
+  expect 1 shown
+  quiet_for 0.8
+  stat_of_config=$(stat -c %y "$CONFIG")
+}
+folded() { grep -c 'menu folded up' "$LOG" || true; }
+
+groups() {
+  begin "$1: a group folds up from the last app to the first"
+  with_group '"red.desktop", "blue.desktop"'
+  unfolds 2
+  if [[ $KIND == sway ]]; then
+    expect ff0000 color_at $((GROUP_X + 4)) $FAN
+    expect 0000ff color_at $((GROUP_X + 29)) $((FAN - 62))
+  fi
+  # On its icon, and beside it.
+  for place in "$GROUP_X $Y" "200 200"; do
+    local before
+    before=$(folded)
+    # shellcheck disable=SC2086 # two numbers
+    pointer move $place
+    pointer press
+    pointer release
+    if [[ $BESIDE == 1 ]]; then
+      # As in Hyprland, which does that itself.
+      expect 1 grep -c 'menu closed' "$LOG"
+      break
+    fi
+    expect $((before + 1)) folded
+    if [[ $KIND == sway ]]; then
+      expect "$(color_at 100 100)" color_at $((GROUP_X + 4)) $FAN
+    fi
+    [[ $place == 200* ]] || unfolds 2
+  done
+  is_untouched || fail "the settings are written"
+  rests
+
+  begin "$1: an app that is taken out of a group is beside it"
+  take 2 $((W / 2)) $((H - 400))
+  if [[ $KIND == sway ]]; then
+    # It is seen however far away it is, the other one has folded up, and a
+    # line tells where it comes: 4 behind the group.
+    expect ff0000 color_at $((W / 2)) $((H - 400))
+    expect "$(color_at 100 100)" color_at $((GROUP_X + 29)) $((FAN - 62))
+    eventually is_line $((GROUP_X + 28)) || fail "there is no line"
+  fi
+  is_untouched || fail "the settings are written during a drag"
+  drop
+  expect "out of its group" ended
+  # The other one is alone, and no group any more.
+  expect "yellow blue red" pinned
+  [[ $KIND == kwin ]] || shows "yellow blue red"
+  rests
+  stop_dock
+
+  begin "$1: or where the line is, or in another group"
+  with_group '"red.desktop", "blue.desktop"'
+  # What is dragged must not cover the line.
+  take 2 $((W / 2 - 95)) $Y
+  [[ $KIND == kwin ]] || eventually is_line $((W / 2 - 30 - 28)) || fail "there is no line"
+  drop
+  expect "red yellow blue" pinned
+  stop_dock
+  with_group '"red.desktop", "blue.desktop"'
+  take 2 $((W / 2 - 30)) $Y
+  drop
+  expect "put together" ended
+  expect "yellow+red blue" pinned
+  stop_dock
+
+  begin "$1: it stays in its group over that, and when it is given up"
+  with_group '"red.desktop", "blue.desktop"'
+  take 2 $((W / 2)) $((H - 400)) $((W / 2 + 30)) $Y
+  drop
+  expect "let go in its own place" ended
+  sleep 0.3
+  take 2 $((W / 2)) $((H - 400))
+  pointer right-press
+  pointer right-release
+  drop
+  # KWin closes the popup for that button.
+  given_up() { [[ $(ended) == @(the right button|by the compositor) ]]; }
+  eventually given_up || fail "it has ended: $(ended)"
+  if [[ $KIND == kwin ]]; then
+    take 2 $((W / 2)) $((H - 400))
+    pointer key 1
+    drop
+    expect Escape ended
+  fi
+  sleep 0.4
+  expect "yellow red+blue" pinned
+  is_untouched || fail "the settings are written"
+  # And the dock works as before.
+  hold $((W / 2 - 30)) $Y $((W / 2 + 60)) $Y
+  drop
+  expect "red+blue yellow" pinned
+  alive || fail "the dock is gone"
+  rests
+  stop_dock
 }
 
 # With windows, in Sway.
@@ -189,7 +369,7 @@ windows_change() {
   equals "red yellow blue" pinned || fail "the order is another one"
   shows "red. yellow blue | green."
 
-  begin "$1: an open app stays among the open ones"
+  begin "$1: an open app moves among the open ones"
   tell "open yellow" "open blue"
   stop_dock
   start_dock '{"pinned": ["red.desktop"], "showRecents": false}'
@@ -201,11 +381,71 @@ windows_change() {
   hold $((W / 2 - 36)) $Y $((W / 2)) $Y $((W / 2 + 160)) $Y
   drop
   shows "red. | $two $three $one"
-  hold $((W / 2 + 96)) $Y $((W / 2)) $Y $((W / 2 - 130)) $Y
+  equals red pinned || fail "an open app is pinned"
+  # Not as far as the pinned one.
+  hold $((W / 2 + 96)) $Y $((W / 2)) $Y $((W / 2 - 50)) $Y
   drop
   shows "red. | $one $two $three"
   equals red pinned || fail "an open app is pinned"
+
+  begin "$1: among the pinned ones it is pinned"
+  hold $((W / 2 + 96)) $Y $((W / 2)) $Y $((W / 2 - 150)) $Y
+  drop
+  expect "moved to another part" ended
+  expect "${three%.} red" pinned
+  shows "$three red. | $one $two"
+  # And stays pinned over the open ones.
+  hold $((W / 2 - 96)) $Y $((W / 2)) $Y $((W / 2 + 160)) $Y
+  drop
+  expect "red ${three%.}" pinned
+  shows "red. $three | $one $two"
+
+  begin "$1: an open app joins a pinned one"
+  # Under the pointer the first icon is farther out than at rest.
+  hold $((W / 2 + 96)) $Y $((W / 2)) $Y $((W / 2 - 125)) $Y
+  drop
+  expect "red+${two%.} ${three%.}" pinned
+  # Over one that is only open it joins nothing.
+  hold $((W / 2 - 6)) $Y $((W / 2 + 66)) $Y
+  drop
+  sleep 0.4
+  equals "red+${two%.} ${three%.}" pinned || fail "something has joined: $(pinned)"
   tell "close red" "close green" "close yellow" "close blue"
+  stop_dock
+
+  begin "$1: a window without an app cannot be pinned"
+  start_dock '{"pinned": ["red.desktop", "yellow.desktop"], "showRecents": false}'
+  shows "red yellow"
+  tell "open nobody"
+  shows "red yellow | program."
+  quiet_for 0.8
+  stat_of_config=$(stat -c %y "$CONFIG")
+  hold $((W / 2 + 66)) $Y $((W / 2)) $Y $((W / 2 - 66)) $Y
+  drop
+  expect "let go in its own place" ended
+  sleep 0.4
+  shows "red yellow | program."
+  is_untouched || fail "the settings are written: $(pinned)"
+  tell "close nobody"
+  stop_dock
+
+  begin "$1: an app that is put back is not pinned where no line is"
+  tell "open blue"
+  start_dock '{"pinned": ["red.desktop", "yellow.desktop"], "showRecents": false, "separatePinned": false, "magnification": false}'
+  shows "red yellow blue."
+  quiet_for 0.8
+  stat_of_config=$(stat -c %y "$CONFIG")
+  hold "$(x_of 2)" $Y $((W / 2 + 32)) $Y "$(x_of 2)" $Y
+  drop
+  expect "let go in its own place" ended
+  is_untouched || fail "the settings are written: $(pinned)"
+  # But right behind the last one it is, though nothing else is seen.
+  hold "$(x_of 2)" $Y $((W / 2 + 32)) $Y
+  drop
+  expect "red yellow blue" pinned
+  shows "red yellow blue."
+  tell "close blue"
+  shows "red yellow blue"
   stop_dock
 }
 
@@ -232,7 +472,37 @@ in_between() {
   pointer release
   expect 1 grep -c 'menu closed' "$LOG"
 
+  begin "$1: a frame is around the one that it would join"
+  # The icon has 48 and is 5 from the frame, whose line has 2. What is dragged
+  # covers its other side.
+  local right=$((W / 2 + 24 + 4)) plain
+  # shellcheck disable=SC2329 # called by expect
+  is_framed() {
+    python3 -c '
+import sys
+red, _, blue = bytes.fromhex(sys.argv[1])
+print("yes" if blue > red + 60 else "no")' "$(color_at "$right" "$Y")"
+  }
+  pointer move $((W / 2)) 200
+  sleep 0.3
+  plain=$(color_at "$right" "$Y")
+  equals no is_framed || fail "there is a frame at rest: $plain"
+  hold "$(x_of 0)" $Y $((W / 2 - 10)) $Y
+  expect yes is_framed
+  # Farther up it finds only a place.
+  pointer move $((W / 2 - 10)) $((Y - 32))
+  expect no is_framed
+  pointer move $((W / 2 - 10)) $Y
+  expect yes is_framed
+  pointer right-press
+  pointer right-release
+  drop
+  expect "$plain" color_at "$right" "$Y"
+  shows "red yellow blue"
+
   begin "$1: a dock that moves under the pointer starts no drag"
+  local started
+  started=$(drags)
   pointer move "$(x_of 0)" $Y
   sleep 0.2
   pointer press
@@ -240,7 +510,7 @@ in_between() {
   shows "red yellow blue | green."
   pointer move $(($(x_of 0) + 1)) $Y
   sleep 0.3
-  equals 1 drags || fail "a drag has started"
+  equals "$started" drags || fail "a drag has started"
   pointer release
   tell "close green"
   stop_dock
@@ -299,6 +569,7 @@ walk(json.load(sys.stdin))'
     words=${words:-on the dock}
     windows_change "$words"
     in_between "$words"
+    groups "$words"
 
     for EDGE in left right; do
       begin "$words: $EDGE"
@@ -314,8 +585,42 @@ walk(json.load(sys.stdin))'
       expect "yellow blue red" pinned
       # shellcheck disable=SC2046
       expect ff0000 color_at $(at "$EDGE" $THIRD_ICON 33)
+      # shellcheck disable=SC2046
+      hold $(at "$EDGE" $THIRD_ICON 33) $(at "$EDGE" $SECOND_ICON 33)
+      drop
+      expect "yellow blue+red" pinned
       stop_dock
     done
+
+    begin "$words: out of a grid beside a dock on a side"
+    stat_of_config=''
+    start_dock '{"pinned": ["yellow.desktop", "muelle:group:1"], "groups": [{"id": "muelle:group:1", "apps": ["red.desktop", "blue.desktop", "green.desktop"]}], "showRecents": false, "magnification": false, "dockPosition": "left"}'
+    expect 1 shown
+    quiet_for 0.8
+    pointer move 41 $((H / 2 + 30))
+    sleep 0.2
+    pointer press
+    pointer release
+    expect 1 grep -c 'menu shown' "$LOG"
+    sleep 0.5
+    # Two cells of 92 and 84 in a row, 16 from the edge of the grid.
+    GRID=$((82 + 16 + 46))
+    middle=$((H / 2 + 30 - 42))
+    expect ff0000 color_at $GRID $middle
+    pointer move $((GRID - 3)) $middle
+    pointer move $GRID $middle
+    pointer press
+    pointer move $((GRID + 20)) $middle
+    expect 1 drags
+    pointer move 600 200
+    expect ff0000 color_at 600 200
+    # As far as the last screen's edge, and back to the dock.
+    pointer move $((W - 1)) 1
+    pointer move 41 $((H / 2 - 95))
+    drop
+    expect "out of its group" ended
+    expect "red yellow blue+green" pinned
+    stop_dock
 
     begin "$words: a dock that hides stays until it is let go"
     stat_of_config=''
@@ -376,6 +681,52 @@ walk(json.load(sys.stdin))'
     drop
     expect "blue red yellow" pinned
     stop_dock
+
+    # The popup, and what folds up, are on the dock of that output.
+    for what in "an app is dragged out of a group" "a group folds up"; do
+      begin "$words: an output goes away while $what"
+      ipc create_output >/dev/null
+      expect 2 eval 'outputs | wc -w'
+      TWO=$(outputs | tr ' ' '\n' | grep -vx "$ONE")
+      ipc output "$TWO" position 1280 0 >/dev/null
+      ipc output "$TWO" mode 1280x720 >/dev/null
+      pointer size 2560 720
+      stat_of_config=''
+      start_dock '{"pinned": ["yellow.desktop", "muelle:group:1"], "groups": [{"id": "muelle:group:1", "apps": ["red.desktop", "blue.desktop"]}], "showRecents": false, "magnification": false, "dockAllDisplays": true}'
+      expect 2 shown
+      quiet_for 0.8
+      stat_of_config=$(stat -c %y "$CONFIG")
+      pointer move $((1280 + W / 2 + 30)) $Y
+      sleep 0.1
+      pointer press
+      pointer release
+      expect 1 grep -c 'menu shown' "$LOG"
+      sleep 0.4
+      if [[ $what == an* ]]; then
+        pointer move $((1280 + W / 2 + 27)) $((H - 112))
+        pointer move $((1280 + W / 2 + 30)) $((H - 112))
+        pointer press
+        pointer move $((1280 + W / 2 + 42)) $((H - 116))
+        expect 1 drags
+        pointer move $((1280 + W / 2)) $((H - 400))
+      else
+        pointer move 1480 200
+        pointer press
+        pointer release
+      fi
+      ipc output "$TWO" unplug >/dev/null
+      expect 1 eval 'outputs | wc -w'
+      pointer size $W $H
+      [[ $what != an* ]] || drop
+      sleep 0.4
+      alive || fail "the dock is gone"
+      is_untouched || fail "the settings are written"
+      # The other dock works as before.
+      take 2 $((W / 2)) $((H - 400))
+      drop
+      expect "yellow blue red" pinned
+      stop_dock
+    done
   done
 else
   state() {
@@ -393,6 +744,7 @@ else
   tell "open red" "open yellow"
   expect yellow front
   common "scale $KWIN_SCALE"
+  BESIDE='' groups "scale $KWIN_SCALE"
 fi
 kill "$WINDOWS"
 

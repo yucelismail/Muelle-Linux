@@ -20,9 +20,9 @@ use calloop::{
 use muelle_config::{Appearance, Config, DockPosition, Look};
 use muelle_core::{frame::DockEdge, layout::Metrics, roster::is_group_id};
 use muelle_wayland::{
-    Button, Canvas, Chosen, Click, DragCanvas, DragOver, Drags, Draw, Dropped, Hiding, Item, Key,
-    LabelCanvas, Labels, MenuCanvas, MenuDrawn, MenuLayout, MenuPlace, Menus, Options, Peek,
-    PixelOrder, Placement, Shell, WindowId, Windows, WithToken,
+    Aim, Button, Canvas, Chosen, Click, DragCanvas, DragOver, Drags, Draw, Dropped, Hiding, Item,
+    Key, LabelCanvas, Labels, MenuCanvas, MenuDrawn, MenuLayout, MenuPlace, Menus, Options, Peek,
+    PixelOrder, Placement, Shell, Taken, WindowId, Windows, WithToken,
 };
 use muelle_xdg::{BaseDirs, IconDirs, Locale, applications::Finder};
 
@@ -31,7 +31,7 @@ use crate::{
     badge,
     bounce::{self, Bounces},
     click::{self, Able, Action},
-    drag,
+    frame,
     group::{self, Member},
     icon::{
         gallery::{Gallery, Sides},
@@ -924,6 +924,20 @@ impl Menus for AppMenus {
         })
     }
 
+    fn takes(&self, row: usize) -> Option<Taken> {
+        match &self.open {
+            Some(Opened::Group(view)) => view.takes(row),
+            _ => None,
+        }
+    }
+
+    fn folds(&mut self, without: Option<usize>) -> bool {
+        match &mut self.open {
+            Some(Opened::Group(view)) => view.fold(without),
+            _ => false,
+        }
+    }
+
     fn closed(&mut self) {
         self.open = None;
         // Titles are only kept for as long as they are seen.
@@ -981,12 +995,8 @@ impl Drags for ItemDrags {
         self.live.apps.borrow().drags(key)
     }
 
-    fn over(&self, over: &DragOver<'_>) -> usize {
-        let apps = self.live.apps.borrow();
-        let mut slots = apps.list(over.output).iter();
-        let item = slots.position(|slot| slot.id() == Some(over.key));
-        // It is still there, or the drag would have ended.
-        item.map_or(0, |item| drag::place(&apps.kinds(over.output), over, item))
+    fn over(&self, over: &DragOver<'_>) -> Aim {
+        self.live.apps.borrow().aim(over)
     }
 
     fn draw(&mut self, canvas: DragCanvas<'_>) {
@@ -1008,15 +1018,23 @@ impl Drags for ItemDrags {
         let look = self.desktop.look(self.appearance);
         let gallery = self.live.gallery.borrow();
         let apps = self.live.apps.borrow();
-        let slot = apps.list(canvas.output).get(canvas.item);
-        let icon = slot.and_then(|slot| self.tiles.icon(slot, sides, look, &gallery));
+        let icon = match canvas.item {
+            Some(item) => {
+                let slot = apps.list(canvas.output).get(item);
+                slot.and_then(|slot| self.tiles.icon(slot, sides, look, &gallery))
+            }
+            // Out of an open group.
+            None => {
+                let icon = apps.icon_of(canvas.key);
+                icon.and_then(|icon| gallery.picture(icon, sides))
+            }
+        };
         let picture = icon.unwrap_or_else(|| neutral(&mut self.boxes, sides));
         picture.draw(&mut target, place);
     }
 
     fn dropped(&mut self, windows: &Windows, dropped: Dropped<'_>) -> bool {
-        let Dropped { output, key, to } = dropped;
-        self.live.apps.borrow_mut().move_to(output, key, to);
+        self.live.apps.borrow_mut().drop_at(&dropped);
         self.live.follow(windows)
     }
 }
@@ -1076,6 +1094,9 @@ fn drawing(appearance: Appearance, desktop: Rc<Desktop>, live: Rc<Live>) -> Draw
                     y: place.y,
                     side: place.width,
                 };
+                if canvas.onto == Some(index) {
+                    frame::draw(&mut target, place, scene.scale, look.light);
+                }
                 let picture = tiles
                     .icon(slot, sides, look, &gallery)
                     .or_else(|| trials.get(index))
@@ -1086,6 +1107,12 @@ fn drawing(appearance: Appearance, desktop: Rc<Desktop>, live: Rc<Live>) -> Draw
                 {
                     badge::draw(&mut target, place, scene.scale, look.light);
                 }
+            }
+        }
+        if let Some(before) = canvas.line {
+            let place = frame::between(canvas.raised, before, bar, canvas.edge, scene.scale);
+            if let Some(place) = place {
+                frame::line(&mut target, place, look.light);
             }
         }
         look.glass
@@ -1435,6 +1462,8 @@ mod tests {
             items: &[],
             raised: &[],
             absent: None,
+            onto: None,
+            line: None,
             icon_sides: (48, 77),
             edge: DockEdge::Bottom,
             scale: 1.0,

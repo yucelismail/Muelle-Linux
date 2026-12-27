@@ -16,6 +16,7 @@ use wayland_client::{
 };
 
 use crate::{
+    menu::Menu,
     press::{Button, Click, Pressed},
     shell::Shell,
 };
@@ -130,12 +131,36 @@ impl Shell {
         }
     }
 
+    /// The popup that an app is dragged out of still has the pointer.
+    fn on_lent(&mut self, event: &PointerEvent, number: u32, lost: bool) {
+        match event.kind {
+            PointerEventKind::Motion { .. } => self.member_to(number, event.position),
+            PointerEventKind::Release { button, .. } => {
+                self.button_up(number, button);
+                if Button::from_code(button) == Some(Button::Left) {
+                    self.member_released(number, event.position, lost);
+                }
+            }
+            PointerEventKind::Press { button, .. } => match Button::from_code(button) {
+                Some(Button::Right) => self.close_menu("the right button"),
+                Some(Button::Left) => self.close_menu("the button is down again"),
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+
     fn on_menu(&mut self, event: &PointerEvent, number: u32) {
         const LEFT: Option<Button> = Some(Button::Left);
         match event.kind {
             // Its place is not yet the pointer's in Hyprland.
             PointerEventKind::Enter { .. } | PointerEventKind::Axis { .. } => {}
-            PointerEventKind::Motion { .. } => self.menu_pointed(event.position),
+            PointerEventKind::Motion { .. } => {
+                self.menu_pointed(event.position);
+                if self.menu_pulls(event.position) {
+                    self.take_out(number, event.position);
+                }
+            }
             PointerEventKind::Leave { .. } => self.menu_left(),
             PointerEventKind::Press { button, .. } => {
                 if Button::from_code(button) == LEFT {
@@ -158,7 +183,7 @@ impl Shell {
     /// Outside of the menu, where the dock itself has to see to that.
     fn off_menu(&mut self, event: &PointerEvent, number: u32) {
         match event.kind {
-            PointerEventKind::Press { .. } => self.close_menu("a click outside"),
+            PointerEventKind::Press { .. } => self.fold_menu("a click outside"),
             // It may have gone down on a dock.
             PointerEventKind::Release { button, .. } => self.button_up(number, button),
             _ => {}
@@ -200,8 +225,14 @@ impl PointerHandler for Shell {
             self.log(&failure);
         }
         for (index, event) in events.iter().enumerate() {
+            let left = |event: &PointerEvent| matches!(event.kind, PointerEventKind::Leave { .. });
             if self.is_menu(&event.surface) {
-                self.on_menu(event, number);
+                if self.menu.as_ref().is_some_and(Menu::is_lent) {
+                    let lost = self.capabilities.lets_go() && events[index..].iter().any(left);
+                    self.on_lent(event, number, lost);
+                } else {
+                    self.on_menu(event, number);
+                }
                 continue;
             }
             if self.catches(&event.surface) {
@@ -259,8 +290,6 @@ impl PointerHandler for Shell {
                     let Some(button) = Button::from_code(button) else {
                         continue;
                     };
-                    let left =
-                        |event: &PointerEvent| matches!(event.kind, PointerEventKind::Leave { .. });
                     let lost = self.capabilities.lets_go() && events[index..].iter().any(left);
                     if button == Button::Left && self.drag_released(number, event.position, lost) {
                         // Where it is now counts as always again.

@@ -144,7 +144,8 @@ pointer middle-release
 over yellow
 pointer press
 pointer middle-release
-over red
+# Over its middle it would make a group.
+pointer move $((W / 2 - 8)) $((H - 41))
 pointer release
 stays_at 2
 

@@ -56,6 +56,10 @@ text = data.decode(errors="replace")
 labels = set(re.findall(r"get_subsurface\(.*?, wl_surface[@#](\d+)", text))
 line = re.compile(r"\[\s*(\d+)[.,](\d+)\].*-> wl_surface[@#](\d+)\.attach\(")
 times = [int(m[1]) + int(m[2]) / 1000 for m in line.finditer(data[start:].decode(errors="replace")) if m[3] not in labels]
+# These clocks count microseconds in 32 bits, and begin anew every 71 minutes.
+for i in range(1, len(times)):
+    while times[i] < times[i - 1] - 2**31 / 1000:
+        times[i] += 2**32 / 1000
 print(f"{(times[-1] - times[0]) / 1000:.2f} {len(times)}" if times else "0 0")
 PY
 }

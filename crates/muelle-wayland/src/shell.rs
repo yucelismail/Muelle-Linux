@@ -57,8 +57,9 @@ use crate::{
     anchor::Anchor,
     beside::{self, Beside},
     blur::{Blur, Effect, rounded},
-    canvas::{Area, Canvas, Draw, DrawAway, Lifts, Placed, placed, raised},
+    canvas::{AROUND, Area, Canvas, Draw, DrawAway, Lifts, Placed, placed, raised},
     drag::{self, Aside, Drag, Drags, Leaving},
+    fold::Fold,
     frames::{Frames, Motion},
     geometry::{Geometry, Hiding, Placement, SHADOW_ROOM, oriented},
     hide::{Hide, Rest, slid, slide_pixels},
@@ -380,6 +381,8 @@ pub(crate) struct Dock {
     /// The menu of one of its icons is open. It stands still for that long:
     /// `Menu::pointers` has what it is not told.
     pub menu: bool,
+    /// Such a menu has gone and still folds up.
+    pub folds: bool,
     /// How deep the screen is where the dock hides, without what panels take;
     /// once known.
     depth: Option<u32>,
@@ -476,7 +479,7 @@ impl Dock {
 
     /// Whether it is not to go because of a pointer.
     fn is_kept(&self) -> bool {
-        self.hover.is_inside() || self.menu || self.drag.is_some()
+        self.hover.is_inside() || self.menu || self.folds || self.drag.is_some()
     }
 
     /// A pointer has left it.
@@ -590,7 +593,7 @@ impl Dock {
 
     /// The label for what is on the surface.
     fn label(&self, version: u64, labels: &mut dyn Labels) -> Option<Shown> {
-        if !self.hide.is_out() || self.menu || self.drag.is_some() {
+        if !self.hide.is_out() || self.menu || self.folds || self.drag.is_some() {
             return None;
         }
         let corner = if self.apart {
@@ -718,6 +721,8 @@ enum Hold {
 pub struct Shell {
     /// Before the docks, on whose surface it is.
     pub(crate) menu: Option<Menu>,
+    /// One that has gone and folds up, on the surface of its dock.
+    pub(crate) fold: Option<Fold>,
     /// The row that was clicked, for `settle`.
     pub(crate) chosen: Option<(usize, Click)>,
     /// The last one, if the compositor closed it.
@@ -725,7 +730,7 @@ pub struct Shell {
     /// For menus. `None` where they would not work.
     pub(crate) xdg: Option<Popups>,
     pub(crate) options: Options,
-    connection: Connection,
+    pub(crate) connection: Connection,
     pub(crate) qh: QueueHandle<Self>,
     pub(crate) handle: LoopHandle<'static, Self>,
     registry_state: RegistryState,
@@ -782,6 +787,7 @@ impl Shell {
         let registry_state = RegistryState::new(&globals);
         let mut shell = Self {
             menu: None,
+            fold: None,
             chosen: None,
             dismissed: None,
             xdg: Popups::bind(&globals, &qh),
@@ -869,6 +875,7 @@ impl Shell {
             }
         }
         self.close_menu("the dock ends");
+        self.end_fold();
         self.docks.clear();
         let reports = [
             self.frames.report(),
@@ -986,7 +993,7 @@ impl Shell {
         self.docks[index].hover.is_inside() && missed.is_some()
     }
 
-    fn point(&mut self, index: usize, pointer: u32, entered: bool, (x, y): (f64, f64)) {
+    pub(crate) fn point(&mut self, index: usize, pointer: u32, entered: bool, (x, y): (f64, f64)) {
         let filled = self.is_filled(index);
         let dock = &mut self.docks[index];
         if dock.hide.is_away() {
@@ -1177,9 +1184,12 @@ impl Shell {
         }
     }
 
-    /// Wakes up for the next dock that comes or goes.
+    /// Wakes up for the next dock that comes or goes, and for a menu that folds
+    /// up without being asked for frames.
     fn wake_for_docks(&mut self) {
-        let next = self.docks.iter().filter_map(|dock| dock.hide.next()).min();
+        let docks = self.docks.iter().filter_map(|dock| dock.hide.next());
+        let fold = self.fold.as_ref().and_then(Fold::ends);
+        let next = docks.chain(fold).min();
         if next == self.wake.as_ref().map(|&(at, _)| at) {
             return;
         }
@@ -1395,6 +1405,7 @@ impl Shell {
             anchor: None,
             hide: Hide::new(placement.hide),
             menu: false,
+            folds: false,
             depth: None,
             asked: true,
             placement,
@@ -1548,10 +1559,10 @@ impl Shell {
                 Err(error) => return self.fail(Error::Draw(error)),
             }
         }
-        // A menu has to be the last popup.
+        // A menu has to be the last popup, unless nobody sees it any more.
         if let Some(beside) = &mut dock.beside
             && !beside.knows(place)
-            && self.menu.is_none()
+            && self.menu.as_ref().is_none_or(Menu::is_lent)
             && let Err(error) = beside.ask(place, &dock.layer, xdg, compositor, &self.qh)
         {
             // What is on it goes first.
@@ -1661,6 +1672,7 @@ impl Shell {
         // Before the docks are drawn: the one it was on may have to follow.
         self.check_menu();
         self.draw_menu();
+        self.draw_fold();
         for index in 0..self.docks.len() {
             if self.stopping {
                 return;
@@ -2096,6 +2108,7 @@ impl Shell {
             (sides.0 * factor).round().max(1.0) as u32,
             (sides.1 * factor).ceil() as u32,
         );
+        let onto = drawn.aside.and_then(|aside| aside.onto);
         let radius = if away {
             pixels.fill(0);
             (options.draw_away)(icon_sides, drawn.scale.factor());
@@ -2109,7 +2122,9 @@ impl Shell {
                 bar,
                 items: &items,
                 raised: &raised,
-                absent: drawn.aside.map(|aside| aside.item),
+                absent: drawn.aside.and_then(|aside| aside.item),
+                onto,
+                line: drawn.aside.and_then(|aside| aside.line),
                 icon_sides,
                 edge: dock.placement.edge,
                 scale: drawn.scale.factor(),
@@ -2165,7 +2180,9 @@ impl Shell {
             width: columns,
             height: rows,
         };
-        let painted = painted(bar, &raised, drawn.scale, whole);
+        let mut seen = raised;
+        seen.extend(onto.and_then(|index| seen.get(index).copied().map(framed)));
+        let painted = painted(bar, &seen, drawn.scale, whole);
         let damage = match &dock.drawn {
             Some(last) if last.is_like(&drawn) && (last.shift, drawn.shift) == (0, 0) => {
                 joined(painted, dock.painted)
@@ -2348,6 +2365,18 @@ fn painted(bar: Area, items: &[Rect], scale: Scale, whole: Area) -> Area {
     }
 }
 
+/// An item with the frame around it.
+fn framed(item: Rect) -> Rect {
+    // The frame is on whole pixels.
+    let by = item.width * AROUND + 1.0;
+    Rect {
+        x: item.x - by,
+        y: item.y - by,
+        width: item.width + 2.0 * by,
+        height: item.height + 2.0 * by,
+    }
+}
+
 /// The smallest area that holds both.
 fn joined(one: Area, other: Area) -> Area {
     let (x, y) = (one.x.min(other.x), one.y.min(other.y));
@@ -2419,8 +2448,13 @@ impl LayerShellHandler for Shell {
         // first, and `output_destroyed` then settles it.
         if let Some(index) = self.docks.iter().position(|dock| &dock.layer == layer) {
             // Popups have to go before what they are on.
-            if self.docks[index].menu {
+            let surface = layer.wl_surface();
+            // Also while an app is dragged out of it.
+            if self.menu.as_ref().is_some_and(|menu| menu.is_on(surface)) {
                 self.close_menu("its dock is gone");
+            }
+            if self.fold.as_ref().is_some_and(|fold| &fold.dock == surface) {
+                self.end_fold();
             }
             self.close_catching_menu();
             let dock = self.docks.swap_remove(index);
@@ -2485,6 +2519,9 @@ impl CompositorHandler for Shell {
     fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, surface: &WlSurface, _: u32) {
         if self.is_menu(surface) {
             return self.menu_framed();
+        }
+        if self.is_fold(surface) {
+            return self.fold_framed();
         }
         let Some(index) = self.index_of(surface) else {
             return;
@@ -2570,6 +2607,8 @@ impl OutputHandler for Shell {
     fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, output: WlOutput) {
         self.windows.output_gone(&output);
         self.close_menu("a screen is gone");
+        // Before the dock it is on.
+        self.end_fold();
         self.docks
             .retain(|dock| dock.output.as_ref() != Some(&output));
         self.icons_due = true;

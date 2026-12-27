@@ -201,6 +201,11 @@ impl Geometry {
         (self.icon, self.icon * self.magnifier.max_scale.max(1.0))
     }
 
+    /// Between two icons at rest.
+    pub const fn gap(&self) -> f32 {
+        self.gap
+    }
+
     /// How high an icon bounces.
     pub fn bounce(&self) -> f32 {
         self.icon * BOUNCE_HEIGHT

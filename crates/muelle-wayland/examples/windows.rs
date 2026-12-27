@@ -25,9 +25,9 @@ mod linux {
     };
     use muelle_core::{frame::DockEdge, layout::Metrics};
     use muelle_wayland::{
-        Chosen, Click, DragCanvas, DragOver, Drags, Dropped, Item, LabelCanvas, Labels, MenuCanvas,
-        MenuDrawn, MenuLayout, MenuPlace, Menus, News, Options, Placement, Shell, WindowId,
-        Windows,
+        Aim, Chosen, Click, DragCanvas, DragOver, Drags, Dropped, Item, LabelCanvas, Labels,
+        MenuCanvas, MenuDrawn, MenuLayout, MenuPlace, Menus, News, Options, Placement, Shell,
+        Taken, WindowId, Windows,
     };
 
     struct NoDrags;
@@ -37,8 +37,8 @@ mod linux {
             false
         }
 
-        fn over(&self, _: &DragOver<'_>) -> usize {
-            0
+        fn over(&self, _: &DragOver<'_>) -> Aim {
+            Aim::home(0)
         }
 
         fn draw(&mut self, _: DragCanvas<'_>) {}
@@ -69,6 +69,14 @@ mod linux {
 
         fn choose(&mut self, _: &Windows, _: usize, _: &Click) -> Chosen {
             Chosen::default()
+        }
+
+        fn takes(&self, _: usize) -> Option<Taken> {
+            None
+        }
+
+        fn folds(&mut self, _: Option<usize>) -> bool {
+            false
         }
 
         fn closed(&mut self) {}
