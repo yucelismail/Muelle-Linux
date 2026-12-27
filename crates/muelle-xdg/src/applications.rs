@@ -37,20 +37,37 @@ pub fn installed(dirs: &BaseDirs, locale: &Locale) -> BTreeMap<String, DesktopEn
     entries
 }
 
-/// The application with this desktop file ID, the same as [`installed`] has
-/// it, but without reading the files of all the others.
-///
-/// The ID is only compared with those of the files that are there and never
-/// becomes part of a path, so one from the settings cannot lead elsewhere.
-#[must_use]
-pub fn find(dirs: &BaseDirs, locale: &Locale, id: &str) -> Option<DesktopEntry> {
-    let locale = &locale.clone().with_catalogs(dirs);
-    dirs.data_paths("applications")
-        .flat_map(|root| desktop_files(&root))
-        .filter(|(file_id, _)| file_id == id)
-        .find_map(|(_, path)| DesktopEntry::read(&path, locale).ok())
-        // Hidden: the user deleted it, whatever the next folders have.
-        .filter(|entry| !entry.hidden)
+/// Single applications, the same as [`installed`] has them, but without
+/// reading the files of all the others. It looks at the folders once.
+#[derive(Debug)]
+pub struct Finder {
+    /// Those of more important folders first.
+    files: Vec<(String, PathBuf)>,
+    locale: Locale,
+}
+
+impl Finder {
+    #[must_use]
+    pub fn new(dirs: &BaseDirs, locale: &Locale) -> Self {
+        let roots = dirs.data_paths("applications");
+        Self {
+            files: roots.flat_map(|root| desktop_files(&root)).collect(),
+            locale: locale.clone().with_catalogs(dirs),
+        }
+    }
+
+    /// The application with this desktop file ID.
+    ///
+    /// The ID is only compared with those of the files that are there and never
+    /// becomes part of a path, so one from the settings cannot lead elsewhere.
+    #[must_use]
+    pub fn find(&self, id: &str) -> Option<DesktopEntry> {
+        let mut files = self.files.iter().filter(|(file_id, _)| file_id == id);
+        files
+            .find_map(|(_, path)| DesktopEntry::read(path, &self.locale).ok())
+            // Hidden: the user deleted it, whatever the next folders have.
+            .filter(|entry| !entry.hidden)
+    }
 }
 
 /// Where to watch for applications that come and go.
@@ -127,16 +144,23 @@ fn desktop_files(root: &Path) -> Vec<(String, PathBuf)> {
             continue;
         };
         // A folder linked twice is read once; sorting fixes which name it gets.
-        let mut paths: Vec<_> = items.flatten().map(|item| item.path()).collect();
-        paths.sort_by(|a, b| b.cmp(a));
-        for path in paths {
+        let mut paths: Vec<_> = items
+            .flatten()
+            .map(|item| (item.path(), item.file_type().ok()))
+            .collect();
+        paths.sort_by(|(a, _), (b, _)| b.cmp(a));
+        for (path, kind) in paths {
             let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
                 continue;
             };
             let id = format!("{prefix}{name}");
-            if path.is_dir() {
+            // The folder itself tells it, except where a link leads.
+            let kind = kind
+                .filter(|kind| !kind.is_symlink())
+                .or_else(|| Some(fs::metadata(&path).ok()?.file_type()));
+            if kind.is_some_and(|kind| kind.is_dir()) {
                 pending.push((path, format!("{id}-")));
-            } else if path.is_file() && id.ends_with(".desktop") {
+            } else if kind.is_some_and(|kind| kind.is_file()) && id.ends_with(".desktop") {
                 files.push((id, path));
             }
         }

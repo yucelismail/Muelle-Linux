@@ -326,12 +326,16 @@ impl View {
                 }
             }
         }
+        // Each layer takes the memory of the one before. It is so much that the
+        // allocator would get it from the system every time.
+        let mut memory = Vec::new();
         for (index, (member, spot)) in self.members.iter().zip(&self.spots).enumerate() {
             let shown = eased(index);
             let lit = canvas.highlighted == Some(index);
             let name = text(&member.name);
             let picture = member.icon.as_deref().and_then(&icon);
-            let layer = self.layer(member, spot, lit, (name, picture), colors, scale);
+            let seen = (lit, name, picture);
+            let layer = self.layer(memory, member, spot, seen, colors, scale);
             // A fan comes out of the group's icon, a grid a little way.
             let (x, y) = spot.icon;
             let from = match (self.fan, self.edge) {
@@ -351,6 +355,7 @@ impl View {
             );
             // What is around the plate is the shadow's.
             layer.lay_on(canvas.pixels, canvas.size.0, canvas.plate, at, part(shown));
+            memory = layer.pixels;
         }
         if canvas.order == Order::Bgra {
             for pixel in canvas.pixels.as_chunks_mut::<4>().0 {
@@ -364,15 +369,16 @@ impl View {
     /// All that belongs to an app.
     fn layer(
         &self,
+        memory: Vec<Pixel>,
         member: &Member,
         spot: &Spot,
-        lit: bool,
-        (name, picture): (Option<&Text>, Option<&Picture>),
+        (lit, name, picture): (bool, Option<&Text>, Option<&Picture>),
         colors: &Colors,
         scale: f32,
     ) -> Layer {
         let (left, top, width, height) = spot.all;
-        let mut layer = Layer::new(
+        let mut layer = Layer::within(
+            memory,
             (width * scale).ceil() as usize,
             (height * scale).ceil() as usize,
         );
@@ -503,6 +509,36 @@ fn shortened(text: &Text, most: usize, scale: f32) -> Cow<'_, Text> {
     })
 }
 
+/// `pill::over` of `pill::scaled` for a row. The compiler makes much less of
+/// that pixel by pixel, and most of a layer is either empty or opaque.
+fn lay(line: &mut [Pixel], own: &[Pixel], shown: u8) {
+    let length = line.len().min(own.len());
+    let (groups, rest) = line[..length].as_chunks_mut::<4>();
+    let (owns, last) = own[..length].as_chunks::<4>();
+    for (group, own) in groups.iter_mut().zip(owns) {
+        if own.iter().all(|color| color[3] == 0) {
+            continue;
+        }
+        if shown == 255 && own.iter().all(|color| color[3] == 255) {
+            *group = *own;
+            continue;
+        }
+        let divided = |product: u16| (product + 127) / 255;
+        let mut colors = [0; 16];
+        for (color, &own) in colors.iter_mut().zip(own.as_flattened()) {
+            *color = divided(u16::from(own) * u16::from(shown));
+        }
+        let rests: [u16; 16] = std::array::from_fn(|index| 255 - colors[index | 3]);
+        let below = group.as_flattened_mut().iter_mut();
+        for ((below, color), rest) in below.zip(colors).zip(rests) {
+            *below = (color + divided(u16::from(*below) * rest)).min(255) as u8;
+        }
+    }
+    for (pixel, &color) in rest.iter_mut().zip(last) {
+        *pixel = pill::over(pill::scaled(color, shown), *pixel);
+    }
+}
+
 /// A picture that is laid on another one.
 struct Layer {
     pixels: Vec<Pixel>,
@@ -511,8 +547,15 @@ struct Layer {
 
 impl Layer {
     fn new(width: usize, height: usize) -> Self {
+        Self::within(Vec::new(), width, height)
+    }
+
+    /// An empty one in this memory, if that is enough.
+    fn within(mut memory: Vec<Pixel>, width: usize, height: usize) -> Self {
+        memory.clear();
+        memory.resize(width * height, [0; 4]);
         Self {
-            pixels: vec![[0; 4]; width * height],
+            pixels: memory,
             width: width.max(1),
         }
     }
@@ -520,14 +563,21 @@ impl Layer {
     /// A square with round corners: its corner and its side.
     fn shape(&mut self, (x, y, side): (f32, f32, f32), radius: f32, color: Color) {
         let color = pill::premultiplied(color);
-        for (index, pixel) in self.pixels.iter_mut().enumerate() {
-            let at = (
-                (index % self.width) as f32 + 0.5 - x,
-                (index / self.width) as f32 + 0.5 - y,
-            );
-            let cover = part(covered(distance(at, (side, side), radius)));
-            if cover > 0 {
-                *pixel = pill::over(pill::scaled(color, cover), *pixel);
+        // Its edge is smooth for less than a pixel around it.
+        let reached = |from: f32| {
+            let end = (from + side).ceil() + 1.0;
+            (from.floor() - 1.0).max(0.0) as usize..end.max(0.0) as usize
+        };
+        let (across, down) = (reached(x), reached(y));
+        let lines = self.pixels.chunks_exact_mut(self.width).enumerate();
+        for (row, line) in lines.take(down.end).skip(down.start) {
+            let line = line.iter_mut().enumerate();
+            for (column, pixel) in line.take(across.end).skip(across.start) {
+                let at = (column as f32 + 0.5 - x, row as f32 + 0.5 - y);
+                let cover = part(covered(distance(at, (side, side), radius)));
+                if cover > 0 {
+                    *pixel = pill::over(pill::scaled(color, cover), *pixel);
+                }
             }
         }
     }
@@ -560,12 +610,13 @@ impl Layer {
             .chunks_exact(self.width)
             .skip(hidden(y, within.y));
         for (line, own) in lines.take(within.y + within.height).skip(top).zip(own) {
-            let line = line.iter_mut().take(within.x + within.width).skip(left);
-            for (pixel, &color) in line.zip(own.iter().skip(hidden(x, within.x))) {
-                if color[3] > 0 {
-                    *pixel = pill::over(pill::scaled(color, shown), *pixel);
-                }
-            }
+            let end = line.len().min(within.x + within.width);
+            let line = line.get_mut(left..end).unwrap_or_default();
+            lay(
+                line,
+                own.get(hidden(x, within.x)..).unwrap_or_default(),
+                shown,
+            );
         }
     }
 }
@@ -641,6 +692,49 @@ mod tests {
             |_| Some(&blue),
         );
         (pixels.as_chunks::<4>().0.to_vec(), width, moves)
+    }
+
+    #[test]
+    fn a_row_is_laid_as_its_pixels_are() {
+        let mut state = 1u32;
+        let mut next = || {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 24) as u8
+        };
+        for round in 0..4000 {
+            let length = usize::from(next() % 14);
+            let own: Vec<Pixel> = (0..length)
+                .map(|_| {
+                    let alpha = [0, 255, next()][round / 4 % 3];
+                    pill::scaled([next(), next(), next(), 255], alpha)
+                })
+                .collect();
+            let line: Vec<Pixel> = (0..length)
+                .map(|_| pill::scaled([next(), next(), next(), 255], next()))
+                .collect();
+            let shown = if round % 2 == 0 { 255 } else { next() };
+            let each = own.iter().zip(&line);
+            let expected: Vec<_> = each
+                .map(|(&color, &pixel)| pill::over(pill::scaled(color, shown), pixel))
+                .collect();
+            let mut laid = line;
+            lay(&mut laid, &own, shown);
+            assert_eq!(laid, expected, "{shown}");
+        }
+    }
+
+    #[test]
+    fn a_shape_is_whole_wherever_it_lies() {
+        for (x, y, side) in [(3.0, 2.0, 9.0), (-4.5, 6.3, 12.4), (15.6, 11.7, 9.0)] {
+            let mut layer = Layer::new(21, 17);
+            layer.shape((x, y, side), side * 0.24, white(255));
+            for (index, pixel) in layer.pixels.iter().enumerate() {
+                let (column, row) = ((index % 21) as f32, (index / 21) as f32);
+                let at = (column + 0.5 - x, row + 0.5 - y);
+                let cover = part(covered(distance(at, (side, side), side * 0.24)));
+                assert_eq!(pixel[3], cover, "{index} of {x} {y} {side}");
+            }
+        }
     }
 
     #[test]

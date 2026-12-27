@@ -286,6 +286,9 @@ pub(crate) struct Menu {
     size: Option<(u32, u32)>,
     pool: SlotPool,
     buffers: Vec<Buffer>,
+    /// What was last drawn, with its shadow. Kept because the allocator would
+    /// get this much from the system for every frame.
+    whole: Vec<u8>,
     /// The compositor will say when the next frame may come.
     waiting: bool,
     drawn: Option<Picture>,
@@ -366,7 +369,9 @@ impl Menu {
             width: scale.pixels(picture.size.0),
             height: scale.pixels(picture.size.1),
         };
-        let mut all = vec![0; width as usize * height as usize * 4];
+        let mut all = std::mem::take(&mut self.whole);
+        all.clear();
+        all.resize(width as usize * height as usize * 4, 0);
         let MenuDrawn {
             columns: now,
             blurred: radius,
@@ -444,6 +449,7 @@ impl Menu {
         self.waiting = true;
         self.moves = moves;
         self.buffers.push(buffer);
+        self.whole = all;
         self.drawn = Some(picture);
         Ok(true)
     }
@@ -667,6 +673,7 @@ impl Shell {
             size: None,
             pool,
             buffers: Vec::new(),
+            whole: Vec::new(),
             waiting: false,
             drawn: None,
             moves: false,

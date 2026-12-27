@@ -306,22 +306,23 @@ impl Masks {
         let weights = weights(form.deviation * scale, reach);
         // Blurred along the bar, then across it. `at` counts from `reach`
         // outside the plate, and so does the first weight.
-        let sum = |at: usize, length: usize, value: &dyn Fn(usize) -> f32| -> f32 {
-            let first = at.saturating_sub(2 * reach);
-            let last = (at + 1).min(length);
-            (first..last)
-                .map(|from| value(from) * weights[at - from])
-                .sum()
-        };
+        let seen = |at: usize, length: usize| at.saturating_sub(2 * reach)..(at + 1).min(length);
         let along = Grid::new(rows, columns + reach, |across, at| {
             let row = covers.row(across);
-            sum(at, length, &|from| row[folded(from, length)].plate)
+            seen(at, length)
+                .map(|from| row[folded(from, length)].plate * weights[at - from])
+                .sum::<f32>()
         });
-        let shadow = Grid::new(rows + reach, columns + reach, |at, column| {
-            sum(at, thickness, &|from| {
-                along.row(folded(from, thickness))[column]
-            })
-        });
+        // Row by row, which is much faster than each sum by itself.
+        let mut shadow = Grid::new(rows + reach, columns + reach, |_, _| 0.0);
+        for (at, line) in shadow.cells.chunks_exact_mut(shadow.columns).enumerate() {
+            for from in seen(at, thickness) {
+                let weight = weights[at - from];
+                for (sum, value) in line.iter_mut().zip(along.row(folded(from, thickness))) {
+                    *sum += value * weight;
+                }
+            }
+        }
         Self {
             shape,
             covers,

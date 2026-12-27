@@ -64,9 +64,10 @@ pub fn draw(arguments: impl Iterator<Item = OsString>) -> ExitCode {
         }
     };
     let mut output = io::stdout().lock();
-    let written = [rest, largest]
-        .into_iter()
-        .try_for_each(|side| output.write_all(icon.at(side).as_flattened()))
+    let written = icon
+        .both([rest, largest])
+        .iter()
+        .try_for_each(|pixels| output.write_all(pixels.as_flattened()))
         .and_then(|()| output.flush());
     if written.is_ok() {
         ExitCode::SUCCESS
