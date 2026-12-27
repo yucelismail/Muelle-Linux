@@ -283,6 +283,9 @@ groups() {
       break
     fi
     expect $((before + 1)) folded
+    if [[ $KIND == sway ]]; then
+      expect "$(color_at 100 100)" color_at $((GROUP_X + 4)) $FAN
+    fi
     [[ $place == 200* ]] || unfolds 2
   done
   is_untouched || fail "the settings are written"
@@ -332,7 +335,8 @@ groups() {
   pointer right-release
   drop
   # KWin closes the popup for that button.
-  [[ $(ended) == @(the right button|by the compositor) ]] || fail "it has ended: $(ended)"
+  given_up() { [[ $(ended) == @(the right button|by the compositor) ]]; }
+  eventually given_up || fail "it has ended: $(ended)"
   if [[ $KIND == kwin ]]; then
     take 2 $((W / 2)) $((H - 400))
     pointer key 1
@@ -677,6 +681,52 @@ walk(json.load(sys.stdin))'
     drop
     expect "blue red yellow" pinned
     stop_dock
+
+    # The popup, and what folds up, are on the dock of that output.
+    for what in "an app is dragged out of a group" "a group folds up"; do
+      begin "$words: an output goes away while $what"
+      ipc create_output >/dev/null
+      expect 2 eval 'outputs | wc -w'
+      TWO=$(outputs | tr ' ' '\n' | grep -vx "$ONE")
+      ipc output "$TWO" position 1280 0 >/dev/null
+      ipc output "$TWO" mode 1280x720 >/dev/null
+      pointer size 2560 720
+      stat_of_config=''
+      start_dock '{"pinned": ["yellow.desktop", "muelle:group:1"], "groups": [{"id": "muelle:group:1", "apps": ["red.desktop", "blue.desktop"]}], "showRecents": false, "magnification": false, "dockAllDisplays": true}'
+      expect 2 shown
+      quiet_for 0.8
+      stat_of_config=$(stat -c %y "$CONFIG")
+      pointer move $((1280 + W / 2 + 30)) $Y
+      sleep 0.1
+      pointer press
+      pointer release
+      expect 1 grep -c 'menu shown' "$LOG"
+      sleep 0.4
+      if [[ $what == an* ]]; then
+        pointer move $((1280 + W / 2 + 27)) $((H - 112))
+        pointer move $((1280 + W / 2 + 30)) $((H - 112))
+        pointer press
+        pointer move $((1280 + W / 2 + 42)) $((H - 116))
+        expect 1 drags
+        pointer move $((1280 + W / 2)) $((H - 400))
+      else
+        pointer move 1480 200
+        pointer press
+        pointer release
+      fi
+      ipc output "$TWO" unplug >/dev/null
+      expect 1 eval 'outputs | wc -w'
+      pointer size $W $H
+      [[ $what != an* ]] || drop
+      sleep 0.4
+      alive || fail "the dock is gone"
+      is_untouched || fail "the settings are written"
+      # The other dock works as before.
+      take 2 $((W / 2)) $((H - 400))
+      drop
+      expect "yellow blue red" pinned
+      stop_dock
+    done
   done
 else
   state() {

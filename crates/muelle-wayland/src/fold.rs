@@ -126,6 +126,11 @@ impl Fold {
         })
     }
 
+    /// When it is over even if nobody asks for its next frame.
+    pub fn ends(&self) -> Option<Instant> {
+        (!self.still).then(|| self.began + MOST)
+    }
+
     /// Draws the next step, unless it is too early. Returns whether there will
     /// be another one: this one stays until then.
     pub fn draw(
@@ -134,7 +139,7 @@ impl Fold {
         capabilities: &Capabilities,
         qh: &QueueHandle<Shell>,
     ) -> Result<bool, String> {
-        if !self.still && self.began.elapsed() > MOST {
+        if self.ends().is_some_and(|end| Instant::now() >= end) {
             return Ok(false);
         }
         if self.waiting {

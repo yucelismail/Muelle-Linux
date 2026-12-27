@@ -688,7 +688,31 @@ mod tests {
     }
 
     fn drawn(view: &View, elapsed: f32, highlighted: Option<usize>) -> (Vec<Pixel>, usize, bool) {
-        let layout = view.layout();
+        let elapsed = Duration::from_secs_f32(elapsed);
+        painted(&view.layout(), highlighted, |canvas, colors, name, icon| {
+            let mut painter = Painter::default();
+            let (name, icon) = (|_: &str| Some(name), |_: &str| Some(icon));
+            view.draw_at(elapsed, &mut painter, canvas, colors, name, icon)
+        })
+    }
+
+    /// As it is so long after it was closed.
+    fn folding(view: &mut View, since: Duration) -> (Vec<Pixel>, usize, bool) {
+        let come = view.folds.unwrap_or_else(|| panic!("it does not fold")).1;
+        let began = Instant::now().checked_sub(since);
+        view.folds = began.map(|began| (began, come));
+        painted(&view.layout(), None, |canvas, colors, name, icon| {
+            let mut painter = Painter::default();
+            let (name, icon) = (|_: &str| Some(name), |_: &str| Some(icon));
+            view.draw(&mut painter, canvas, colors, name, icon)
+        })
+    }
+
+    fn painted(
+        layout: &MenuLayout,
+        highlighted: Option<usize>,
+        draw: impl FnOnce(Canvas<'_>, &Colors, &Text, &Picture) -> bool,
+    ) -> (Vec<Pixel>, usize, bool) {
         let (sides, above, below) = layout.shadow;
         let plate = Area {
             x: sides as usize,
@@ -717,9 +741,7 @@ mod tests {
             color: None,
         };
         let blue = Picture::new(48, 77, |side| vec![BLUE; side * side]);
-        let moves = view.draw_at(
-            Duration::from_secs_f32(elapsed),
-            &mut Painter::default(),
+        let moves = draw(
             Canvas {
                 pixels: &mut pixels,
                 size: (width, height),
@@ -729,8 +751,8 @@ mod tests {
                 order: Order::Rgba,
             },
             &colors,
-            |_| Some(&name),
-            |_| Some(&blue),
+            &name,
+            &blue,
         );
         (pixels.as_chunks::<4>().0.to_vec(), width, moves)
     }
@@ -913,20 +935,24 @@ mod tests {
         // As it was at its end, and not later.
         let come = view.takes_in_all();
         assert_eq!(view.folds.map(|(_, come)| come), Some(come));
-        assert!(!drawn(&view, come.as_secs_f32(), None).2);
         // When the last one has gone the first is still on its way.
-        let (pixels, width, _) = drawn(&view, 0.05, None);
+        let (pixels, width, moves) = folding(&mut view, come - Duration::from_millis(50));
+        assert!(moves);
         let row = |y: f32| &pixels[y as usize * width..][..width];
         let is_empty = |y: f32| row(y).iter().all(|pixel| *pixel == [0; 4]);
         assert!(is_empty(view.spots[2].icon.1 + 2.0));
         assert!(pixels.iter().any(|pixel| pixel[3] > 0));
         // The one that was taken out is not there.
-        let (pixels, width, _) = drawn(&view, 1.0, None);
+        let (pixels, width, moves) = folding(&mut view, Duration::ZERO);
         let middle = |index: usize| {
             let (x, y) = view.spots[index].icon;
             pixels[(y as usize + 24) * width + x as usize + 24]
         };
-        assert_eq!((middle(0), middle(1), middle(2)), (BLUE, [0; 4], BLUE));
+        assert!(moves);
+        assert_eq!((middle(0), middle(1)), (BLUE, [0; 4]));
+        // Nothing is left at the end.
+        let (pixels, _, moves) = folding(&mut view, come);
+        assert!(!moves && pixels.iter().all(|pixel| *pixel == [0; 4]));
         // Halfway open it begins from there.
         view.opened = Instant::now().checked_sub(Duration::from_millis(100));
         assert!(view.fold(None));

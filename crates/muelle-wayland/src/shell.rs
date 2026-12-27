@@ -1184,9 +1184,12 @@ impl Shell {
         }
     }
 
-    /// Wakes up for the next dock that comes or goes.
+    /// Wakes up for the next dock that comes or goes, and for a menu that folds
+    /// up without being asked for frames.
     fn wake_for_docks(&mut self) {
-        let next = self.docks.iter().filter_map(|dock| dock.hide.next()).min();
+        let docks = self.docks.iter().filter_map(|dock| dock.hide.next());
+        let fold = self.fold.as_ref().and_then(Fold::ends);
+        let next = docks.chain(fold).min();
         if next == self.wake.as_ref().map(|&(at, _)| at) {
             return;
         }
@@ -2406,7 +2409,8 @@ impl Dispatch2<WpFractionalScaleV1, Shell> for ScaleOf {
     }
 }
 
-/// The only callbacks with this data are the ones `Dock::request` sends.
+/// Callbacks with this data are the ones that `Dock::request` and `Menu::lend`
+/// send.
 impl Dispatch2<WlCallback, Shell> for GlobalData {
     fn event(
         &self,
@@ -2446,10 +2450,12 @@ impl LayerShellHandler for Shell {
         // first, and `output_destroyed` then settles it.
         if let Some(index) = self.docks.iter().position(|dock| &dock.layer == layer) {
             // Popups have to go before what they are on.
-            if self.docks[index].menu {
+            let surface = layer.wl_surface();
+            // Also while an app is dragged out of it.
+            if self.menu.as_ref().is_some_and(|menu| menu.is_on(surface)) {
                 self.close_menu("its dock is gone");
             }
-            if self.docks[index].folds {
+            if self.fold.as_ref().is_some_and(|fold| &fold.dock == surface) {
                 self.end_fold();
             }
             self.close_catching_menu();
@@ -2603,6 +2609,8 @@ impl OutputHandler for Shell {
     fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, output: WlOutput) {
         self.windows.output_gone(&output);
         self.close_menu("a screen is gone");
+        // Before the dock it is on.
+        self.end_fold();
         self.docks
             .retain(|dock| dock.output.as_ref() != Some(&output));
         self.icons_due = true;

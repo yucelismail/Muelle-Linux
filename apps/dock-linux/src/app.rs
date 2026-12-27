@@ -1023,8 +1023,11 @@ impl Drags for ItemDrags {
                 let slot = apps.list(canvas.output).get(item);
                 slot.and_then(|slot| self.tiles.icon(slot, sides, look, &gallery))
             }
-            // As it was in the open group.
-            None => apps.icon_of(canvas.key).and_then(|icon| gallery.any(icon)),
+            // Out of an open group.
+            None => {
+                let icon = apps.icon_of(canvas.key);
+                icon.and_then(|icon| gallery.picture(icon, sides))
+            }
         };
         let picture = icon.unwrap_or_else(|| neutral(&mut self.boxes, sides));
         picture.draw(&mut target, place);

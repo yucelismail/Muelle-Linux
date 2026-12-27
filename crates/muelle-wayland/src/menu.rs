@@ -421,11 +421,15 @@ impl Menu {
         height: i32,
         capabilities: &Capabilities,
     ) -> Result<(), String> {
+        self.buffers
+            .retain(|buffer| buffer.slot().has_active_buffers());
         let (buffer, pixels) = self
             .pool
             .create_buffer(width, height, width * 4, capabilities.pixels.shm())
             .map_err(|error| error.to_string())?;
-        pixels.fill(0);
+        // A slot may be larger than what it was made for.
+        let bytes = width.unsigned_abs() as usize * height.unsigned_abs() as usize * 4;
+        pixels[..bytes].fill(0);
         let surface = self.popup.wl_surface();
         buffer
             .attach_to(surface)
@@ -916,15 +920,16 @@ impl Shell {
     /// The only way for a menu to go. The dock then hears of what its pointers
     /// did meanwhile. Nothing happens without a menu.
     pub(crate) fn close_menu(&mut self, why: &str) {
-        self.menu_goes(why, false);
+        self.menu_goes(why, false, false);
     }
 
     /// The same where the user closes it, who may see how it folds up.
     pub(crate) fn fold_menu(&mut self, why: &str) {
-        self.menu_goes(why, true);
+        self.menu_goes(why, true, false);
     }
 
-    fn menu_goes(&mut self, why: &str, folds: bool) {
+    /// `dismissed`: the compositor shows the popup no more.
+    fn menu_goes(&mut self, why: &str, folds: bool, dismissed: bool) {
         let Some(mut menu) = self.menu.take() else {
             return;
         };
@@ -933,7 +938,7 @@ impl Shell {
         let (pointers, surface) = (std::mem::take(&mut menu.pointers), menu.dock.clone());
         if menu.is_lent() {
             self.end_member_drag(&surface, why);
-        } else if folds && self.fold(&menu, None) && !menu.aside {
+        } else if folds && self.fold(&menu, None) && !menu.aside && !dismissed {
             let (capabilities, compositor) = (&self.capabilities, &self.compositor);
             let gone = menu.lend(capabilities, None, compositor, &self.connection, &self.qh);
             match (gone, &mut self.fold) {
@@ -1023,6 +1028,7 @@ impl Shell {
             return;
         };
         let taken = self.taken(&menu, pointer, at);
+        let mut fails = false;
         let lent = taken.and_then(|(index, drag)| {
             let row = menu.pressed;
             self.fold(&menu, row);
@@ -1037,11 +1043,12 @@ impl Shell {
             );
             if let Err(error) = &lent {
                 self.log(&format!("nothing can be taken out of the menu: {error}"));
+                fails = true;
             }
             lent.ok().map(|()| (index, drag))
         });
-        // Not again with each motion.
-        menu.pressed = None;
+        // Not again with each motion. It can still be a click.
+        menu.pressed_at = None;
         self.menu = Some(menu);
         if let Some((index, drag)) = lent {
             self.docks[index].menu = false;
@@ -1049,6 +1056,9 @@ impl Shell {
             self.docks[index].drag = Some(drag);
             self.log("drag started: out of a group");
             self.member_to(pointer, at);
+        } else if fails {
+            // The rest of it folds up already.
+            self.close_menu("it cannot be drawn");
         }
     }
 
@@ -1287,7 +1297,7 @@ impl PopupHandler for Shell {
             dock: menu.dock.clone(),
             key: Key::clone(&menu.key),
         });
-        self.fold_menu("by the compositor");
+        self.menu_goes("by the compositor", true, true);
     }
 }
 

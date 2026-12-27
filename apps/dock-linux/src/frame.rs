@@ -146,7 +146,7 @@ mod tests {
         ] {
             let pixels = drawn(icon, order);
             let at = |x: usize, y: usize| pixels[y * 64 + x];
-            // From 6 to 58, and the line has 2.
+            // From 6 to 54, and the line has 2.
             assert_eq!(
                 (at(5, 30), at(54, 30), at(30, 54)),
                 ([0; 4], [0; 4], [0; 4])

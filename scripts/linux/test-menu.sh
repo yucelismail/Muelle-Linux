@@ -606,8 +606,13 @@ if wanted rows; then
   rests
   open_menu 0
   ((MH > 90)) || fail "an open app has $MH"
-  # After the title of its window.
-  choose 1 1
+  # After the title of its window. The hand may slip along the row.
+  closing
+  point_at_row 1 1
+  pointer press
+  pointer move $((MX + 80)) $((MY + 52))
+  pointer release
+  closes "a row is chosen"
   expect red2 front
 
   begin "Quit closes all windows of the app, also those on another desktop"
