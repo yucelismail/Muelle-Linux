@@ -3,7 +3,8 @@
 //! costs no drawing of the dock.
 //!
 //! What is new on it appears with the next commit of the dock's surface, so
-//! both always show the same moment.
+//! both always show the same moment. In Hyprland it may be a part of another
+//! surface, see `beside`, which is committed right before the dock's.
 
 use muelle_core::{frame::DockEdge, layout::Rect};
 use smithay_client_toolkit::reexports::protocols::wp::viewporter::client::{
@@ -86,7 +87,7 @@ struct Picture {
     version: u64,
 }
 
-/// What a label shows, and where on the dock's surface.
+/// What a label shows, and where on the surface it is a part of.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Shown {
     picture: Picture,
@@ -185,6 +186,14 @@ impl Shown {
             at,
         }
     }
+
+    /// The same on another surface, on which the dock's corner is there.
+    pub const fn on(self, (x, y): (i32, i32)) -> Self {
+        Self {
+            at: (self.at.0 + x, self.at.1 + y),
+            ..self
+        }
+    }
 }
 
 /// What a label is drawn with.
@@ -196,7 +205,7 @@ pub(crate) struct Tools<'a> {
     pub edge: DockEdge,
 }
 
-/// The surface of one dock's labels. Must go before the dock's.
+/// The surface of one dock's labels. Must go before the one it is a part of.
 pub(crate) struct Label {
     /// With fractional scales.
     viewport: Option<WpViewport>,
@@ -226,7 +235,7 @@ impl Drop for Label {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Change {
     None,
-    /// To be committed with the dock's surface.
+    /// To be committed with the surface it is a part of.
     Ready,
     /// The compositor holds all buffers.
     Wait,
@@ -237,10 +246,10 @@ impl Label {
         subcompositor: &SubcompositorState,
         viewporter: Option<&WpViewporter>,
         compositor: &CompositorState,
-        dock: &WlSurface,
+        parent: &WlSurface,
         qh: &QueueHandle<Shell>,
     ) -> Result<Self, String> {
-        let (subsurface, surface) = subcompositor.create_subsurface(dock.clone(), qh);
+        let (subsurface, surface) = subcompositor.create_subsurface(parent.clone(), qh);
         let label = Self {
             viewport: viewporter
                 .map(|viewporter| viewporter.get_viewport(&surface, qh, GlobalData)),
@@ -331,7 +340,7 @@ impl Label {
         Ok(true)
     }
 
-    /// What it returns has to stay until the dock's surface is committed: it
+    /// What it returns has to stay until that surface is committed: it
     /// holds what is on the screen.
     pub fn hide(&mut self) -> Option<impl Sized + use<>> {
         self.shown.take()?;

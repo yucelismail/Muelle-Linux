@@ -3,31 +3,23 @@
 //! has one below itself, as a part of its own surface, so that its icons still
 //! take their clicks; a screen without a dock has a layer of its own.
 
-use std::cell::Cell;
-
 use muelle_core::frame::DockEdge;
 use smithay_client_toolkit::{
     compositor::{CompositorState, Surface},
-    globals::GlobalData,
-    reexports::protocols::wp::viewporter::client::{
-        wp_viewport::WpViewport, wp_viewporter::WpViewporter,
-    },
+    reexports::protocols::wp::viewporter::client::wp_viewporter::WpViewporter,
     shell::{
         WaylandSurface,
         wlr_layer::{Anchor, KeyboardInteractivity, Layer, LayerShell, LayerSurface},
     },
-    shm::{
-        Shm,
-        slot::{Buffer, SlotPool},
-    },
+    shm::{Shm, slot::SlotPool},
     subcompositor::SubcompositorState,
 };
 use wayland_client::{
     QueueHandle,
-    protocol::{wl_output::WlOutput, wl_shm, wl_subsurface::WlSubsurface, wl_surface::WlSurface},
+    protocol::{wl_output::WlOutput, wl_subsurface::WlSubsurface, wl_surface::WlSurface},
 };
 
-use crate::shell::Shell;
+use crate::{clear::Clear, shell::Shell};
 
 const NAMESPACE: &str = "muelle-dock-menu";
 /// The size of a screen that is not known: larger than any.
@@ -41,13 +33,9 @@ enum Role {
     Layer(LayerSurface),
 }
 
-/// One pixel that can be seen through, as large as it has to be.
 struct Catch {
-    viewport: WpViewport,
+    clear: Clear,
     role: Role,
-    buffer: Buffer,
-    /// Once is enough, and more is not allowed while the compositor has it.
-    attached: Cell<bool>,
 }
 
 impl Catch {
@@ -58,24 +46,13 @@ impl Catch {
         }
     }
 
-    fn cover(&self, (width, height): (i32, i32)) -> Result<(), String> {
-        let surface = self.surface();
-        self.viewport.set_destination(width.max(1), height.max(1));
-        if !self.attached.get() {
-            self.buffer
-                .attach_to(surface)
-                .map_err(|error| error.to_string())?;
-            surface.damage_buffer(0, 0, 1, 1);
-            self.attached.set(true);
-        }
-        surface.commit();
-        Ok(())
+    fn cover(&self, size: (i32, i32)) -> Result<(), String> {
+        self.clear.cover(self.surface(), size)
     }
 }
 
 impl Drop for Catch {
     fn drop(&mut self) {
-        self.viewport.destroy();
         if let Role::Below(subsurface, _) = &self.role {
             subsurface.destroy();
         }
@@ -92,21 +69,12 @@ pub(crate) struct Catches {
 
 impl Catches {
     pub fn new(shm: &Shm, docks: Vec<(u32, u32)>) -> Result<Self, String> {
-        let pool = SlotPool::new(4, shm).map_err(|error| error.to_string())?;
+        let pool = SlotPool::new(Clear::BYTES, shm).map_err(|error| error.to_string())?;
         Ok(Self {
             all: Vec::new(),
             pool,
             docks,
         })
-    }
-
-    fn pixel(&mut self) -> Result<Buffer, String> {
-        let (buffer, pixels) = self
-            .pool
-            .create_buffer(1, 1, 4, wl_shm::Format::Argb8888)
-            .map_err(|error| error.to_string())?;
-        pixels.fill(0);
-        Ok(buffer)
     }
 
     /// Below this dock, at `x` and `y` of its surface. It is there from the next
@@ -119,15 +87,14 @@ impl Catches {
         viewporter: &WpViewporter,
         qh: &QueueHandle<Shell>,
     ) -> Result<(), String> {
-        let buffer = self.pixel()?;
+        let pixel = Clear::pixel(&mut self.pool)?;
         let (subsurface, surface) = subcompositor.create_subsurface(dock.clone(), qh);
+        let clear = Clear::new(&surface, pixel, viewporter, qh);
         subsurface.set_position(x, y);
         subsurface.place_below(dock);
         let catch = Catch {
-            viewport: viewporter.get_viewport(&surface, qh, GlobalData),
+            clear,
             role: Role::Below(subsurface, surface.into()),
-            buffer,
-            attached: Cell::new(false),
         };
         catch.cover((width, height))?;
         self.all.push(catch);
@@ -143,9 +110,9 @@ impl Catches {
         viewporter: &WpViewporter,
         qh: &QueueHandle<Shell>,
     ) -> Result<(), String> {
-        let buffer = self.pixel()?;
+        let pixel = Clear::pixel(&mut self.pool)?;
         let surface = compositor.create_surface(qh);
-        let viewport = viewporter.get_viewport(&surface, qh, GlobalData);
+        let clear = Clear::new(&surface, pixel, viewporter, qh);
         let layer =
             layers.create_layer_surface(qh, surface, Layer::Top, Some(NAMESPACE), Some(output));
         layer.set_anchor(Anchor::all());
@@ -154,10 +121,8 @@ impl Catches {
         layer.set_keyboard_interactivity(KeyboardInteractivity::None);
         layer.commit();
         self.all.push(Catch {
-            viewport,
+            clear,
             role: Role::Layer(layer),
-            buffer,
-            attached: Cell::new(false),
         });
         Ok(())
     }

@@ -6,9 +6,11 @@
 
 mod activation;
 mod anchor;
+mod beside;
 mod blur;
 mod canvas;
 mod catch;
+mod clear;
 mod frames;
 mod geometry;
 mod hide;

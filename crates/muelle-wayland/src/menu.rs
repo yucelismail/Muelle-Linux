@@ -600,7 +600,11 @@ impl Shell {
                 return;
             }
         };
-        dock.layer.get_popup(popup.xdg_popup());
+        // The menu is to be the only popup, and above all.
+        for dock in &mut self.docks {
+            dock.drop_beside();
+        }
+        self.docks[index].layer.get_popup(popup.xdg_popup());
         let catching = xdg.catching.clone();
         // Before the grab gives the menu the keys. A seat without a keyboard
         // must not be asked for one.
@@ -974,12 +978,17 @@ impl PopupHandler for Shell {
             }
             // It is to be answered with a drawing, also of the same size.
             menu.drawn = None;
+        } else if let Some(beside) = self.beside(|beside| beside.asks_with(popup)) {
+            beside.answered(popup, Some(configure.position));
         }
     }
 
     fn done(&mut self, _: &Connection, _: &QueueHandle<Self>, popup: &Popup) {
         let menu = self.menu.as_ref().filter(|menu| &menu.popup == popup);
         let Some(menu) = menu else {
+            if let Some(beside) = self.beside(|beside| beside.asks_with(popup)) {
+                beside.answered(popup, None);
+            }
             return;
         };
         self.dismissed = Some(Dismissed {
