@@ -1925,7 +1925,6 @@ impl Shell {
     /// The compositor has come to the last request of the dock that waits for
     /// this.
     fn fence_passed(&mut self, fence: &ObjectId) {
-        self.menu_grown(fence);
         let waits = |dock: &Dock| matches!(&dock.phase, Phase::Requested(id) if id == fence);
         let Some(index) = self.docks.iter().position(waits) else {
             return; // a newer request has its own
@@ -2409,8 +2408,7 @@ impl Dispatch2<WpFractionalScaleV1, Shell> for ScaleOf {
     }
 }
 
-/// Callbacks with this data are the ones that `Dock::request` and `Menu::lend`
-/// send.
+/// The only callbacks with this data are the ones `Dock::request` sends.
 impl Dispatch2<WlCallback, Shell> for GlobalData {
     fn event(
         &self,

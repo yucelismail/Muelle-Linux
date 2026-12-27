@@ -41,7 +41,6 @@ use smithay_client_toolkit::{
 };
 use wayland_client::{
     Connection, Proxy, QueueHandle, WEnum,
-    backend::ObjectId,
     globals::GlobalList,
     protocol::{
         wl_keyboard::{self, KeyState, WlKeyboard},
@@ -329,8 +328,8 @@ pub(crate) struct Menu {
     /// Only while an app is dragged out of it: the popup cannot be seen, and is
     /// there for the pointer. Its corner on the dock's surface.
     lent: Option<(f64, f64)>,
-    /// That corner once the compositor has come to this.
-    fence: Option<(ObjectId, (f64, f64))>,
+    /// It goes `BEYOND` its place meanwhile.
+    grown: bool,
     /// What the dock is still to be told: it stands still meanwhile.
     pointers: Vec<(u32, LastWord)>,
     opened: Instant,
@@ -446,7 +445,6 @@ impl Menu {
         capabilities: &Capabilities,
         catching: Option<&WpViewporter>,
         compositor: &CompositorState,
-        connection: &Connection,
         qh: &QueueHandle<Shell>,
     ) -> Result<(), String> {
         let ((x, y), size) = self.place().ok_or("it was never placed")?;
@@ -476,12 +474,7 @@ impl Menu {
             xdg.set_window_geometry(BEYOND, BEYOND, wide, high);
         }
         surface.commit();
-        if catching.is_some() {
-            // Until then places are told as before.
-            let fence = connection.display().sync(qh, GlobalData);
-            let beyond = f64::from(BEYOND);
-            self.fence = Some((fence.id(), (corner.0 - beyond, corner.1 - beyond)));
-        }
+        self.grown = catching.is_some();
         self.aside = false;
         self.lent = Some(corner);
         self.highlighted = None;
@@ -619,6 +612,17 @@ pub(crate) struct Dismissed {
 /// the right button on another icon, for its menu.
 fn counts(button: Button, on_own_icon: bool) -> bool {
     button == Button::Right && !on_own_icon
+}
+
+/// Where the pointer is on a popup as large as it was before it has grown. Sway
+/// 1.11 counts from the corner it has now, once it has come to that, but 1.9
+/// from the one it had when the button went down. No pointer goes that far at
+/// once.
+fn since(before: (f64, f64), at: (f64, f64)) -> (f64, f64) {
+    let beyond = f64::from(BEYOND);
+    let far = |at: (f64, f64)| (at.0 - before.0).hypot(at.1 - before.1);
+    let moved = (at.0 - beyond, at.1 - beyond);
+    if far(moved) < far(at) { moved } else { at }
 }
 
 /// The icon and what is between it and the side of the bar that faces the
@@ -838,7 +842,7 @@ impl Shell {
             pressed_at: None,
             aside: false,
             lent: None,
-            fence: None,
+            grown: false,
             pointers: Vec::new(),
             opened: Instant::now(),
             shown: false,
@@ -940,7 +944,7 @@ impl Shell {
             self.end_member_drag(&surface, why);
         } else if folds && self.fold(&menu, None) && !menu.aside && !dismissed {
             let (capabilities, compositor) = (&self.capabilities, &self.compositor);
-            let gone = menu.lend(capabilities, None, compositor, &self.connection, &self.qh);
+            let gone = menu.lend(capabilities, None, compositor, &self.qh);
             match (gone, &mut self.fold) {
                 (Ok(()), Some(fold)) => {
                     // No more clicks and keys for it.
@@ -999,19 +1003,15 @@ impl Shell {
 
     /// The place on the dock's surface of one on the popup, while an app is
     /// dragged out of that.
-    pub(crate) fn lent_at(&self, (x, y): (f64, f64)) -> Option<(WlSurface, (f64, f64))> {
-        let menu = self.menu.as_ref()?;
+    pub(crate) fn lent_at(&mut self, at: (f64, f64)) -> Option<(WlSurface, (f64, f64))> {
+        let menu = self.menu.as_mut()?;
         let corner = menu.lent?;
+        let (x, y) = match menu.pointed {
+            Some(before) if menu.grown => since(before, at),
+            _ => at,
+        };
+        menu.pointed = Some((x, y));
         Some((menu.dock.clone(), (corner.0 + x, corner.1 + y)))
-    }
-
-    /// The compositor has come to what `fence` was behind.
-    pub(crate) fn menu_grown(&mut self, fence: &ObjectId) {
-        if let Some(menu) = &mut self.menu
-            && let Some((_, corner)) = menu.fence.take_if(|(id, _)| id == fence)
-        {
-            menu.lent = Some(corner);
-        }
     }
 
     /// Whether the pointer takes along what the button is down on.
@@ -1034,13 +1034,7 @@ impl Shell {
             self.fold(&menu, row);
             let catching = self.xdg.as_ref().and_then(|xdg| xdg.catching.as_ref());
             let (capabilities, compositor) = (&self.capabilities, &self.compositor);
-            let lent = menu.lend(
-                capabilities,
-                catching,
-                compositor,
-                &self.connection,
-                &self.qh,
-            );
+            let lent = menu.lend(capabilities, catching, compositor, &self.qh);
             if let Err(error) = &lent {
                 self.log(&format!("nothing can be taken out of the menu: {error}"));
                 fails = true;
@@ -1330,6 +1324,19 @@ impl Dispatch2<WlKeyboard, Shell> for MenuKeys {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_pointer_stays_where_it_is_when_the_popup_grows() {
+        let beyond = f64::from(BEYOND);
+        let mut before = (170.0, 100.0);
+        // From one end of a wide desktop to the other, in both ways to count.
+        for place in [(236.0, -190.0), (-3000.0, -900.0), (900.0, 40.0)] {
+            let grown = (place.0 + beyond, place.1 + beyond);
+            assert_eq!(since(before, place), place);
+            assert_eq!(since(before, grown), place);
+            before = place;
+        }
+    }
 
     fn layout() -> MenuLayout {
         MenuLayout {
