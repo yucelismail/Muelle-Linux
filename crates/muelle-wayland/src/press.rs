@@ -64,7 +64,7 @@ impl Pressed {
 }
 
 /// As far as a hand moves with a click.
-fn is_near((from_x, from_y): (f64, f64), (x, y): (f64, f64)) -> bool {
+pub(crate) fn is_near((from_x, from_y): (f64, f64), (x, y): (f64, f64)) -> bool {
     /// In logical pixels.
     const NEAR: f64 = 8.0;
     (x - from_x).hypot(y - from_y) <= NEAR

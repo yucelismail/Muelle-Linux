@@ -22,7 +22,7 @@ use muelle_core::{frame::DockEdge, layout::Metrics, roster::is_group_id};
 use muelle_wayland::{
     Aim, Button, Canvas, Chosen, Click, DragCanvas, DragOver, Drags, Draw, Dropped, Hiding, Item,
     Key, LabelCanvas, Labels, MenuCanvas, MenuDrawn, MenuLayout, MenuPlace, Menus, Options, Peek,
-    PixelOrder, Placement, Shell, WindowId, Windows, WithToken,
+    PixelOrder, Placement, Shell, Taken, WindowId, Windows, WithToken,
 };
 use muelle_xdg::{BaseDirs, IconDirs, Locale, applications::Finder};
 
@@ -924,6 +924,20 @@ impl Menus for AppMenus {
         })
     }
 
+    fn takes(&self, row: usize) -> Option<Taken> {
+        match &self.open {
+            Some(Opened::Group(view)) => view.takes(row),
+            _ => None,
+        }
+    }
+
+    fn folds(&mut self, without: Option<usize>) -> bool {
+        match &mut self.open {
+            Some(Opened::Group(view)) => view.fold(without),
+            _ => false,
+        }
+    }
+
     fn closed(&mut self) {
         self.open = None;
         // Titles are only kept for as long as they are seen.
@@ -1004,15 +1018,20 @@ impl Drags for ItemDrags {
         let look = self.desktop.look(self.appearance);
         let gallery = self.live.gallery.borrow();
         let apps = self.live.apps.borrow();
-        let slot = apps.list(canvas.output).get(canvas.item);
-        let icon = slot.and_then(|slot| self.tiles.icon(slot, sides, look, &gallery));
+        let icon = match canvas.item {
+            Some(item) => {
+                let slot = apps.list(canvas.output).get(item);
+                slot.and_then(|slot| self.tiles.icon(slot, sides, look, &gallery))
+            }
+            // As it was in the open group.
+            None => apps.icon_of(canvas.key).and_then(|icon| gallery.any(icon)),
+        };
         let picture = icon.unwrap_or_else(|| neutral(&mut self.boxes, sides));
         picture.draw(&mut target, place);
     }
 
     fn dropped(&mut self, windows: &Windows, dropped: Dropped<'_>) -> bool {
-        let Dropped { output, key, aim } = dropped;
-        self.live.apps.borrow_mut().drop_at(output, key, aim);
+        self.live.apps.borrow_mut().drop_at(&dropped);
         self.live.follow(windows)
     }
 }
@@ -1085,6 +1104,12 @@ fn drawing(appearance: Appearance, desktop: Rc<Desktop>, live: Rc<Live>) -> Draw
                 {
                     badge::draw(&mut target, place, scene.scale, look.light);
                 }
+            }
+        }
+        if let Some(before) = canvas.line {
+            let place = frame::between(canvas.raised, before, bar, canvas.edge, scene.scale);
+            if let Some(place) = place {
+                frame::line(&mut target, place, look.light);
             }
         }
         look.glass
@@ -1435,6 +1460,7 @@ mod tests {
             raised: &[],
             absent: None,
             onto: None,
+            line: None,
             icon_sides: (48, 77),
             edge: DockEdge::Bottom,
             scale: 1.0,

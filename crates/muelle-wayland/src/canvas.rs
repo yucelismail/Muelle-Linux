@@ -64,6 +64,9 @@ pub struct Canvas<'a> {
     /// The item that the dragged one would be put together with. What is drawn
     /// around it may go beyond it by `AROUND` of its side.
     pub onto: Option<usize>,
+    /// Before which item one would come that is dragged but not yet in the dock:
+    /// a line tells that. The number of all items for the end.
+    pub line: Option<usize>,
     /// Side of an icon at rest, and at its largest.
     pub icon_sides: (u32, u32),
     pub edge: DockEdge,

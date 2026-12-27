@@ -10,7 +10,7 @@ use std::{
 };
 
 use muelle_core::frame::DockEdge;
-use muelle_wayland::{MenuLayout, MenuPlace};
+use muelle_wayland::{MenuLayout, MenuPlace, Taken};
 
 use crate::{
     label::{
@@ -92,6 +92,10 @@ pub struct View {
     /// Those of a grid that has all the height it was to have.
     whole: Vec<Spot>,
     opened: Option<Instant>,
+    /// Since when it folds up again, and how far it had come before.
+    folds: Option<(Instant, Duration)>,
+    /// The app that has been dragged out of it.
+    taken: Option<usize>,
 }
 
 /// What the drawing takes its colors from.
@@ -127,6 +131,8 @@ impl View {
             spots: Vec::new(),
             whole: Vec::new(),
             opened: None,
+            folds: None,
+            taken: None,
             members,
         };
         view.measure(place.scale as f32 / 120.0, text);
@@ -270,6 +276,34 @@ impl View {
         })
     }
 
+    /// What a drag takes along by this app.
+    pub fn takes(&self, index: usize) -> Option<Taken> {
+        let (member, spot) = (self.members.get(index)?, self.spots.get(index)?);
+        Some(Taken {
+            key: Arc::clone(&member.app),
+            icon: spot.icon,
+            side: self.icon,
+        })
+    }
+
+    /// From now on it is drawn as it was while it unfolded, backwards. Returns
+    /// whether there is anything of it.
+    pub fn fold(&mut self, taken: Option<usize>) -> bool {
+        let Some(opened) = self.opened else {
+            return false;
+        };
+        let come = opened.elapsed().min(self.takes_in_all());
+        self.folds = Some((Instant::now(), come));
+        self.taken = taken;
+        true
+    }
+
+    /// Until the last app is in its place.
+    fn takes_in_all(&self) -> Duration {
+        let last = self.spots.len().saturating_sub(1) as f32;
+        Duration::from_secs_f32(last.mul_add(STAGGER_SECONDS, OPEN_SECONDS))
+    }
+
     /// The radius of its corners in pixels, if there is glass.
     pub fn corner(&self, scale: f32) -> Option<f32> {
         FORM.corner
@@ -277,7 +311,7 @@ impl View {
             .map(|corner| corner * scale)
     }
 
-    /// Fills every pixel. Returns whether it still unfolds. `layout` then has
+    /// Fills every pixel. Returns whether it still unfolds, or folds. `layout` then has
     /// the places of the names as they were drawn.
     pub fn draw<'a>(
         &mut self,
@@ -287,9 +321,14 @@ impl View {
         text: impl Fn(&str) -> Option<&'a Text>,
         icon: impl Fn(&str) -> Option<&'a Picture>,
     ) -> bool {
-        let elapsed = self.opened.get_or_insert_with(Instant::now).elapsed();
+        let opened = self.opened.get_or_insert_with(Instant::now).elapsed();
         self.measure(canvas.scale, &text);
-        self.draw_at(elapsed, painter, canvas, colors, text, icon)
+        if let Some((since, come)) = self.folds {
+            let left = come.saturating_sub(since.elapsed());
+            self.draw_at(left, painter, canvas, colors, text, icon);
+            return !left.is_zero();
+        }
+        self.draw_at(opened, painter, canvas, colors, text, icon)
     }
 
     fn draw_at<'a>(
@@ -330,6 +369,9 @@ impl View {
         // allocator would get it from the system every time.
         let mut memory = Vec::new();
         for (index, (member, spot)) in self.members.iter().zip(&self.spots).enumerate() {
+            if self.taken == Some(index) {
+                continue;
+            }
             let shown = eased(index);
             let lit = canvas.highlighted == Some(index);
             let name = text(&member.name);
@@ -362,8 +404,7 @@ impl View {
                 pixel.swap(0, 2);
             }
         }
-        let last = self.spots.len().saturating_sub(1) as f32;
-        elapsed < last.mul_add(STAGGER_SECONDS, OPEN_SECONDS)
+        elapsed < self.takes_in_all().as_secs_f32()
     }
 
     /// All that belongs to an app.
@@ -860,6 +901,36 @@ mod tests {
             pixels[(y as usize + 24) * width + x as usize + 48 + 5][3]
         };
         assert!(dot(0) > 200 && dot(1) == 0);
+    }
+
+    #[test]
+    fn it_folds_up_from_the_last_app_to_the_first() {
+        let mut view = view(3, DockEdge::Bottom, (1280, 640));
+        // It was never seen.
+        assert!(!view.fold(None));
+        view.opened = Instant::now().checked_sub(Duration::from_secs(5));
+        assert!(view.fold(Some(1)));
+        // As it was at its end, and not later.
+        let come = view.takes_in_all();
+        assert_eq!(view.folds.map(|(_, come)| come), Some(come));
+        assert!(!drawn(&view, come.as_secs_f32(), None).2);
+        // When the last one has gone the first is still on its way.
+        let (pixels, width, _) = drawn(&view, 0.05, None);
+        let row = |y: f32| &pixels[y as usize * width..][..width];
+        let is_empty = |y: f32| row(y).iter().all(|pixel| *pixel == [0; 4]);
+        assert!(is_empty(view.spots[2].icon.1 + 2.0));
+        assert!(pixels.iter().any(|pixel| pixel[3] > 0));
+        // The one that was taken out is not there.
+        let (pixels, width, _) = drawn(&view, 1.0, None);
+        let middle = |index: usize| {
+            let (x, y) = view.spots[index].icon;
+            pixels[(y as usize + 24) * width + x as usize + 24]
+        };
+        assert_eq!((middle(0), middle(1), middle(2)), (BLUE, [0; 4], BLUE));
+        // Halfway open it begins from there.
+        view.opened = Instant::now().checked_sub(Duration::from_millis(100));
+        assert!(view.fold(None));
+        assert!(view.folds.is_some_and(|(_, less)| less < come));
     }
 
     #[test]

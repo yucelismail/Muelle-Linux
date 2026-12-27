@@ -37,7 +37,7 @@ pub fn aim(shown: &[Shown<'_>], over: &DragOver<'_>, item: usize, is_app: bool) 
         return Aim::home(item);
     };
     let (along, _) = over.at;
-    if is_app && let Some(onto) = joined(shown, over, item) {
+    if is_app && let Some(onto) = joined(shown, over, Some(item)) {
         return Aim {
             onto: Some(onto),
             ..over.aim
@@ -86,9 +86,36 @@ pub fn aim(shown: &[Shown<'_>], over: &DragOver<'_>, item: usize, is_app: bool) 
     }
 }
 
+/// The same for an app that is dragged out of a group. That is not in the dock,
+/// where nothing makes room for it: it comes before the item `Aim::to` of all.
+/// Over the middle of its own group it stays there.
+pub fn aim_out(shown: &[Shown<'_>], over: &DragOver<'_>, group: usize) -> Aim {
+    if let Some(onto) = joined(shown, over, None) {
+        return Aim {
+            onto: Some(onto),
+            ..over.aim
+        };
+    }
+    let is_pinned = |item: &Shown<'_>| item.kind == Kind::Pinned;
+    let first = shown.iter().position(is_pinned).unwrap_or(group);
+    let last = shown.iter().rposition(is_pinned).unwrap_or(group);
+    let (along, _) = over.at;
+    let passed = |(_, rect): &&(usize, Rect)| rect.x + rect.width / 2.0 < along;
+    Aim {
+        to: over
+            .items
+            .iter()
+            .filter(passed)
+            .count()
+            .clamp(first, last + 1),
+        crosses: false,
+        onto: None,
+    }
+}
+
 /// The app or group that stays under whose middle half the pointer is, as
 /// `group_drop_contains` in `apps/dock/src/app/drag.rs`.
-fn joined(shown: &[Shown<'_>], over: &DragOver<'_>, item: usize) -> Option<usize> {
+fn joined(shown: &[Shown<'_>], over: &DragOver<'_>, item: Option<usize>) -> Option<usize> {
     let (along, across) = over.at;
     let is_under = |rect: &Rect| {
         let side = rect.width * BESIDE;
@@ -96,7 +123,7 @@ fn joined(shown: &[Shown<'_>], over: &DragOver<'_>, item: usize) -> Option<usize
             && (rect.y..rect.y + rect.height).contains(&across)
     };
     let mut items = over.items.iter();
-    let &(onto, _) = items.find(|(index, rect)| *index != item && is_under(rect))?;
+    let &(onto, _) = items.find(|(index, rect)| Some(*index) != item && is_under(rect))?;
     let target = shown.get(onto)?;
     // One that is there twice cannot be told from the other.
     let same = shown.iter().filter(|other| other.id == target.id);
@@ -155,6 +182,7 @@ mod tests {
         let over = DragOver {
             output: None,
             key: IDS[item],
+            out_of: None,
             items: &items,
             gap: 12.0,
             at,
@@ -334,12 +362,57 @@ mod tests {
         let over = DragOver {
             output: None,
             key: "b",
+            out_of: None,
             items: &items,
             gap: 12.0,
             at: (144.0, 20.0),
             aim: to(1),
         };
         assert_eq!(aim(&shown, &over, 1, true).onto, None);
+    }
+
+    /// One of the group `c`, the third of five.
+    #[test]
+    fn an_app_out_of_a_group_comes_between_or_joins() {
+        let shown = shown(&[
+            (Fixed, "x"),
+            (Pinned, "a"),
+            (Pinned, "c"),
+            (Pinned, "b"),
+            (Open, "o"),
+        ]);
+        let rect = |place: usize| Rect {
+            x: place as f32 * 60.0,
+            y: 6.0,
+            width: 48.0,
+            height: 48.0,
+        };
+        let items: Vec<_> = (0..5).map(|place| (place, rect(place))).collect();
+        let at = |along: f32, across: f32| {
+            let over = DragOver {
+                output: None,
+                key: "m",
+                out_of: Some("c"),
+                items: &items,
+                gap: 12.0,
+                at: (along, across),
+                aim: Aim::behind(2),
+            };
+            aim_out(&shown, &over, 2)
+        };
+        // Only where pinned ones are, however far it is to the side.
+        assert_eq!((at(-50.0, 30.0), at(10.0, 30.0)), (to(1), to(1)));
+        assert_eq!((at(114.0, 30.0), at(174.0, 30.0)), (to(2), to(3)));
+        assert_eq!((at(234.0, 30.0), at(400.0, 30.0)), (to(4), to(4)));
+        // On either side of its own group, and in it.
+        assert_eq!((at(123.0, 30.0), at(165.0, 30.0)), (to(2), to(3)));
+        assert_eq!(at(144.0, 30.0).onto, Some(2));
+        assert_eq!(
+            (at(84.0, 30.0).onto, at(204.0, 30.0).onto),
+            (Some(1), Some(3))
+        );
+        // Not one that is only open, and not above the icons.
+        assert_eq!((at(264.0, 30.0), at(86.0, -20.0)), (to(4), to(2)));
     }
 
     /// With each step the others stand where the last one has put them.
