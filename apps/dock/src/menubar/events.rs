@@ -108,7 +108,24 @@ impl MenuBar {
         {
             monitor.audio_changed();
         }
+        if route_changed && self.panel == Some(Island::Volume) {
+            self.request_app_sessions_refresh();
+        }
         self.apply_volume_reading(gfx, volume)
+    }
+
+    pub fn app_sessions_loaded(&mut self, gfx: &Gfx) -> Result<()> {
+        let Some(sessions) = self.app_volume_worker.take_ready() else {
+            return Ok(());
+        };
+        if self.panel != Some(Island::Volume) || self.app_volume_drag.is_some() {
+            return Ok(());
+        }
+        self.app_sessions = sessions;
+        if self.app_sessions.is_empty() {
+            self.volume_mixer_expanded = false;
+        }
+        self.refresh(gfx)
     }
 
     pub(super) fn apply_volume_reading(&mut self, gfx: &Gfx, volume: Option<Volume>) -> Result<()> {
@@ -360,7 +377,34 @@ impl MenuBar {
                     }
                     return Ok(());
                 }
-                IslandAction::Volume(_) | IslandAction::Seek(_) => return Ok(()), // Handled on press/drag.
+                IslandAction::Volume(_) | IslandAction::AppVolume(_, _) | IslandAction::Seek(_) => {
+                    return Ok(());
+                } // Handled on press/drag.
+                IslandAction::ToggleVerticalMixer => {
+                    if !self.volume_mixer_expanded {
+                        self.volume_mixer_expanded = !self.app_sessions.is_empty();
+                        if self.volume_mixer_expanded {
+                            self.request_app_sessions_refresh();
+                        }
+                    } else {
+                        self.volume_mixer_expanded = false;
+                    }
+                }
+                IslandAction::ToggleAppMute(idx) => {
+                    if let Some(entry) = self.app_sessions.get_mut(idx) {
+                        if entry.session.percent == 0 {
+                            entry.session.muted = false;
+                            entry.session.percent = 50;
+                            self.app_volume_worker
+                                .set_volume(entry.session.pids.clone(), 50);
+                        } else {
+                            let next = !entry.session.muted;
+                            self.app_volume_worker
+                                .set_mute(entry.session.pids.clone(), next);
+                            entry.session.muted = next;
+                        }
+                    }
+                }
                 IslandAction::Mute => {
                     if let Some(audio) = &mut self.audio {
                         audio.toggle_mute()?;
@@ -785,6 +829,12 @@ impl MenuBar {
                 crate::shelf::Snapshot::default()
             },
             shelf_dropping: self.shelf_dropping,
+            volume_mixer_expanded: self.volume_mixer_expanded && !self.app_sessions.is_empty(),
+            app_sessions: self
+                .app_sessions
+                .iter()
+                .map(super::volume_mixer::AppSessionView::from)
+                .collect(),
         };
         self.apply_look(gfx, look)
     }

@@ -6,6 +6,42 @@ copies the section of the version being published into the GitHub release.
 Cada versión lista sus cambios en inglés y en español. El flujo de publicación
 copia la sección de la versión que se publica a la release de GitHub.
 
+## [Unreleased]
+
+### English
+
+- Your own mascot can be made from a logo: write a link in its description and
+  Muelle shows that site's logo to the AI. An AI that cannot see the logo asks
+  for its picture instead of making one up.
+- Mascots made with an AI look better, also with the simpler ones: they start
+  from a ready figure, a head split in two is sent back to be corrected, and
+  well-known people no longer need a photo.
+- After Show Desktop, a window no longer stays above all the others, which made
+  whatever you opened next appear behind it. Thanks to @contactAbdullahAamir for
+  tracking it down (#374, #332).
+- Steam is in the Dock as Steam, not as "Steam Client WebHelper", whose icon did
+  nothing with Steam in the notification area (#370).
+- What lets you remove a mascot you published is no longer lost if its file is
+  damaged or two requests cross, and a mascot is not sent if it cannot be saved
+  (#376). The answer about one mascot no longer shows on another (#377).
+
+### Español
+
+- Tu propia mascota puede salir de un logo: escribe un enlace en su descripción
+  y Muelle le enseña a la IA el logo de esa web. Si la IA no puede ver el logo,
+  pide la imagen en vez de inventarse otra cosa.
+- Las mascotas hechas con una IA salen mejor, también con las más sencillas:
+  parten de una figura ya hecha, si la cabeza sale partida en dos se devuelve
+  para corregirla, y para los famosos ya no hace falta una foto.
+- Después de «Mostrar escritorio», una ventana ya no se queda por encima de
+  todas las demás, lo que hacía que lo que abrías después saliera detrás.
+  Gracias a @contactAbdullahAamir por encontrarlo (#374, #332).
+- Steam sale en el Dock como Steam, no como «Steam Client WebHelper», cuyo icono
+  no hacía nada con Steam en el área de notificación (#370).
+- Lo que te permite quitar una mascota que publicaste ya no se pierde si su
+  archivo se daña o se cruzan dos peticiones, y no se envía ninguna si no se
+  puede guardar (#376). La respuesta de una mascota ya no sale en otra (#377).
+
 ## [0.1.54]
 
 ### English

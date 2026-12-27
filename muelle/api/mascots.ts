@@ -14,8 +14,8 @@ import { checkDesign, tidyName } from "../src/lib/mascot.js";
 // POST   {action: "status", id, key}           its author asks how it went
 // POST   {action: "remove", id, key}
 // POST   {action: "report", id}
-// POST   {action: "like", id, on}         {likes, uses}
-// POST   {action: "use", id}              {likes, uses}
+// POST   {action: "like", id, device, on}  {likes, uses}
+// POST   {action: "use", id, device}       {likes, uses}
 
 const PAGE = 48;
 const SORTS: Record<string, string> = { liked: "like", used: "use" };
@@ -173,10 +173,15 @@ async function write(request: Request): Promise<Response> {
     return json({});
   }
   if (body.action === "like" || body.action === "use") {
+    const purpose = `${body.action} ${id}`;
+    // Whoever shares a connection still counts apart, up to a few: a device's
+    // number is made by its own browser, so it proves nothing.
+    const device = typeof body.device === "string" && UUID.test(body.device) ? body.device : null;
     const counts = await database("mark_mascot", {
       wanted: id,
       as_kind: body.action,
-      by_person: caller(request, `${body.action} ${id}`),
+      by_person: caller(request, device ? `${purpose} ${device}` : purpose),
+      by_home: caller(request, purpose),
       leave: body.action === "use" || body.on !== false,
     });
     if (!counts) throw new Problem(404, "missing");

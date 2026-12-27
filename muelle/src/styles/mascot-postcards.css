@@ -406,3 +406,18 @@
     animation-duration: 1ms;
   }
 }
+
+/* On a small card the heart would cover its face: it goes where the size was. */
+@media (max-width: 560px) {
+  .mg-card .mg-like {
+    top: auto;
+    right: 2px;
+    bottom: 54px;
+    padding: 8px;
+    background: none;
+    color: var(--color-mute);
+  }
+  .mg-card .mg-meta [data-size] {
+    visibility: hidden;
+  }
+}

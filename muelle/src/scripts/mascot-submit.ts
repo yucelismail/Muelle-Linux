@@ -55,7 +55,7 @@ export function initSubmit(theatre: ReturnType<typeof createTheatre>, onSent: ()
     rest(fix);
     right.hidden = design === null;
     right.textContent = read?.mended
-      ? "Drawing ready. Your AI miscounted a few pixels and we put them right."
+      ? "Drawing ready. Your AI made a few small slips and we put them right."
       : "Drawing ready.";
     empty.hidden = design !== null;
     stage.hidden = design === null;
@@ -116,7 +116,7 @@ export function initSubmit(theatre: ReturnType<typeof createTheatre>, onSent: ()
     copy.click();
   });
   fix.addEventListener("click", async () => {
-    const message = `Your drawing has a mistake: ${problem.textContent} Fix it and answer with the whole JSON object again, nothing else.`;
+    const message = `Your drawing has a mistake: ${problem.textContent} Fix it and answer with the whole JSON object again in a \`\`\`json code block, nothing else.`;
     if (await copyFrom(fix, message)) return;
     problem.textContent = message;
   });

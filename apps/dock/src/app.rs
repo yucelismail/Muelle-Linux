@@ -120,10 +120,11 @@ pub use events::{
     folder_stack_moved, folder_stack_press, folder_stack_press_lost, folder_stack_release,
     folder_stack_scroll, folder_stack_tick, group_view_menu, group_view_moved, group_view_press,
     group_view_press_lost, group_view_release, group_view_tick, menu_bar_accessories_changed,
-    menu_bar_accessories_reset, menu_bar_audio_changed, menu_bar_bluetooth_changed,
-    menu_bar_check_pointer, menu_bar_claude_changed, menu_bar_clicked, menu_bar_dismiss_island,
-    menu_bar_finish_hide, menu_bar_finish_panel_close, menu_bar_finish_window_shrink,
-    menu_bar_input_tick, menu_bar_island_hover_tick, menu_bar_media_changed, menu_bar_mirror_event,
+    menu_bar_accessories_reset, menu_bar_app_sessions_loaded, menu_bar_app_volume_flush,
+    menu_bar_audio_changed, menu_bar_bluetooth_changed, menu_bar_check_pointer,
+    menu_bar_claude_changed, menu_bar_clicked, menu_bar_dismiss_island, menu_bar_finish_hide,
+    menu_bar_finish_panel_close, menu_bar_finish_window_shrink, menu_bar_input_tick,
+    menu_bar_island_hover_tick, menu_bar_media_changed, menu_bar_mirror_event,
     menu_bar_monitor_tick, menu_bar_music_char, menu_bar_music_focus_lost, menu_bar_music_key,
     menu_bar_music_levels_changed, menu_bar_pointer_moved, menu_bar_progress_tick,
     menu_bar_registry_changed, menu_bar_scrolled, menu_bar_seconds_tick, menu_bar_shelf_changed,
@@ -1035,6 +1036,9 @@ pub(crate) struct App {
     names: HashMap<String, String>,
     /// Windows whose system transitions are turned off (see `calm_windows`).
     calmed: Vec<isize>,
+    /// Windows that were not "always on top" when they minimized (see
+    /// `App::settle_restored`).
+    ordinary: Vec<isize>,
     /// Windows already minimized when the dock starts get no animation.
     started: bool,
     stage: Option<Stage>,

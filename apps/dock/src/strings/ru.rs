@@ -38,6 +38,7 @@ pub(super) const TEXT: Strings = Strings {
     sound_input: "Ввод",
     sound_settings: "Параметры звука…",
     volume_mixer: "Микшер громкости…",
+    volume_muted: "Без звука",
     edit_quotes: "Изменить фразы…",
     power_mode: "Режим питания",
     power_modes: [

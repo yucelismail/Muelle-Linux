@@ -38,6 +38,7 @@ pub(super) const TEXT: Strings = Strings {
     sound_input: "Giriş",
     sound_settings: "Ses ayarları…",
     volume_mixer: "Ses düzeyi karıştırıcısı…",
+    volume_muted: "Sessiz",
     edit_quotes: "Sözleri düzenle…",
     power_mode: "Güç modu",
     power_modes: ["En iyi güç verimliliği", "Dengeli", "En iyi performans"],

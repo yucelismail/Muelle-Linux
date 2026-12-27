@@ -60,6 +60,7 @@ function fixture(section = "menubar", config = {}, save = async () => { }, galle
   const loaded = { ...base, ...config };
   const gallery = section === "gallery";
   const weather = section === "weather";
+  const making = section === "mascotMaker";
   const weatherCalls = [];
   const wallpaperCalls = [], wallpaperPreviews = [], slideshowCalls = [], clockPicks = [], mascotPreviews = [], iconPicks = [];
   const browser = {
@@ -73,7 +74,7 @@ function fixture(section = "menubar", config = {}, save = async () => { }, galle
     ...React,
     useState(initial) {
       const index = stateIndex++;
-      if (!(index in states)) states[index] = !gallery && !weather && index === 0 ? { ...loaded } : !gallery && !weather && initial === "dock" ? section : initial;
+      if (!(index in states)) states[index] = !gallery && !weather && !making && index === 0 ? { ...loaded } : !gallery && !weather && !making && initial === "dock" ? section : initial;
       return [states[index], (value) => { states[index] = typeof value === "function" ? value(states[index]) : value; }];
     },
     useRef(initial) { const index = refIndex++; return refs[index] ??= { current: initial }; },
@@ -114,6 +115,9 @@ function fixture(section = "menubar", config = {}, save = async () => { }, galle
           case "menu_icon_preview": return null;
           case "linked_mascot": { const link = galleryNative.mascotLink ?? null; galleryNative.mascotLink = null; return link; }
           case "read_mascot": return { design: args.text.startsWith("muelle:") ? { name: "Linked" } : JSON.parse(args.text), art: { src: "data:,", width: 26, height: 19 } };
+          case "mascot_makers": return [];
+          case "published_mascot": return null;
+          case "publish_mascot": return galleryNative.publish(args.design);
           case "pick_menu_icon": iconPicks.push({ ...args }); if (galleryNative.iconProblem) throw galleryNative.iconProblem; return galleryNative.icon ?? null;
           case "wallpaper_selection": return typeof galleryNative.selection === "function" ? galleryNative.selection() : galleryNative.selection ?? null;
           case "apply_wallpaper": wallpaperCalls.push({ ...args }); return galleryNative.apply?.(args.id);
@@ -141,7 +145,7 @@ function fixture(section = "menubar", config = {}, save = async () => { }, galle
     const module = { exports: {} };
     modules.set(filename, module);
     compiled.get(filename)((id) => {
-      if (id === "react" && (filename === path.join(source, "App.tsx") || gallery && filename === path.join(source, "WallpaperGallery.tsx") || weather && filename === path.join(source, "WeatherSettings.tsx") || section === "searchSection" && filename === path.join(source, "SearchSection.tsx"))) return hooks;
+      if (id === "react" && (filename === path.join(source, "App.tsx") || making && filename === path.join(source, "MascotMaker.tsx") || gallery && filename === path.join(source, "WallpaperGallery.tsx") || weather && filename === path.join(source, "WeatherSettings.tsx") || section === "searchSection" && filename === path.join(source, "SearchSection.tsx"))) return hooks;
       if (id in mocks) return mocks[id];
       if (!id.startsWith(".")) return require(id);
       const resolved = path.resolve(path.dirname(filename), id);
@@ -153,10 +157,12 @@ function fixture(section = "menubar", config = {}, save = async () => { }, galle
   const { WallpaperGallery } = load(path.join(source, "WallpaperGallery.tsx"));
   const { WeatherSettings } = load(path.join(source, "WeatherSettings.tsx"));
   const { SearchSection } = load(path.join(source, "SearchSection.tsx"));
+  const { MascotMaker } = load(path.join(source, "MascotMaker.tsx"));
   function render() {
     stateIndex = refIndex = 0; effects.length = 0;
     return gallery ? WallpaperGallery({ texts: texts[loaded.language], onApplied: (preview) => wallpaperPreviews.push(preview) })
       : weather ? WeatherSettings({ config: loaded, texts: texts[loaded.language], onChange: (patch) => { Object.assign(loaded, patch); calls.push(patch); } })
+      : making ? MascotMaker({ t: texts[loaded.language], saved: loaded.mascotDesign, link: null, enabled: false, onUse: () => { } })
       : section === "searchSection" ? SearchSection({
           t: texts[loaded.language],
           search: loaded.search,
@@ -2158,4 +2164,22 @@ test("every Dock card is drawn beside its switch, even while all are off", () =>
   assert.deepEqual(rows.map((row) => row.match(/class="mini-([a-z]+)"/)[1]),
     ["clock", "weather", "media", "usage", "monitor", "shelf", "quote", "accessories", "status"]);
   assert.ok(html.includes(texts.en.quotesSample.split("\n")[0]), "a sample phrase stands in until there is one");
+});
+
+test("the answer of a publish is only shown for the mascot it was about", async () => {
+  const t = texts.en;
+  const [first, second] = [{ name: "First" }, { name: "Second" }];
+  for (const other of [false, true]) {
+    let answer;
+    const view = fixture("mascotMaker", { mascotDesign: first }, undefined, { publish: () => new Promise((done) => { answer = done; }) });
+    await view.mount();
+    const button = (text) => [...elements(view.render())].find((node) => node.type === "button" && renderToStaticMarkup(node).includes(text));
+    button(t.mascotPublish.replace("{name}", "First")).props.onClick();
+    if (other) view.external({ mascotDesign: second });
+    view.render();
+    answer({ id: "1", mine: true, status: "pending", feedback: null });
+    await settle();
+    assert.equal(Boolean(button(t.mascotPublishedRemove)), !other);
+    assert.equal(Boolean(button(t.mascotPublish.replace("{name}", "Second"))), other);
+  }
 });

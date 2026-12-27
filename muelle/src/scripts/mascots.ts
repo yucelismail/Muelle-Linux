@@ -210,8 +210,11 @@ export function initMascots() {
   };
   const shown = new Set<string>();
   let last: string | null = null;
+  // The cards on screen are not yet those of the search and the order chosen.
+  let stale = true;
   let request = new AbortController();
   const load = async (fresh: boolean) => {
+    stale ||= fresh;
     request.abort();
     request = new AbortController();
     const { signal } = request;
@@ -234,6 +237,7 @@ export function initMascots() {
         list.querySelectorAll("canvas").forEach((canvas) => theatre.leave(canvas));
         list.replaceChildren();
         shown.clear();
+        stale = false;
       }
       const arrived: Mascot[] = [];
       for (const value of page.mascots) {
@@ -364,7 +368,7 @@ export function initMascots() {
     typing = window.setTimeout(() => void load(true), 300);
   });
   find("sort").addEventListener("change", () => void load(true));
-  more.addEventListener("click", () => void load(list.childElementCount === 0));
+  more.addEventListener("click", () => void load(stale));
 
   const linked = async () => {
     // After the #, so that opening it never writes the key in a log.

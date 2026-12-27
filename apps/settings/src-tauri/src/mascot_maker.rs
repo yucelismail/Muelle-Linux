@@ -1,7 +1,7 @@
 //! The user's own mascot, drawn by the AI they already pay for: Claude Code or
 //! Codex, signed in with their plan. Muelle brings the instructions; the AI
-//! only answers with text, without tools, from an empty folder, and what it
-//! answers is checked before it is shown (`muelle_config::MascotDesign`).
+//! only answers with text, from an empty folder, without tools but seeing the
+//! logo of a link (`mascot_reference`), and what it answers is checked before it is shown (`muelle_config::MascotDesign`).
 //! Any other AI works by hand: its chat gets the same instructions.
 
 use std::{
@@ -22,7 +22,7 @@ use muelle_config::{MASCOT_COLUMNS, MascotDesign, MascotFace};
 use muelle_shell::{icons::IconImage, worker_job::WorkerJob};
 use serde::{Deserialize, Serialize};
 
-use crate::mascot_gallery;
+use crate::{mascot_gallery, mascot_reference};
 
 /// The same ones the site gives to use with any other AI.
 const INSTRUCTIONS: &str = include_str!("../../../../muelle/src/lib/mascot-prompt.md");
@@ -30,6 +30,9 @@ const MAX_DESCRIPTION: usize = 300;
 const TIMEOUT: Duration = Duration::from_secs(180);
 /// A wrong drawing goes back to be corrected this many times.
 const CORRECTIONS: usize = 2;
+/// How the instructions have it ask for a picture it cannot see.
+const NEEDS_PICTURE: &str = "IMAGE NEEDED";
+const PICTURE: &str = "reference.png";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// Keys and providers that would bill the user apart from their plan.
 const BILLED_APART: [&str; 8] = [
@@ -62,6 +65,8 @@ pub enum Problem {
     Failed,
     /// What it answered cannot be drawn.
     Drawing,
+    /// It asks for a logo that nobody could see.
+    Reference,
     Cancelled,
     /// The gallery cannot be reached.
     Gallery,
@@ -71,6 +76,8 @@ pub enum Problem {
     Refused,
     /// Enough published for today.
     Busy,
+    /// What lets the user take it down could not be saved.
+    Key,
 }
 
 /// The poses Settings animates, side by side, in the order of its `POSE`.
@@ -200,16 +207,27 @@ fn whole_prompt(wanted: &str) -> String {
 
 /// One question to the AI. Everything goes through files: nothing the user
 /// wrote reaches a command line.
-fn ask(maker: Maker, program: &Path, wanted: &str, cancel: &AtomicBool) -> Result<String, Problem> {
+fn ask(
+    maker: Maker,
+    program: &Path,
+    wanted: &str,
+    picture: Option<&[u8]>,
+    cancel: &AtomicBool,
+) -> Result<String, Problem> {
     let started = || -> std::io::Result<_> {
         let desk = Desk::new()?;
         let mut command = Command::new(program);
+        if let Some(picture) = picture {
+            fs::write(desk.file("empty").join(PICTURE), picture)?;
+        }
         match maker {
             Maker::Claude => {
                 fs::write(desk.file("system.md"), INSTRUCTIONS)?;
                 fs::write(desk.file("question"), wanted)?;
                 command
-                    .args(["--print", "--restricted", "--tools", ""])
+                    .args(["--print", "--restricted", "--tools"])
+                    // Restricted, it only reads inside its own folder.
+                    .arg(if picture.is_some() { "Read" } else { "" })
                     .args(["--strict-mcp-config", "--disable-slash-commands"])
                     // Thinking it through is what brings the details out.
                     .env("CLAUDE_CODE_EFFORT_LEVEL", "high")
@@ -220,7 +238,9 @@ fn ask(maker: Maker, program: &Path, wanted: &str, cancel: &AtomicBool) -> Resul
             Maker::Codex => {
                 fs::write(desk.file("question"), whole_prompt(wanted))?;
                 command
-                    .args(["exec", "--ephemeral", "--skip-git-repo-check"])
+                    .arg("exec")
+                    .args(picture.map(|_| ["--image", PICTURE]).into_iter().flatten())
+                    .args(["--ephemeral", "--skip-git-repo-check"])
                     .args(["--ignore-user-config", "--sandbox", "read-only"])
                     // Its default effort often splits the head in two.
                     .args(["-c", "model_reasoning_effort=high"])
@@ -300,6 +320,50 @@ fn why(text: &str) -> Problem {
     }
 }
 
+/// What is asked, and the logo of the link it names, if any.
+fn with_reference(wanted: String) -> Result<(String, Option<Vec<u8>>), Problem> {
+    let Some(url) = mascot_reference::link(&wanted) else {
+        return Ok((wanted, None));
+    };
+    let picture = mascot_reference::fetch(&url).ok_or(Problem::Reference)?;
+    Ok((
+        format!(
+            "{wanted}\n\n(The logo of that link is the picture {PICTURE}, in this folder. Look at it first: it is the reference.)"
+        ),
+        Some(picture),
+    ))
+}
+
+/// Its eyes are almost black: on a dark logo's color they would not be seen.
+/// Asked only of what is being drawn, never of a mascot already in use.
+fn with_a_clear_face(design: MascotDesign) -> Result<MascotDesign, String> {
+    const DARKEST: u32 = 60;
+    let (row, column) = design.eye();
+    let grid = design.grid(MascotFace::Neutral, false);
+    let light = grid
+        .get(row)
+        .and_then(|cells| cells.get(column + 1))
+        .and_then(|&cell| design.color(cell))
+        .map_or(0, |[r, g, b]| {
+            (u32::from(r) * 299 + u32::from(g) * 587 + u32::from(b) * 114) / 1000
+        });
+    if light < DARKEST {
+        return Err("the face is too dark to see the eyes and mouth: use a light or mid tone of the main colour around them, and no piece over them".into());
+    }
+    Ok(design)
+}
+
+/// The design in an answer, or what to correct.
+fn drawn(answer: &str) -> Result<MascotDesign, String> {
+    let design = MascotDesign::from_text(answer)?;
+    match design.split_head() {
+        None => Ok(design),
+        Some(row) => Err(format!(
+            "body row {row} ends in \".\", and mirrored it splits the head in two peaks: the last character of a row is the centre of the head, so draw the top of the head there, and only ears of 5 cells or less apart from it"
+        )),
+    }
+}
+
 /// Asks until the drawing is right, sending back what to correct.
 fn make(
     wanted: &str,
@@ -309,7 +373,10 @@ fn make(
     let mut question = wanted.to_owned();
     for _ in 0..=CORRECTIONS {
         let answer = ask(&question, cancel)?;
-        match MascotDesign::from_text(&answer) {
+        if answer.contains(NEEDS_PICTURE) && !answer.contains('{') {
+            return Err(Problem::Reference);
+        }
+        match drawn(&answer).and_then(with_a_clear_face) {
             Ok(design) => return Ok(design),
             Err(wrong) => {
                 muelle_shell::log::line(&format!("crear mascota: dibujo rechazado: {wrong}"));
@@ -391,11 +458,10 @@ pub async fn create_mascot(
     let cancel = making.next();
     tauri::async_runtime::spawn_blocking(move || {
         let program = find(maker).ok_or(Problem::Failed)?;
-        make(
-            &wanted(&description, version),
-            &cancel,
-            |question, cancel| ask(maker, &program, question, cancel),
-        )
+        let (wanted, picture) = with_reference(wanted(&description, version))?;
+        make(&wanted, &cancel, |question, cancel| {
+            ask(maker, &program, question, picture.as_deref(), cancel)
+        })
         .and_then(made)
     })
     .await
@@ -413,7 +479,7 @@ pub async fn read_mascot(text: String) -> Result<Made, Problem> {
     tauri::async_runtime::spawn_blocking(move || {
         match mascot_gallery::pasted(&text) {
             Some(id) => mascot_gallery::fetch(&id),
-            None => MascotDesign::from_text(&text).map_err(|_| Problem::Drawing),
+            None => drawn(&text).map_err(|_| Problem::Drawing),
         }
         .and_then(made)
     })
@@ -430,8 +496,8 @@ pub fn mascot_instructions(description: String) -> String {
 /// What to paste in the chat that gave a drawing with mistakes.
 #[tauri::command]
 pub fn mascot_correction(text: String) -> Option<String> {
-    MascotDesign::from_text(&text).err().map(|wrong| {
-        format!("Your drawing was refused: {wrong}\nAnswer with the whole corrected JSON object and nothing else.")
+    drawn(&text).err().map(|wrong| {
+        format!("Your drawing was refused: {wrong}\nAnswer with the whole corrected JSON object in a ```json code block and nothing else.")
     })
 }
 
@@ -443,12 +509,20 @@ mod tests {
 
     #[test]
     fn the_instructions_carry_an_example_that_passes_their_own_rules() {
-        let example = INSTRUCTIONS.lines().last().unwrap_or_default();
+        let examples: Vec<_> = INSTRUCTIONS
+            .lines()
+            .filter(|line| line.starts_with("{\"name\""))
+            .collect();
+        assert_eq!(examples.len(), 5);
+        for example in &examples {
+            assert_eq!(drawn(example).err(), None);
+        }
+        assert!(INSTRUCTIONS.contains(NEEDS_PICTURE));
+        let example = examples[4];
         assert_eq!(
             MascotDesign::from_text(example),
             MascotDesign::from_text(CAT)
         );
-        assert!(MascotDesign::from_text(example).is_ok());
     }
 
     #[test]
@@ -462,12 +536,27 @@ mod tests {
         assert!(design.is_ok());
         assert_eq!(asked.len(), 2);
         assert!(asked[1].contains("refused") && asked[1].starts_with("a cat"));
+        let split = CAT.replace("....OOnSOSOO", "..OOOOOOOO..");
+        assert!(drawn(&split).is_err_and(|wrong| wrong.contains("row 2")));
+        let dark = CAT.replace("#fff1de", "#031923");
+        let mut answers = [CAT, dark.as_str()].into_iter().cycle().skip(1);
+        let mut asked = Vec::new();
+        let design = make("a cat", &cancel, |question, _| {
+            asked.push(question.to_owned());
+            Ok(answers.next().unwrap_or_default().to_owned())
+        });
+        assert!(design.is_ok() && asked.len() == 2 && asked[1].contains("too dark"));
         let mut times = 0;
         let never = make("a cat", &cancel, |_, _| {
             times += 1;
             Ok("sorry".into())
         });
         assert_eq!((never, times), (Err(Problem::Drawing), CORRECTIONS + 1));
+        // Asking again would not let it see the logo.
+        let unseen = make("the logo of a.dev", &cancel, |_, _| {
+            Ok("IMAGE NEEDED: adjunta el logo".into())
+        });
+        assert_eq!(unseen, Err(Problem::Reference));
         let stopped = make("a cat", &cancel, |_, _| Err(Problem::Cancelled));
         assert_eq!(stopped, Err(Problem::Cancelled));
     }
@@ -503,9 +592,10 @@ mod tests {
             let start = Instant::now();
             let mut times = 0;
             let text = env::var("MUELLE_MASCOT").unwrap_or_else(|_| "un panda con gorra".into());
-            let design = make(&text, &AtomicBool::new(false), |question, cancel| {
+            let (question, picture) = with_reference(wanted(&text, 1))?;
+            let design = make(&question, &AtomicBool::new(false), |question, cancel| {
                 times += 1;
-                ask(maker, &program, question, cancel)
+                ask(maker, &program, question, picture.as_deref(), cancel)
             })?;
             println!("{maker:?} {:?} {times} {}", start.elapsed(), design.name());
             if let Some(output) = env::var_os("MUELLE_MASCOT_EXPORT") {
@@ -520,7 +610,7 @@ mod tests {
             });
             let start = Instant::now();
             assert_eq!(
-                ask(maker, &program, "a cat", &cancel),
+                ask(maker, &program, "a cat", None, &cancel),
                 Err(Problem::Cancelled)
             );
             assert!(start.elapsed() < Duration::from_secs(5));

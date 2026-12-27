@@ -185,6 +185,49 @@ export function checkDesign(value) {
 }
 
 /**
+ * An answer as it was before a chat's copy button wrote it as Markdown, with a
+ * backslash at the end of each line and its spaces as entities.
+ * @param {string} text
+ */
+const unescape = (text) =>
+  text
+    .replace(/&#x20;|&nbsp;|\u00a0/g, " ")
+    .replace(/&quot;|[\u201c\u201d]/g, '"')
+    .replaceAll("\u2026", "...")
+    // What JSON never escapes.
+    .replace(/\\(?!["\\/bfnrtu])/g, "");
+
+/** The colours of the prompt's animal base, for the letters AIs forget.
+ *  @type {Record<string, string>} */
+const BASE = { I: "#f29a94", L: "#fff0d6", N: "#7a3b30" };
+
+/**
+ * Gives a colour to the letters of the drawing that have none: the one of the
+ * same letter in the other case, or the base's.
+ * @param {Record<string, unknown>} value
+ */
+function mendPalette({ palette, body, back, front, hand }) {
+  if (!isRecord(palette)) return;
+  const pieces = [back, front].flatMap((side) => (Array.isArray(side) ? side : []));
+  const drawn = [body, ...pieces.map((piece) => piece?.rows), hand].flat().join("");
+  for (const key of new Set(drawn)) {
+    if (!/[A-Za-z]/.test(key) || key in SHARED || Object.hasOwn(palette, key)) continue;
+    const upper = key.toUpperCase();
+    const twin = key === upper ? key.toLowerCase() : upper;
+    let color = Object.hasOwn(palette, twin) ? palette[twin] : BASE[upper];
+    if (upper === "S" && !color && /^#[0-9a-f]{6}$/i.test(String(palette.A)))
+      // The shade of the main colour.
+      color = `#${[1, 3, 5]
+        .map((at) =>
+          Math.floor((Number.parseInt(String(palette.A).slice(at, at + 2), 16) * 7) / 10),
+        )
+        .map((part) => part.toString(16).padStart(2, "0"))
+        .join("")}`;
+    if (color) palette[key] = color;
+  }
+}
+
+/**
  * Puts right the slips AIs make when they count cells, as `mend` does in the
  * app: a row of the body too long or too short, a hole in the face or belly, a
  * piece that sticks out of the grid. The silhouette is counted from its outer
@@ -192,6 +235,7 @@ export function checkDesign(value) {
  * @param {Record<string, unknown>} value
  */
 function mend(value) {
+  mendPalette(value);
   const { body, eyes, mouth } = value;
   if (!Array.isArray(body)) return;
   const rows = body.map((row) => {
@@ -229,6 +273,18 @@ function mend(value) {
   }
 }
 
+/**
+ * The first row over the face that is wide and open at the centre: a head
+ * drawn inside out, which mirrored is two peaks. -1 without one. As
+ * `MascotDesign::split_head` in the app; one already published is still drawn.
+ * @param {Design} design
+ */
+function splitHead({ body, eyes }) {
+  return body
+    .slice(0, Math.max(eyes.row - 3, 0))
+    .findIndex((row) => row.endsWith(".") && row.replaceAll(".", "").length > 5);
+}
+
 /** What to tell the AI about a drawing that `checkDesign` refuses.
  *  @param {Record<string, unknown>} value */
 function explain({ palette, body, back, front, eyes, mouth, hand }) {
@@ -258,11 +314,12 @@ function explain({ palette, body, back, front, eyes, mouth, hand }) {
 /**
  * The design in an AI's answer, whatever surrounds it, or what to tell the AI.
  * `mended` says that some cells had to be put right.
- * @param {string} text
+ * @param {string} answer
  * @returns {{ design: Design, mended: boolean, problem?: undefined }
  *   | { design?: undefined, mended?: undefined, problem: string }}
  */
-export function readDesign(text) {
+export function readDesign(answer) {
+  const text = unescape(answer);
   const from = text.indexOf("{");
   const to = text.lastIndexOf("}");
   if (from < 0 || to < from) return { problem: "There is no JSON object in the answer." };
@@ -291,6 +348,13 @@ export function readDesign(text) {
       value.eyes.col = Math.min(Math.max(value.eyes.col, 6), 8);
   }
   const design = checkDesign(value);
+  if (design) {
+    const row = splitHead(design);
+    if (row >= 0)
+      return {
+        problem: `Body row ${row} ends in ".", and mirrored it splits the head in two peaks. The last character of a row is the centre of the head: draw the top of the head there, and only ears of 5 cells or less apart from it.`,
+      };
+  }
   return design ? { design, mended } : { problem: explain(value) };
 }
 

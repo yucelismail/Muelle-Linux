@@ -31,6 +31,21 @@ function recent(): Record<string, { likes: number; at: number }> {
   }
 }
 
+/** A random number of this browser's own, so that two devices on the same
+ *  connection count as two. Without storage, the connection counts as one. */
+function device(): string | undefined {
+  const STORED = "muelle-device";
+  try {
+    const known = localStorage.getItem(STORED);
+    if (known) return known;
+    const made = crypto.randomUUID();
+    localStorage.setItem(STORED, made);
+    return made;
+  } catch {
+    return undefined;
+  }
+}
+
 const people = new Intl.NumberFormat("en", { notation: "compact" });
 
 export interface Likes {
@@ -81,7 +96,7 @@ export function initLikes(root: HTMLElement): Likes {
       button.addEventListener("animationend", () => delete button.dataset.pop, { once: true });
     }
     try {
-      const answer = await tell({ action: "like", id, on });
+      const answer = await tell({ action: "like", id, device: device(), on });
       const now = Number(answer.likes) || 0;
       set(on, now);
       try {
@@ -100,7 +115,8 @@ export function initLikes(root: HTMLElement): Likes {
   root.addEventListener("click", (event) => {
     const use = (event.target as Element).closest<HTMLAnchorElement>('a[href^="muelle://mascot/"]');
     // Counting is not worth an error in the way.
-    if (use) tell({ action: "use", id: use.href.split("/").pop() }).catch(() => undefined);
+    const id = use?.href.split("/").pop();
+    if (id) tell({ action: "use", id, device: device() }).catch(() => undefined);
   });
 
   return {

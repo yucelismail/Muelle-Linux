@@ -1623,6 +1623,7 @@ impl PlayerCanvas<'_> {
             geometry,
             length,
             horizontal: true,
+            center_x: None,
             position_percent: None,
             label_percent: percent,
         };
@@ -1723,6 +1724,7 @@ impl PlayerCanvas<'_> {
                 geometry,
                 length: height,
                 horizontal: false,
+                center_x: None,
                 position_percent: None,
                 label_percent: percent,
             };

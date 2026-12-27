@@ -28,7 +28,7 @@ use super::{
     ISLAND_EXPANDED_WIDTH, ITEM_GAP, Island, IslandAction, IslandHit, Look, MONITOR_COLUMN_GAP,
     MONITOR_FONT, MONITOR_TUCK, MenuBar, PANEL_GAP, PANEL_RADIUS, PANEL_SHADOW_MARGIN,
     PLAYER_CARD_WIDTH, SIDE_MARGIN, SQUARES_GAP, Span, animate_scale,
-    controls::{volume_popover_layout, volume_span_under},
+    controls::volume_popover_layout,
     glyph, icon_side, icon_time,
     island::{
         IslandGeometry, bubble_panel_span, bubble_surface, bubble_trigger_layout,
@@ -40,6 +40,7 @@ use super::{
     paint::{add_rounded_box, add_visual, retained_rounded_box, rgba},
     pressed_fill,
     usage_capsules::{draw_groups, draw_ring_usage, groups_width, resize_usage, usage_groups},
+    volume_mixer,
     window::{HitZones, set_hit_zones},
 };
 
@@ -506,6 +507,8 @@ impl MenuBar {
 
         self.island_hits.clear();
         self.volume_controls = None;
+        self.app_volume_controls.clear();
+        self.app_tip_zones.clear();
         self.progress_controls = None;
         self.usage_viewport = None;
         self.library_viewport = None;
@@ -598,39 +601,130 @@ impl MenuBar {
         self.icon_row_span = Span::default();
         if let Some((left, right)) = icon_zone {
             let center = (left + right) / 2.0;
-            let span = volume_span_under(center, width, look.scale);
-            let geometry = IslandGeometry::new(span, height + px(PANEL_GAP), look);
+            let layout = volume_mixer::vertical_volume_layout(
+                center,
+                width,
+                look.scale,
+                look.app_sessions.len(),
+                look.volume_mixer_expanded,
+            );
+            let panel_top = height + px(PANEL_GAP);
+            let panel_h = px(look.panel_height());
             let theme = look.popup_theme();
             let panel_group = c.CreateContainerVisual()?;
             let panel_layers = panel_group.Children()?;
-            let content = popup_surface(
+
+            // Master capsule stays 100% original (44x180).
+            let master_geometry = IslandGeometry::new(layout.master, panel_top, look);
+            let master_content = popup_surface(
                 gfx,
                 theme,
                 &panel_layers,
-                geometry,
-                px(look.panel_height()),
-                span.width() / 2.0,
+                master_geometry,
+                panel_h,
+                layout.master.width() / 2.0,
             )?;
-            self.draw_volume_capsule(gfx, &content, geometry)?;
-            layers.InsertAtTop(&panel_group)?;
+            self.draw_volume_capsule(gfx, &master_content, master_geometry)?;
+            let mut bounding_span = layout.master;
+
             let prev_panel = self.look.as_ref().and_then(|prev| prev.panel);
-            if prev_panel != look.panel && system::animations_enabled() {
-                let anchor_x = (span.left + span.right) * 0.5;
-                let _ = animate_island_enter(
+            let prev_volume = self
+                .look
+                .as_ref()
+                .filter(|prev| prev.panel == Some(Island::Volume));
+            let prev_had_apps = prev_volume.map(|prev| !prev.app_sessions.is_empty());
+            let prev_expanded = prev_volume.map(|prev| prev.volume_mixer_expanded);
+
+            // Detached side tab or expanded per-app mixer surface.
+            if !look.app_sessions.is_empty() {
+                let mixer_group = c.CreateContainerVisual()?;
+                let mixer_layers = mixer_group.Children()?;
+                if let Some(mixer_span) = layout.mixer {
+                    let mixer_geometry = IslandGeometry::new(mixer_span, panel_top, look);
+                    let mixer_radius = px(22.0);
+                    let mixer_content = popup_surface(
+                        gfx,
+                        theme,
+                        &mixer_layers,
+                        mixer_geometry,
+                        panel_h,
+                        mixer_radius,
+                    )?;
+                    let animate_apps = prev_expanded == Some(false) && look.volume_mixer_expanded;
+                    self.draw_detached_app_mixer(
+                        gfx,
+                        &mixer_content,
+                        mixer_geometry,
+                        look,
+                        layout.side,
+                        animate_apps,
+                    )?;
+                    bounding_span.left = bounding_span.left.min(mixer_span.left);
+                    bounding_span.right = bounding_span.right.max(mixer_span.right);
+                    if system::animations_enabled()
+                        && prev_panel == look.panel
+                        && prev_expanded == Some(false)
+                    {
+                        let _ = animate_detached_mixer_expand(
+                            gfx,
+                            &mixer_group,
+                            layout,
+                            panel_top,
+                            panel_h,
+                            mixer_radius,
+                            look.scale,
+                        );
+                    }
+                } else {
+                    let tab_top = panel_top + layout.tab_top_offset;
+                    let tab_geometry = IslandGeometry::new(layout.tab, tab_top, look);
+                    let tab_content = popup_surface(
+                        gfx,
+                        theme,
+                        &mixer_layers,
+                        tab_geometry,
+                        layout.tab_height,
+                        layout.tab.width() / 2.0,
+                    )?;
+                    self.draw_detached_mixer_tab(gfx, &tab_content, tab_geometry, layout.side)?;
+                    bounding_span.left = bounding_span.left.min(layout.tab.left);
+                    bounding_span.right = bounding_span.right.max(layout.tab.right);
+                    if system::animations_enabled() && prev_panel == look.panel {
+                        if prev_had_apps == Some(false) {
+                            let _ = animate_detached_tab_appear(
+                                gfx,
+                                &mixer_group,
+                                layout.side,
+                                px(6.0),
+                            );
+                        } else if prev_expanded == Some(true) {
+                            let _ = animate_detached_tab_settle(gfx, &mixer_group);
+                        }
+                    }
+                }
+                panel_layers.InsertAtTop(&mixer_group)?;
+            }
+
+            layers.InsertAtTop(&panel_group)?;
+            if system::animations_enabled() && prev_panel != look.panel {
+                let anchor_x = center.clamp(
+                    bounding_span.left + px(16.0),
+                    bounding_span.right - px(16.0),
+                );
+                let _ = animate_volume_enter(
                     gfx,
                     &panel_group,
                     anchor_x,
                     height,
-                    px(12.0),
-                    prev_panel.is_some(),
-                    true,
+                    px(6.0),
+                    layout.mixer.is_none(),
                 );
             }
             self.panel_visual = Some(panel_group);
-            self.panel_span = span;
+            self.panel_span = bounding_span;
             self.icon_row_span = Span {
-                left: span.left.min(left),
-                right: span.right.max(right),
+                left: bounding_span.left.min(left),
+                right: bounding_span.right.max(right),
             };
         }
         // While the slider is open, a click on the speaker reaches the bar
@@ -643,6 +737,15 @@ impl MenuBar {
             });
             if new_span != Some(drag) {
                 self.release_volume(None)?;
+            }
+        }
+        if let Some((drag_idx, drag_track)) = self.app_volume_drag {
+            let new_track = self.island_hits.iter().find_map(|hit| match hit.action {
+                IslandAction::AppVolume(idx, track) if idx == drag_idx => Some(track),
+                _ => None,
+            });
+            if new_track != Some(drag_track) {
+                self.release_app_volume(None);
             }
         }
         if let Some(gesture) = &self.seek_gesture
@@ -1362,6 +1465,150 @@ pub(super) fn animate_island_enter(
 
     visual.StartAnimation(h!("Scale"), &scale)?;
     visual.StartAnimation(h!("Offset.Y"), &slide)?;
+    visual.StartAnimation(h!("Opacity"), &fade)?;
+    Ok(())
+}
+
+fn animate_volume_enter(
+    gfx: &Gfx,
+    visual: &ContainerVisual,
+    anchor_x: f32,
+    anchor_y: f32,
+    lift_px: f32,
+    vertical_only: bool,
+) -> Result<()> {
+    let c = &gfx.compositor;
+    visual.SetCenterPoint(Vector3::new(anchor_x, anchor_y, 0.0))?;
+    let ease =
+        c.CreateCubicBezierEasingFunction(Vector2::new(0.22, 1.0), Vector2::new(0.36, 1.0))?;
+
+    let motion = TimeSpan {
+        Duration: 210 * 10_000,
+    };
+    let scale = c.CreateVector3KeyFrameAnimation()?;
+    scale.SetDuration(motion)?;
+    scale.InsertKeyFrame(
+        0.0,
+        Vector3::new(if vertical_only { 1.0 } else { 0.92 }, 0.86, 1.0),
+    )?;
+    scale.InsertKeyFrameWithEasingFunction(1.0, Vector3::new(1.0, 1.0, 1.0), &ease)?;
+
+    let slide = c.CreateScalarKeyFrameAnimation()?;
+    slide.SetDuration(motion)?;
+    slide.InsertKeyFrame(0.0, -lift_px)?;
+    slide.InsertKeyFrameWithEasingFunction(1.0, 0.0, &ease)?;
+
+    let fade = c.CreateScalarKeyFrameAnimation()?;
+    fade.SetDuration(TimeSpan {
+        Duration: 130 * 10_000,
+    })?;
+    fade.InsertKeyFrame(0.0, 0.0)?;
+    fade.InsertKeyFrameWithEasingFunction(1.0, 1.0, &ease)?;
+
+    visual.StartAnimation(h!("Scale"), &scale)?;
+    visual.StartAnimation(h!("Offset.Y"), &slide)?;
+    visual.StartAnimation(h!("Opacity"), &fade)?;
+    Ok(())
+}
+
+fn animate_detached_mixer_expand(
+    gfx: &Gfx,
+    visual: &ContainerVisual,
+    layout: volume_mixer::VerticalVolumeLayout,
+    panel_top: f32,
+    panel_h: f32,
+    radius: f32,
+    scale: f32,
+) -> Result<()> {
+    let Some(mixer_span) = layout.mixer else {
+        return Ok(());
+    };
+    let c = &gfx.compositor;
+    let ease =
+        c.CreateCubicBezierEasingFunction(Vector2::new(0.22, 1.0), Vector2::new(0.36, 1.0))?;
+    let shadow_pad = (20.0 * scale).round();
+    let clip_geom = c.CreateRoundedRectangleGeometry()?;
+    let clip_radius = radius + shadow_pad;
+    clip_geom.SetCornerRadius(Vector2::new(clip_radius, clip_radius))?;
+
+    let start_offset = Vector2::new(
+        layout.tab.left.round() - shadow_pad,
+        panel_top + layout.tab_top_offset - shadow_pad,
+    );
+    let end_offset = Vector2::new(mixer_span.left.round() - shadow_pad, panel_top - shadow_pad);
+    let start_size = Vector2::new(
+        layout.tab.width() + 2.0 * shadow_pad,
+        layout.tab_height + 2.0 * shadow_pad,
+    );
+    let end_size = Vector2::new(
+        mixer_span.width() + 2.0 * shadow_pad,
+        panel_h + 2.0 * shadow_pad,
+    );
+    clip_geom.SetOffset(end_offset)?;
+    clip_geom.SetSize(end_size)?;
+    visual.SetClip(&c.CreateGeometricClipWithGeometry(&clip_geom)?)?;
+
+    let motion = TimeSpan {
+        Duration: 220 * 10_000,
+    };
+    let offset_anim = c.CreateVector2KeyFrameAnimation()?;
+    offset_anim.SetDuration(motion)?;
+    offset_anim.InsertKeyFrame(0.0, start_offset)?;
+    offset_anim.InsertKeyFrameWithEasingFunction(1.0, end_offset, &ease)?;
+    clip_geom.StartAnimation(h!("Offset"), &offset_anim)?;
+
+    let size_anim = c.CreateVector2KeyFrameAnimation()?;
+    size_anim.SetDuration(motion)?;
+    size_anim.InsertKeyFrame(0.0, start_size)?;
+    size_anim.InsertKeyFrameWithEasingFunction(1.0, end_size, &ease)?;
+    clip_geom.StartAnimation(h!("Size"), &size_anim)?;
+    Ok(())
+}
+
+fn animate_detached_tab_appear(
+    gfx: &Gfx,
+    visual: &ContainerVisual,
+    side: volume_mixer::MixerSide,
+    slide_px: f32,
+) -> Result<()> {
+    let c = &gfx.compositor;
+    let ease =
+        c.CreateCubicBezierEasingFunction(Vector2::new(0.22, 1.0), Vector2::new(0.36, 1.0))?;
+    let motion = TimeSpan {
+        Duration: 160 * 10_000,
+    };
+    let slide = c.CreateScalarKeyFrameAnimation()?;
+    slide.SetDuration(motion)?;
+    slide.InsertKeyFrame(
+        0.0,
+        if side == volume_mixer::MixerSide::Right {
+            -slide_px
+        } else {
+            slide_px
+        },
+    )?;
+    slide.InsertKeyFrameWithEasingFunction(1.0, 0.0, &ease)?;
+
+    let fade = c.CreateScalarKeyFrameAnimation()?;
+    fade.SetDuration(motion)?;
+    fade.InsertKeyFrame(0.0, 0.0)?;
+    fade.InsertKeyFrameWithEasingFunction(1.0, 1.0, &ease)?;
+
+    visual.StartAnimation(h!("Offset.X"), &slide)?;
+    visual.StartAnimation(h!("Opacity"), &fade)?;
+    Ok(())
+}
+
+fn animate_detached_tab_settle(gfx: &Gfx, visual: &ContainerVisual) -> Result<()> {
+    let c = &gfx.compositor;
+    let ease =
+        c.CreateCubicBezierEasingFunction(Vector2::new(0.22, 1.0), Vector2::new(0.36, 1.0))?;
+    let fade = c.CreateScalarKeyFrameAnimation()?;
+    fade.SetDuration(TimeSpan {
+        Duration: 140 * 10_000,
+    })?;
+    fade.InsertKeyFrame(0.0, 0.45)?;
+    fade.InsertKeyFrameWithEasingFunction(1.0, 1.0, &ease)?;
     visual.StartAnimation(h!("Opacity"), &fade)?;
     Ok(())
 }
