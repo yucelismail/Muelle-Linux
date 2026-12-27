@@ -21,12 +21,21 @@ use crate::{label::name, launch::Command, menu, proc::Process};
 const UNMATCHED: &str = "muelle:unmatched:";
 /// Before the number of a window that does not even have an app ID.
 const NAMELESS: &str = "muelle:window:";
+/// What all IDs start with that are the dock's own: these two, and those of
+/// groups and separators.
+const OWN: &str = "muelle:";
 /// What both have for an icon, from the freedesktop.org icon names.
 const PROGRAM_ICON: &str = "application-x-executable";
 
 /// The worker may be busy with a folder that does not answer. A click is not
 /// to wait for that.
 const ANSWERED_WITHIN: Duration = Duration::from_secs(1);
+
+/// Leaves out the files whose names would pass for something of the dock.
+pub fn without_own(mut entries: BTreeMap<String, DesktopEntry>) -> BTreeMap<String, DesktopEntry> {
+    entries.retain(|id, _| !id.starts_with(OWN));
+    entries
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Slot {
@@ -35,7 +44,7 @@ pub enum Slot {
     Box {
         /// Of the group.
         id: Option<Arc<str>>,
-        /// The icons of its apps that are installed, as in `App`.
+        /// The icons of its apps that are installed or open, as in `App`.
         icons: Vec<Option<Arc<str>>>,
         running: bool,
         attention: bool,
@@ -98,8 +107,7 @@ impl Catalog {
     ) -> Self {
         let mut apps = HashMap::new();
         for id in ids {
-            if !is_separator_id(id)
-                && !is_group_id(id)
+            if !id.starts_with(OWN)
                 && !apps.contains_key(id)
                 && let Some(entry) = find(id)
             {
@@ -112,7 +120,8 @@ impl Catalog {
         }
     }
 
-    /// Reading so many files takes too long for the thread of the docks.
+    /// Reading so many files takes too long for the thread of the docks. The
+    /// entries are those that `without_own` leaves.
     pub fn all(entries: &BTreeMap<String, DesktopEntry>, path: &OsStr) -> Self {
         let apps = entries
             .iter()
@@ -324,7 +333,8 @@ impl Apps {
     pub fn new(config: &Config, path: &OsStr, find: impl Fn(&str) -> Option<DesktopEntry>) -> Self {
         let roster = Lists::of(config).roster();
         let recent = roster.recent().iter().filter(|_| config.show_recents);
-        let catalog = Catalog::of(roster.pinned().iter().chain(recent), path, find);
+        let pinned = roster.pinned_apps();
+        let catalog = Catalog::of(pinned.iter().chain(recent), path, find);
         let mut apps = Self {
             roster,
             catalog,
@@ -643,19 +653,20 @@ impl Apps {
         })
     }
 
-    /// The apps of a group that are installed. `None` if it is
-    /// no group, or not all apps are known yet: the lists may still be read
-    /// anew.
-    pub fn members(&self, group: &str) -> Option<Vec<Member>> {
+    /// The apps of a group that are installed or open, with the dots they would
+    /// have in the dock on this output. `None` if it is no group, or not all
+    /// apps are known yet: the lists may still be read anew.
+    pub fn members(&self, group: &str, output: Option<&str>) -> Option<Vec<Member>> {
         let group = self.roster.group(group)?;
         self.catalog.matcher.as_ref()?;
         let known = |id: &String| {
             let app = self.catalog.apps.get(id.as_str())?;
-            Some(Member {
+            let running = self.windows_of(id, output).next().is_some();
+            (app.installed || running).then(|| Member {
                 app: id.as_str().into(),
                 name: Arc::clone(&app.name),
                 icon: app.icon.clone(),
-                running: self.all_windows_of(id).next().is_some(),
+                running,
             })
         };
         Some(group.apps.iter().filter_map(known).collect())
@@ -733,11 +744,10 @@ impl Apps {
 
     /// The pinned apps that are not installed. They have no place, but the
     /// settings keep them, so they are back once they are installed again.
-    pub fn hidden(&self) -> Vec<&str> {
+    pub fn hidden(&self) -> Vec<String> {
         let mut hidden = Vec::new();
-        for id in self.roster.pinned() {
-            let known = is_separator_id(id) || is_group_id(id) || self.catalog.installs(id);
-            if !known && !hidden.contains(&id.as_str()) {
+        for id in self.roster.pinned_apps() {
+            if !self.catalog.installs(&id) && !hidden.contains(&id) {
                 hidden.push(id);
             }
         }
@@ -785,11 +795,16 @@ impl Apps {
                 Some(Slot::Separator)
             } else if let Some(group) = self.roster.group(&app.id) {
                 let apps = || group.apps.iter().filter_map(|app| open.get(app.as_str()));
-                let known = |app: &String| self.catalog.apps.get(app.as_str());
-                let icon = |app: &App| app.icon.clone();
-                Some(Slot::Box {
+                let icon = |id: &String| {
+                    let app = self.catalog.apps.get(id.as_str())?;
+                    let is_there = app.installed || open.contains_key(id.as_str());
+                    is_there.then(|| app.icon.clone())
+                };
+                let icons: Vec<_> = group.apps.iter().filter_map(icon).collect();
+                // One that would unfold to nothing has no place.
+                (!icons.is_empty()).then(|| Slot::Box {
                     id: Some(group.id.as_str().into()),
-                    icons: group.apps.iter().filter_map(known).map(icon).collect(),
+                    icons,
                     running: apps().next().is_some(),
                     attention: apps().any(|&asks| asks),
                 })

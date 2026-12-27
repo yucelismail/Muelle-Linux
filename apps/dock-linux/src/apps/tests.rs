@@ -362,13 +362,16 @@ fn a_group_has_its_installed_apps_and_can_be_taken_apart() {
     config.groups[0].apps.insert(1, "x".into());
     let mut apps = start(&config);
     // The lists may still be read anew.
-    assert_eq!(apps.members("muelle:group:1"), None);
+    assert_eq!(apps.members("muelle:group:1", None), None);
     apps.set_catalog(all());
-    let members = apps.members("muelle:group:1").unwrap_or_default();
+    let members = apps.members("muelle:group:1", None).unwrap_or_default();
     let ids: Vec<&str> = members.iter().map(|member| &*member.app).collect();
     assert_eq!(ids, ["Y", "Z"]);
     assert_eq!(
-        (apps.members("A"), apps.members("muelle:group:2")),
+        (
+            apps.members("A", None),
+            apps.members("muelle:group:2", None)
+        ),
         (None, None)
     );
     open(&mut apps, &[]);
@@ -391,6 +394,102 @@ fn a_group_has_the_dot_of_its_apps() {
     let items = apps.windows_in(None).map(|(app, _)| apps.item_of(app));
     assert_eq!(items.collect::<Vec<_>>(), ["muelle:group:1"; 2]);
     assert_eq!(apps.item_of("A"), "A");
+}
+
+/// The icons in the picture of the first group.
+fn tile(apps: &Apps, output: Option<&str>) -> Option<String> {
+    apps.list(output).iter().find_map(|slot| match slot {
+        Slot::Box {
+            id: Some(_), icons, ..
+        } => {
+            let letters = icons.iter().flatten();
+            Some(
+                letters
+                    .filter_map(|icon| icon.strip_prefix("icon-"))
+                    .collect(),
+            )
+        }
+        _ => None,
+    })
+}
+
+/// The apps that a group unfolds, with a `.` after what is open.
+fn unfolded(apps: &Apps, output: Option<&str>) -> String {
+    let members = apps.members("muelle:group:1", output).unwrap_or_default();
+    let texts = members.iter().map(|member| {
+        let dot = if member.running { "." } else { "" };
+        // A click finds what the dot is for.
+        let own = apps.windows_of(&member.app, output).next();
+        assert_eq!(own.is_some(), member.running);
+        format!("{}{dot}", member.app)
+    });
+    texts.collect()
+}
+
+#[test]
+fn a_group_shows_an_app_without_its_program_only_while_that_is_open() {
+    let mut config = config("Ag", "");
+    config.groups[0].apps = vec!["a".into(), "Y".into()];
+    let mut apps = with(config);
+    open(&mut apps, &[]);
+    assert_eq!(tile(&apps, None).as_deref(), Some("Y"));
+    assert_eq!(unfolded(&apps, None), "Y");
+    assert!(open(&mut apps, &["a"]));
+    assert_eq!(tile(&apps, None).as_deref(), Some("aY"));
+    assert_eq!(unfolded(&apps, None), "a.Y");
+    // It is not lost.
+    assert!(open(&mut apps, &[]));
+    assert_eq!(apps.lists().groups[0].apps, ["a", "Y"]);
+}
+
+#[test]
+fn a_group_of_which_nothing_is_installed_has_no_place() {
+    let mut config = config("Ag|B", "");
+    config.groups[0].apps = vec!["a".into(), "x".into()];
+    let mut apps = with(config);
+    open(&mut apps, &[]);
+    assert_eq!(shown(&apps), "A|B");
+    assert_eq!(apps.lists().pinned.len(), 4);
+    assert!(open(&mut apps, &["a"]));
+    assert_eq!(shown(&apps), "Ag.|B");
+}
+
+#[test]
+fn the_first_drawing_has_the_pictures_of_a_group() {
+    let apps = start(&config("Ag", ""));
+    assert_eq!(tile(&apps, None).as_deref(), Some("YZ"));
+    assert_eq!(apps.icons().join(","), "icon-A,icon-Y,icon-Z");
+}
+
+#[test]
+fn a_group_unfolds_with_the_dots_of_its_own_dock() {
+    let mut config = config("g", "");
+    config.dock_apps = DockApps::Display;
+    let mut apps = with(config);
+    open_at(&mut apps, &[("Y", true, &["one"]), ("Z", false, &["one"])]);
+    assert_eq!(unfolded(&apps, Some("one")), "Y.Z");
+    assert_eq!(unfolded(&apps, Some("two")), "YZ");
+}
+
+#[test]
+fn an_installed_app_cannot_pass_for_something_of_the_dock() {
+    let names = [
+        "A",
+        "muelle:group:1",
+        "muelle:separator:1",
+        "muelle:unmatched:A",
+        "muelle:window:1",
+    ];
+    let entries = names
+        .iter()
+        .filter_map(|&id| Some((id.to_owned(), entry("A")?)));
+    let left = without_own(entries.collect());
+    assert_eq!(left.into_keys().collect::<Vec<_>>(), ["A"]);
+    // Nor before all are known.
+    let mut config = config("A", "");
+    config.pinned.push("muelle:unmatched:A".into());
+    let apps = Apps::new(&config, path(), |_| entry("A"));
+    assert!(!apps.catalog.apps.contains_key("muelle:unmatched:A"));
 }
 
 /// Each with its app ID, whether it is on the desktop that is shown, and its

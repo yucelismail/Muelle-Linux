@@ -20,7 +20,7 @@ use muelle_config::{Config, ConfigError, update_intact};
 use muelle_xdg::{BaseDirs, Locale};
 
 use crate::{
-    apps::{Catalog, Lists},
+    apps::{self, Catalog, Lists},
     first, helper,
     proc::{self, Process},
     watch::{self, Watches},
@@ -340,7 +340,7 @@ impl Work {
         if let Some(fd) = &scan.inotify {
             self.send(Message::Watches(watch::renew(fd, dirs, &scan.watches)));
         }
-        let entries = muelle_xdg::installed(dirs, &Locale::from_env());
+        let entries = apps::without_own(muelle_xdg::installed(dirs, &Locale::from_env()));
         if self.is_stopped() {
             return;
         }
