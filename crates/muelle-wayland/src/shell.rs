@@ -1542,24 +1542,21 @@ impl Shell {
         let screen = self.screen_of(index);
         let dock = &mut self.docks[index];
         let place = dock.place_on_screen();
-        let beside = match dock.beside.take() {
-            Some(beside) => Ok(beside),
-            None => Beside::new(screen, &makers, &self.qh),
-        };
-        let beside = beside.and_then(|mut beside| {
-            // A menu has to be the last popup.
-            if !beside.knows(place) && self.menu.is_none() {
-                beside.ask(place, &dock.layer, xdg, compositor, &self.qh)?;
+        if dock.beside.is_none() {
+            match Beside::new(screen, &makers, &self.qh) {
+                Ok(beside) => dock.beside = Some(beside),
+                Err(error) => return self.fail(Error::Draw(error)),
             }
-            Ok(beside)
-        });
-        match beside {
-            Ok(beside) => dock.beside = Some(beside),
-            Err(error) => {
-                // What is on it goes first.
-                dock.drop_parts_beside();
-                self.fail(Error::Draw(error));
-            }
+        }
+        // A menu has to be the last popup.
+        if let Some(beside) = &mut dock.beside
+            && !beside.knows(place)
+            && self.menu.is_none()
+            && let Err(error) = beside.ask(place, &dock.layer, xdg, compositor, &self.qh)
+        {
+            // What is on it goes first.
+            dock.drop_beside();
+            self.fail(Error::Draw(error));
         }
     }
 
