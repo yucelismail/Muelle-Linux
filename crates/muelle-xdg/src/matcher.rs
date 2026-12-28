@@ -54,6 +54,11 @@ const WINE_HELPERS: &[&str] = &[
 ];
 /// Script and package endings dropped from program names.
 const PROGRAM_ENDINGS: &[&str] = &[".py", ".pl", ".rb", ".js", ".jar", ".exe"];
+/// Scripts whose name says nothing about the application, as [`program_key`]
+/// gives them: Electron's archive, and the usual names of a first file.
+const COMMON_SCRIPTS: &[&str] = &[
+    "app", "app.asar", "index", "main", "--main--", "run", "start",
+];
 /// Architecture and system words in AppImage file names, as
 /// [`program_key`] sees them (`_` already `-`).
 const BUILD_WORDS: &[&str] = &[
@@ -103,11 +108,12 @@ pub enum Rule {
     DesktopId,
     /// `StartupWMClass` is `app_id`.
     WmClass,
+    /// One of these two after ignoring case and treating `_`, `-` and spaces
+    /// alike.
+    Loose,
     /// One of them is the last part of the other's reverse-DNS name, such as
     /// `org.gnome.Nautilus` and `nautilus`.
     ReverseDns,
-    /// The same after ignoring case and treating `_`, `-` and spaces alike.
-    Loose,
     /// A Steam game: `steam_app_<id>` and an entry that runs
     /// `steam://rungameid/<id>`.
     Steam,
@@ -157,6 +163,9 @@ pub struct AppMatcher {
     app_images: Index,
     /// The program in `Exec`, as [`program_key`] gives it.
     programs: Index,
+    /// The whole path of a script that an interpreter in `Exec` runs, and of
+    /// a program with one of [`COMMON_SCRIPTS`], which may be a script too.
+    scripts: Index,
 }
 
 impl AppMatcher {
@@ -259,10 +268,22 @@ impl AppMatcher {
             }
             Some(base) if INTERPRETERS.contains(&base) && !runs_another => {
                 if let Some(target) = interpreted_program(base, rest) {
-                    self.add_program(file_name(target), candidate);
+                    if target.starts_with('/') {
+                        self.scripts.add(target.to_owned(), candidate);
+                    }
+                    if !is_common_script(target) {
+                        self.add_program(file_name(target), candidate);
+                    }
                 }
             }
-            None if !runs_another => self.add_program(name, candidate),
+            None if !runs_another => {
+                if program.starts_with('/') && is_common_script(program) {
+                    self.scripts.add(program.to_owned(), candidate);
+                }
+                if !is_any_script(name) {
+                    self.add_program(name, candidate);
+                }
+            }
             _ => {}
         }
     }
@@ -289,8 +310,22 @@ impl AppMatcher {
     fn find_app_id(&self, app_id: &str) -> Option<Match<'_>> {
         let stem = app_id.strip_suffix(".desktop").unwrap_or(app_id);
         let folded = loose(stem);
-        found(self.ids.get(stem), Rule::DesktopId)
+        // An ID may itself end with `.desktop`, such as `org.telegram.desktop`.
+        let id = self.ids.get(app_id).or_else(|| self.ids.get(stem));
+        found(id, Rule::DesktopId)
             .or_else(|| found(self.wm_classes.get(app_id), Rule::WmClass))
+            // Before the last part of a name: another application may have
+            // that one.
+            .or_else(|| {
+                let whole = self.loose.claim(&loose(app_id));
+                let (id, shown) = whole.or_else(|| self.loose.claim(&folded))?;
+                // One that is in no menu leaves the name to one that is.
+                let other = (!shown).then(|| self.short_ids.claim(&folded)).flatten();
+                match other {
+                    Some((other, true)) => found(Some(other), Rule::ReverseDns),
+                    _ => found(Some(id), Rule::Loose),
+                }
+            })
             .or_else(|| {
                 let tail = reverse_dns_tail(stem).map(loose);
                 found(
@@ -300,7 +335,6 @@ impl AppMatcher {
                     Rule::ReverseDns,
                 )
             })
-            .or_else(|| found(self.loose.get(&folded), Rule::Loose))
             .or_else(|| {
                 let game = stem.strip_prefix("steam_app_")?;
                 found(self.steam.get(game), Rule::Steam)
@@ -312,14 +346,21 @@ impl AppMatcher {
                     .or_else(|| web_app_id(stem))?;
                 found(self.web_apps.get(web_app), Rule::WebApp)
             })
-            .or_else(|| found(self.flatpak.get(stem), Rule::Flatpak))
+            .or_else(|| {
+                let whole = self.flatpak.get(app_id);
+                found(whole.or_else(|| self.flatpak.get(stem)), Rule::Flatpak)
+            })
             .or_else(|| found(self.snap.get(&folded), Rule::Snap))
             .or_else(|| {
                 let exe = windows_exe(app_id)?;
                 found(self.wine.get(&exe), Rule::Wine)
             })
             .or_else(|| found(self.app_images.get(&program_key(stem)), Rule::AppImage))
-            .or_else(|| found(self.programs.get(&program_key(stem)), Rule::Exec))
+            .or_else(|| {
+                // The process tells whose script it is.
+                let key = (!is_any_script(stem)).then(|| program_key(stem))?;
+                found(self.programs.get(&key), Rule::Exec)
+            })
     }
 
     /// The program, then the command line: any Wine `.exe` in it, and the
@@ -332,8 +373,16 @@ impl AppMatcher {
             .and_then(OsStr::to_str)
             .map(|name| name.strip_suffix(DELETED).unwrap_or(name))
             .filter(|name| launcher(name).is_none());
-        if let Some(id) = exe.and_then(|name| self.program(name)) {
-            return Some(id);
+        if let Some(name) = exe {
+            // Of several programs with a common name, the one at this path.
+            let path = window.exe.and_then(Path::to_str).unwrap_or_default();
+            let path = path.strip_suffix(DELETED).unwrap_or(path);
+            let whole = is_common_script(name)
+                .then(|| self.scripts.get(path))
+                .flatten();
+            if let Some(id) = whole.or_else(|| self.program(name)) {
+                return Some(id);
+            }
         }
         let is_wine = |name: &str| launcher(name).is_some_and(|base| base.starts_with("wine"));
         let mut wine = window
@@ -342,6 +391,7 @@ impl AppMatcher {
             .and_then(OsStr::to_str)
             .is_some_and(is_wine);
         let mut program_seen = false;
+        let mut launched = false;
         for arg in window.args {
             wine = wine || is_wine(file_name(arg));
             if let Some(id) = windows_exe(arg)
@@ -351,10 +401,22 @@ impl AppMatcher {
                 return Some(id);
             }
             let name = file_name(arg);
-            if program_seen || arg.starts_with('-') || launcher(name).is_some() {
+            let base = launcher(name);
+            if program_seen || arg.starts_with('-') || base.is_some() {
+                launched |= base.is_some();
                 continue;
             }
             program_seen = true;
+            let common = is_common_script(arg);
+            if launched || common {
+                if let Some(id) = self.scripts.get(arg) {
+                    return Some(id);
+                }
+                // Any application may have a script of this name.
+                if launched && common {
+                    continue;
+                }
+            }
             if let Some(id) = self.program(name) {
                 return Some(id);
             }
@@ -400,12 +462,17 @@ impl Index {
 
     /// The only claim, or the only one shown in menus.
     fn get(&self, key: &str) -> Option<&Arc<str>> {
+        self.claim(key).map(|(id, _)| id)
+    }
+
+    /// The same, and whether it is shown in menus.
+    fn claim(&self, key: &str) -> Option<(&Arc<str>, bool)> {
         match self.0.get(key)?.as_slice() {
-            [(id, _)] => Some(id),
+            [(id, shown)] => Some((id, *shown)),
             claims => {
                 let mut shown = claims.iter().filter(|(_, shown)| *shown);
                 let (id, _) = shown.next()?;
-                shown.next().is_none().then_some(id)
+                shown.next().is_none().then_some((id, true))
             }
         }
     }
@@ -485,6 +552,15 @@ fn program_key(name: &str) -> String {
         .filter(|stem| !stem.is_empty())
         .unwrap_or(&name)
         .to_owned()
+}
+
+fn is_common_script(path: &str) -> bool {
+    COMMON_SCRIPTS.contains(&program_key(path).as_str())
+}
+
+/// `main.py`, but not `main`, which may be a program's own name.
+fn is_any_script(name: &str) -> bool {
+    is_common_script(name) && program_key(name) != loose(file_name(name))
 }
 
 fn is_app_image(name: &str) -> bool {

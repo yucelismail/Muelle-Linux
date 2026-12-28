@@ -388,6 +388,124 @@ fn process_when_the_app_id_says_nothing() {
 }
 
 #[test]
+fn an_id_may_itself_end_with_desktop() {
+    let m = matcher(&[
+        ("org.telegram.desktop.desktop", "Exec=Telegram -- %u"),
+        ("extra.desktop", "Exec=flatpak run org.example.desktop"),
+        ("desktop.desktop", "Exec=other"),
+    ]);
+    let telegram = "org.telegram.desktop.desktop";
+    assert_eq!(
+        m.find(app("org.telegram.desktop")),
+        found(telegram, Rule::DesktopId)
+    );
+    assert_eq!(m.find(app(telegram)), found(telegram, Rule::DesktopId));
+    assert_eq!(
+        m.find(app("Org.Telegram.Desktop")),
+        found(telegram, Rule::Loose)
+    );
+    assert_eq!(
+        m.find(app("org.example.desktop")),
+        found("extra.desktop", Rule::Flatpak)
+    );
+    // The ending is not the last part of a name.
+    assert_eq!(m.find(app("org.unknown.desktop")), None);
+}
+
+#[test]
+fn the_whole_name_counts_more_than_its_last_part() {
+    let m = matcher(&[
+        ("firefox.desktop", "Exec=firefox %u"),
+        (
+            "org.mozilla.firefox.desktop",
+            "Exec=flatpak run org.mozilla.firefox",
+        ),
+        ("settings.desktop", "Exec=settings"),
+        ("org.foo.settings.desktop", "Exec=foo"),
+    ]);
+    for (app_id, id) in [
+        ("Firefox", "firefox.desktop"),
+        ("org.mozilla.Firefox", "org.mozilla.firefox.desktop"),
+        ("org.foo.Settings", "org.foo.settings.desktop"),
+    ] {
+        assert_eq!(m.find(app(app_id)), found(id, Rule::Loose), "{app_id}");
+    }
+}
+
+#[test]
+fn an_app_in_the_menus_counts_more_than_the_case_of_a_hidden_one() {
+    let hidden = ("foo.desktop", "Exec=a\nNoDisplay=true");
+    let m = matcher(&[hidden, ("org.x.Foo.desktop", "Exec=b")]);
+    assert_eq!(
+        m.find(app("Foo")),
+        found("org.x.Foo.desktop", Rule::ReverseDns)
+    );
+    assert_eq!(m.find(app("foo")), found("foo.desktop", Rule::DesktopId));
+    let m = matcher(&[hidden]);
+    assert_eq!(m.find(app("Foo")), found("foo.desktop", Rule::Loose));
+    // The whole name of a hidden one is still more than the last part.
+    let m = matcher(&[
+        ("org.foo.settings.desktop", "Exec=a\nNoDisplay=true"),
+        ("settings.desktop", "Exec=b"),
+    ]);
+    assert_eq!(
+        m.find(app("org.foo.Settings")),
+        found("org.foo.settings.desktop", Rule::Loose)
+    );
+}
+
+#[test]
+fn a_script_with_a_common_name_is_known_by_its_path() {
+    let m = matcher(&[
+        ("notes.desktop", "Exec=electron28 /usr/lib/notes/app.asar"),
+        ("mail.desktop", "Exec=electron28 /usr/lib/mail/app.asar"),
+        ("tool.desktop", "Exec=python3 /usr/share/tool/main.py"),
+        ("native.desktop", "Exec=/opt/native/main"),
+        ("named.desktop", "Exec=python3 /usr/share/named/named.py"),
+        // The system runs these with the interpreter of their first line.
+        ("direct.desktop", "Exec=/usr/share/direct/main.py"),
+        ("shell.desktop", "Exec=/opt/shell/start"),
+        ("second.desktop", "Exec=/opt/second/run"),
+        ("third.desktop", "Exec=/opt/third/run"),
+    ]);
+    let process_of = |app_id: &str, exe: &str, script: &str| {
+        let args = [exe.to_owned(), script.to_owned()];
+        let window = Window {
+            app_id,
+            exe: Some(Path::new(exe)),
+            args: &args,
+        };
+        m.find(window).map(|found| found.id.to_owned())
+    };
+    let process = |exe: &str, script: &str| process_of("", exe, script);
+    let electron = "/usr/lib/electron28/electron";
+    let python = "/usr/bin/python3";
+    for (exe, script, id) in [
+        (electron, "/usr/lib/notes/app.asar", Some("notes.desktop")),
+        (electron, "/usr/lib/mail/app.asar", Some("mail.desktop")),
+        (electron, "/usr/lib/other/app.asar", None),
+        (python, "/usr/share/tool/main.py", Some("tool.desktop")),
+        (python, "/usr/share/other/main.py", None),
+        (python, "/usr/share/direct/main.py", Some("direct.desktop")),
+        ("/usr/bin/bash", "/opt/shell/start", Some("shell.desktop")),
+        ("/usr/bin/bash", "/opt/other/start", None),
+        ("/opt/native/main", "--x", Some("native.desktop")),
+        ("/opt/second/run", "--x", Some("second.desktop")),
+        ("/opt/third/run", "--x", Some("third.desktop")),
+        // Started another way, such as through a link.
+        (python, "/usr/bin/named", Some("named.desktop")),
+    ] {
+        assert_eq!(process(exe, script).as_deref(), id, "{exe} {script}");
+        // A window that has the name of its script says no more than that.
+        if exe == python && script.ends_with("/main.py") {
+            assert_eq!(process_of("main.py", exe, script).as_deref(), id);
+        }
+    }
+    assert_eq!(m.find(app("main.py")), None);
+    assert_eq!(m.find(app("main")), found("native.desktop", Rule::Exec));
+}
+
+#[test]
 fn helpers() {
     assert_eq!(loose(" Foo_Bar baz"), "foo-bar-baz");
     assert_eq!(reverse_dns_tail("org.gnome.Nautilus"), Some("Nautilus"));

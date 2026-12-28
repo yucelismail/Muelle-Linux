@@ -486,7 +486,7 @@ case_texts() {
     stop_dock
   done
 
-  begin "names that take too much memory cost only their own labels"
+  begin "names that take more memory than one call has are drawn in the next ones"
   use_fonts all
   resize 2
   local id pinned=()
@@ -496,8 +496,12 @@ case_texts() {
     pinned+=("\"$id.desktop\"")
   done
   names Files Files Files
-  start "{\"pinned\": [$(IFS=,; echo "${pinned[*]}"), \"c.desktop\"]}"
-  grep -q "labels ready: 1[0-5] of 17" "$LOG" || fail "$(grep 'labels ready' "$LOG")"
+  away
+  start "{\"pinned\": [$(IFS=,; echo "${pinned[*]}"), \"c.desktop\"]}" now
+  eventually grep -q "labels ready: 17 of 17" "$LOG" || fail "$(grep 'labels ready' "$LOG")"
+  (($(ready) > 1)) || fail "one call was enough: $(grep 'labels ready' "$LOG")"
+  sleep 0.2
+  picture rest
   # The last icon: 17 of them are a bar of 1026.
   pointer move $(((W + 1026) / 2 - 33)) $((H - 44))
   expect_label 16

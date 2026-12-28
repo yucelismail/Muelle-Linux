@@ -33,7 +33,8 @@ const LIMITS: Limits = Limits {
     cpu_at_most: 11,
 };
 const PATIENCE: Duration = Duration::from_secs(15);
-/// For all pictures of one call. Names past it get no label.
+/// For all pictures of one call. Names past it are left for the next one; only
+/// a picture that is larger by itself is none.
 const BYTES: usize = 1024 * 1024;
 /// At once.
 const NAMES: usize = 256;
@@ -71,7 +72,9 @@ pub fn draw(mut arguments: impl Iterator<Item = OsString>) -> ExitCode {
     let mut left = BYTES;
     for name in taken_apart(&names) {
         let text = name.and_then(|name| writer.write(name));
-        append(&mut output, text, &mut left);
+        if !append(&mut output, text, &mut left) {
+            break;
+        }
     }
     let mut stdout = io::stdout().lock();
     if stdout
@@ -111,7 +114,9 @@ fn scale(argument: &OsStr) -> Option<f32> {
         .then(|| f32::from(scale) / 120.0)
 }
 
-fn append(output: &mut Vec<u8>, text: Option<Text>, left: &mut usize) {
+/// Whether there was room, which one that is too large for any call does not
+/// need: it is written as none.
+fn append(output: &mut Vec<u8>, text: Option<Text>, left: &mut usize) -> bool {
     let bytes = |text: &Text| {
         text.mask.len()
             + text
@@ -119,9 +124,13 @@ fn append(output: &mut Vec<u8>, text: Option<Text>, left: &mut usize) {
                 .as_ref()
                 .map_or(0, |color| color.pixels.len() * 4)
     };
-    let Some(text) = text.filter(|text| bytes(text) <= *left) else {
+    let fits = text.as_ref().is_none_or(|text| bytes(text) <= *left);
+    if !fits && !output.is_empty() {
+        return false;
+    }
+    let Some(text) = text.filter(|_| fits) else {
         output.extend([0; HEADER]);
-        return;
+        return true;
     };
     *left -= bytes(&text);
     let color = text.color.as_ref();
@@ -136,9 +145,11 @@ fn append(output: &mut Vec<u8>, text: Option<Text>, left: &mut usize) {
     if let Some(color) = color {
         output.extend(color.pixels.as_flattened());
     }
+    true
 }
 
-/// The pictures of `count` names, if the bytes are exactly that.
+/// The pictures of the first of `count` names, if the bytes are exactly that:
+/// at least of one.
 fn parse(
     bytes: &[u8],
     count: usize,
@@ -146,7 +157,7 @@ fn parse(
 ) -> Option<Vec<Option<Text>>> {
     let mut rest = bytes;
     let mut texts = Vec::new();
-    for _ in 0..count {
+    while texts.len() < count && (!rest.is_empty() || texts.is_empty()) {
         let header = rest.split_off(..HEADER)?;
         let mut numbers = header
             .as_chunks::<2>()
