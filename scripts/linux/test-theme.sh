@@ -158,7 +158,7 @@ expect "$PLACE" colored "$LIGHT" "$SECOND"
 sleep 0.3
 expect 2 redrawn
 stop_dock
-ipc output "$SECOND" unplug >/dev/null
+remove_output "$SECOND"
 expect "$FIRST" outputs
 
 begin "a portal that does not answer: the dock shows all the same"

@@ -64,6 +64,7 @@ CASE='' CASES=0
 
 fail() {
   echo "FAILED: $CASE: $1" >&2
+  check_sway
   echo "--- dock log" >&2
   tail -n 20 "$LOG" >&2 || true
   echo "--- sway log" >&2

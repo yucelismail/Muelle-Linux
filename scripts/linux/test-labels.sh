@@ -611,7 +611,7 @@ case_screens() {
   FIRST=$second SCALE=2 expect_label 1
   pointer move $(((W - 186) / 2 + FIRST_ICON)) $((H - 44))
   expect_label 0
-  ipc output "$second" unplug >/dev/null
+  remove_output "$second"
   expect "$FIRST" outputs
   pointer size $W $H
   over bottom $SECOND_ICON 30

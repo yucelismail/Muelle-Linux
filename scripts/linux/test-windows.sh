@@ -201,7 +201,7 @@ if [[ $KIND == sway ]]; then
   ipc '[app_id=one]' move container to output "$OTHER" >/dev/null
   sees "^changed app=one .* on=$OTHER "
   mark
-  ipc output "$OTHER" unplug >/dev/null
+  remove_output "$OTHER"
   sees "^changed app=one .* on=$ON "
 
   begin "no output: the first list comes all the same"

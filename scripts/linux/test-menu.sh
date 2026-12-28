@@ -1006,13 +1006,13 @@ if [[ $KIND == sway ]] && wanted screens; then
   rests
   open_menu 0
   closing
-  ipc output "$THREE" unplug >/dev/null
+  remove_output "$THREE"
   gone_with_it
   pointer size $((2 * W)) "$H"
   rests
   open_menu 0
   closing
-  ipc output "$TWO" unplug >/dev/null
+  remove_output "$TWO"
   gone_with_it
   pointer size "$W" "$H"
   rests

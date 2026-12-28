@@ -248,7 +248,7 @@ case_changes() {
   grep -q "output $second; $SURFACE at $fraction, buffer $BUFFER " "$LOG" ||
     fail "wrong size on $second"
   stop_dock
-  ipc output "$second" unplug >/dev/null
+  remove_output "$second"
   expect "$FIRST" outputs
 }
 
