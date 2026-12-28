@@ -21,7 +21,9 @@ fn text(width: usize, height: usize, colored: bool) -> Text {
 fn written(texts: Vec<Option<Text>>, mut left: usize) -> Vec<u8> {
     let mut output = Vec::new();
     for text in texts {
-        append(&mut output, text, &mut left);
+        if !append(&mut output, text, &mut left) {
+            break;
+        }
     }
     output
 }
@@ -55,14 +57,22 @@ fn what_is_written_is_read() {
 }
 
 #[test]
-fn names_past_the_limit_have_no_picture_and_the_others_do() {
+fn names_past_the_limit_are_left_for_the_next_call() {
     let texts = vec![
         Some(text(5, 3, false)),
         Some(text(9, 9, false)),
         Some(text(5, 3, true)),
     ];
-    let read = parse(&written(texts.clone(), 15 + 15 + 8), 3, LARGEST);
-    assert_eq!(read, Some(vec![texts[0].clone(), None, texts[2].clone()]));
+    let read =
+        |texts: &[Option<Text>], left| parse(&written(texts.to_vec(), left), texts.len(), LARGEST);
+    // The third would fit, but it comes with the second.
+    assert_eq!(read(&texts, 15 + 15 + 8), Some(texts[..1].to_vec()));
+    assert_eq!(read(&texts[1..], 81 + 15 + 8), Some(texts[1..].to_vec()));
+    // One that never fits has no picture, and holds up nobody.
+    assert_eq!(
+        read(&texts[1..], 15 + 8),
+        Some(vec![None, texts[2].clone()])
+    );
 }
 
 #[test]
@@ -73,7 +83,10 @@ fn anything_else_is_refused() {
     }
     let longer = [&good[..], &[0]].concat();
     assert_eq!(parse(&longer, 1, LARGEST), None);
-    assert_eq!(parse(&good, 2, LARGEST), None);
+    assert_eq!(parse(&good, 0, LARGEST), None);
+    // Fewer than were asked for, but not none.
+    assert!(parse(&good, 2, LARGEST).is_some_and(|texts| texts.len() == 1));
+    assert_eq!(parse(&[], 2, LARGEST), None);
     assert_eq!(parse(&good, 1, (4, 40)), None);
     assert_eq!(parse(&good, 1, (100, 2)), None);
     let with = |at: usize, value: u8| {

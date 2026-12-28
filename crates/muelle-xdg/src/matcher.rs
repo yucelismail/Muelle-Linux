@@ -54,6 +54,11 @@ const WINE_HELPERS: &[&str] = &[
 ];
 /// Script and package endings dropped from program names.
 const PROGRAM_ENDINGS: &[&str] = &[".py", ".pl", ".rb", ".js", ".jar", ".exe"];
+/// Scripts whose name says nothing about the application, as [`program_key`]
+/// gives them: Electron's archive, and the usual names of a first file.
+const COMMON_SCRIPTS: &[&str] = &[
+    "app", "app.asar", "index", "main", "--main--", "run", "start",
+];
 /// Architecture and system words in AppImage file names, as
 /// [`program_key`] sees them (`_` already `-`).
 const BUILD_WORDS: &[&str] = &[
@@ -103,11 +108,12 @@ pub enum Rule {
     DesktopId,
     /// `StartupWMClass` is `app_id`.
     WmClass,
+    /// One of these two after ignoring case and treating `_`, `-` and spaces
+    /// alike.
+    Loose,
     /// One of them is the last part of the other's reverse-DNS name, such as
     /// `org.gnome.Nautilus` and `nautilus`.
     ReverseDns,
-    /// The same after ignoring case and treating `_`, `-` and spaces alike.
-    Loose,
     /// A Steam game: `steam_app_<id>` and an entry that runs
     /// `steam://rungameid/<id>`.
     Steam,
@@ -157,6 +163,8 @@ pub struct AppMatcher {
     app_images: Index,
     /// The program in `Exec`, as [`program_key`] gives it.
     programs: Index,
+    /// The whole path of a script that an interpreter in `Exec` runs.
+    scripts: Index,
 }
 
 impl AppMatcher {
@@ -259,7 +267,12 @@ impl AppMatcher {
             }
             Some(base) if INTERPRETERS.contains(&base) && !runs_another => {
                 if let Some(target) = interpreted_program(base, rest) {
-                    self.add_program(file_name(target), candidate);
+                    if target.starts_with('/') {
+                        self.scripts.add(target.to_owned(), candidate);
+                    }
+                    if !is_common_script(target) {
+                        self.add_program(file_name(target), candidate);
+                    }
                 }
             }
             None if !runs_another => self.add_program(name, candidate),
@@ -289,8 +302,16 @@ impl AppMatcher {
     fn find_app_id(&self, app_id: &str) -> Option<Match<'_>> {
         let stem = app_id.strip_suffix(".desktop").unwrap_or(app_id);
         let folded = loose(stem);
-        found(self.ids.get(stem), Rule::DesktopId)
+        // An ID may itself end with `.desktop`, such as `org.telegram.desktop`.
+        let id = self.ids.get(app_id).or_else(|| self.ids.get(stem));
+        found(id, Rule::DesktopId)
             .or_else(|| found(self.wm_classes.get(app_id), Rule::WmClass))
+            // Before the last part of a name: another application may have
+            // that one.
+            .or_else(|| {
+                let whole = self.loose.get(&loose(app_id));
+                found(whole.or_else(|| self.loose.get(&folded)), Rule::Loose)
+            })
             .or_else(|| {
                 let tail = reverse_dns_tail(stem).map(loose);
                 found(
@@ -300,7 +321,6 @@ impl AppMatcher {
                     Rule::ReverseDns,
                 )
             })
-            .or_else(|| found(self.loose.get(&folded), Rule::Loose))
             .or_else(|| {
                 let game = stem.strip_prefix("steam_app_")?;
                 found(self.steam.get(game), Rule::Steam)
@@ -312,7 +332,10 @@ impl AppMatcher {
                     .or_else(|| web_app_id(stem))?;
                 found(self.web_apps.get(web_app), Rule::WebApp)
             })
-            .or_else(|| found(self.flatpak.get(stem), Rule::Flatpak))
+            .or_else(|| {
+                let whole = self.flatpak.get(app_id);
+                found(whole.or_else(|| self.flatpak.get(stem)), Rule::Flatpak)
+            })
             .or_else(|| found(self.snap.get(&folded), Rule::Snap))
             .or_else(|| {
                 let exe = windows_exe(app_id)?;
@@ -342,6 +365,7 @@ impl AppMatcher {
             .and_then(OsStr::to_str)
             .is_some_and(is_wine);
         let mut program_seen = false;
+        let mut interpreted = false;
         for arg in window.args {
             wine = wine || is_wine(file_name(arg));
             if let Some(id) = windows_exe(arg)
@@ -351,10 +375,21 @@ impl AppMatcher {
                 return Some(id);
             }
             let name = file_name(arg);
-            if program_seen || arg.starts_with('-') || launcher(name).is_some() {
+            let base = launcher(name);
+            if program_seen || arg.starts_with('-') || base.is_some() {
+                interpreted |= base.is_some_and(|base| INTERPRETERS.contains(&base));
                 continue;
             }
             program_seen = true;
+            if interpreted {
+                if let Some(id) = self.scripts.get(arg) {
+                    return Some(id);
+                }
+                // Any application may have a script of this name.
+                if is_common_script(arg) {
+                    continue;
+                }
+            }
             if let Some(id) = self.program(name) {
                 return Some(id);
             }
@@ -485,6 +520,10 @@ fn program_key(name: &str) -> String {
         .filter(|stem| !stem.is_empty())
         .unwrap_or(&name)
         .to_owned()
+}
+
+fn is_common_script(path: &str) -> bool {
+    COMMON_SCRIPTS.contains(&program_key(path).as_str())
 }
 
 fn is_app_image(name: &str) -> bool {

@@ -4,7 +4,7 @@
 |---|---|
 | **Document** | Plan for porting Muelle (the macOS-style dock and menu bar) to Linux |
 | **Owner** | Ismail |
-| **Plan version** | **0.3.14**, 2026-12-27 (section 0.2) |
+| **Plan version** | **0.3.15**, 2026-12-28 (section 0.2) |
 | **First written** | 2026-12-15 |
 | **Base version** | Written for Muelle 0.1.40 (Windows, commit `26c90aa`); features reviewed up to 0.1.50 and its unreleased changes on 2026-12-24 (section 9.1) |
 | **Status** | In use. Phases 0 to 2 are done, Phase 3 is in progress. What is decided is in section 0.1, what is built in section 20 |
@@ -80,6 +80,7 @@ One pull request raises it once, by its largest change, and adds a line here:
 | 0.3.12 | 2026-12-27 | Items can be dragged to another place among those of their kind (section 20) |
 | 0.3.13 | 2026-12-27 | An open app is pinned by dragging it among the pinned ones, and an app dropped on another makes a group (section 20) |
 | 0.3.14 | 2026-12-27 | An app is dragged out of an open group, and a group folds up as it has unfolded (section 20) |
+| 0.3.15 | 2026-12-28 | The whole name of a window counts more than its last part (section 7.7), and no label is lost where many are drawn |
 | 0.3.2 | 2026-12-25 | A click starts an app; apps start as systemd services, not scopes |
 | 0.3.1 | 2026-12-24 | In KDE a window is minimized into its icon in the dock |
 | 0.3.0 | 2026-12-24 | Phase 2 done and Phase 3 in progress; a GNOME extension accepted (D-19); D-20; the files as they are now (section 8); features of Muelle up to 0.1.50 and after; version numbers for the plan |
@@ -540,13 +541,14 @@ At startup (and on compositor or D-Bus changes) the dock computes a `Capabilitie
 ### 7.7 App identity (the hardest everyday problem)
 
 Windows groups windows by AUMID or executable. On Linux a window has an `app_id` (Wayland) or `WM_CLASS` (XWayland), which usually but not always matches a desktop file. The matcher in `muelle-xdg` (pure, heavily unit-tested) tries, in order:
-1. `app_id` = desktop-file ID (with and without the reverse-DNS suffix).
+1. `app_id` = desktop-file ID, which may itself end with `.desktop`.
 2. `StartupWMClass`.
-3. Case-insensitive and `-`/`_` variants.
-4. Flatpak app id.
-5. Snap `name_app`.
-6. `Exec` basename.
-7. The process's `/proc/<pid>/exe` and cmdline, when the backend provides a pid (KDE does).
+3. Case-insensitive and `-`/`_` variants of both.
+4. The last part of a reverse-DNS name (`org.gnome.Nautilus` and `nautilus`).
+5. Flatpak app id.
+6. Snap `name_app`.
+7. `Exec` basename; a script with a common name (`app.asar`, `main.py`) only by its whole path.
+8. The process's `/proc/<pid>/exe` and cmdline, when the backend provides a pid (KDE does).
 
 Special cases with fixtures:
 - **Steam games:** `steam_app_<id>` → `~/.local/share/applications/*.desktop` with `steam://rungameid/<id>` and `steam_icon_<id>` icons.

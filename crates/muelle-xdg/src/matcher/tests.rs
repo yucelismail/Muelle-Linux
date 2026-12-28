@@ -388,6 +388,85 @@ fn process_when_the_app_id_says_nothing() {
 }
 
 #[test]
+fn an_id_may_itself_end_with_desktop() {
+    let m = matcher(&[
+        ("org.telegram.desktop.desktop", "Exec=Telegram -- %u"),
+        ("extra.desktop", "Exec=flatpak run org.example.desktop"),
+        ("desktop.desktop", "Exec=other"),
+    ]);
+    let telegram = "org.telegram.desktop.desktop";
+    assert_eq!(
+        m.find(app("org.telegram.desktop")),
+        found(telegram, Rule::DesktopId)
+    );
+    assert_eq!(m.find(app(telegram)), found(telegram, Rule::DesktopId));
+    assert_eq!(
+        m.find(app("Org.Telegram.Desktop")),
+        found(telegram, Rule::Loose)
+    );
+    assert_eq!(
+        m.find(app("org.example.desktop")),
+        found("extra.desktop", Rule::Flatpak)
+    );
+    // The ending is not the last part of a name.
+    assert_eq!(m.find(app("org.unknown.desktop")), None);
+}
+
+#[test]
+fn the_whole_name_counts_more_than_its_last_part() {
+    let m = matcher(&[
+        ("firefox.desktop", "Exec=firefox %u"),
+        (
+            "org.mozilla.firefox.desktop",
+            "Exec=flatpak run org.mozilla.firefox",
+        ),
+        ("settings.desktop", "Exec=settings"),
+        ("org.foo.settings.desktop", "Exec=foo"),
+    ]);
+    for (app_id, id) in [
+        ("Firefox", "firefox.desktop"),
+        ("org.mozilla.Firefox", "org.mozilla.firefox.desktop"),
+        ("org.foo.Settings", "org.foo.settings.desktop"),
+    ] {
+        assert_eq!(m.find(app(app_id)), found(id, Rule::Loose), "{app_id}");
+    }
+}
+
+#[test]
+fn a_script_with_a_common_name_is_known_by_its_path() {
+    let m = matcher(&[
+        ("notes.desktop", "Exec=electron28 /usr/lib/notes/app.asar"),
+        ("mail.desktop", "Exec=electron28 /usr/lib/mail/app.asar"),
+        ("tool.desktop", "Exec=python3 /usr/share/tool/main.py"),
+        ("native.desktop", "Exec=/opt/native/main"),
+        ("named.desktop", "Exec=python3 /usr/share/named/named.py"),
+    ]);
+    let process = |exe: &str, script: &str| {
+        let args = [exe.to_owned(), script.to_owned()];
+        let window = Window {
+            app_id: "",
+            exe: Some(Path::new(exe)),
+            args: &args,
+        };
+        m.find(window).map(|found| found.id.to_owned())
+    };
+    let electron = "/usr/lib/electron28/electron";
+    let python = "/usr/bin/python3";
+    for (exe, script, id) in [
+        (electron, "/usr/lib/notes/app.asar", Some("notes.desktop")),
+        (electron, "/usr/lib/mail/app.asar", Some("mail.desktop")),
+        (electron, "/usr/lib/other/app.asar", None),
+        (python, "/usr/share/tool/main.py", Some("tool.desktop")),
+        (python, "/usr/share/other/main.py", None),
+        ("/opt/native/main", "--x", Some("native.desktop")),
+        // Started another way, such as through a link.
+        (python, "/usr/bin/named", Some("named.desktop")),
+    ] {
+        assert_eq!(process(exe, script).as_deref(), id, "{exe} {script}");
+    }
+}
+
+#[test]
 fn helpers() {
     assert_eq!(loose(" Foo_Bar baz"), "foo-bar-baz");
     assert_eq!(reverse_dns_tail("org.gnome.Nautilus"), Some("Nautilus"));
