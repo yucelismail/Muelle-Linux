@@ -85,7 +85,7 @@ expect "${BAR}x${BAR}+$(((W - BAR) / 2))+$((H - BAR - GAP))" bar "$FIRST"
 expect "${BAR}x${BAR}+$GAP+$(((H - BAR) / 2))" bar "$SECOND"
 
 begin "an output that goes away takes only its own dock"
-ipc output "$SECOND" unplug >/dev/null
+remove_output "$SECOND"
 expect "$FIRST" outputs
 sleep 0.5
 alive || fail "the dock ended"
@@ -93,7 +93,7 @@ expect "${BAR}x${BAR}+$(((W - BAR) / 2))+$((H - BAR - GAP))" bar "$FIRST"
 expect 2 shown
 
 begin "the last output goes away: the dock waits and comes back on a new one"
-ipc output "$FIRST" unplug >/dev/null
+remove_output "$FIRST"
 expect "" outputs
 sleep 1
 alive || fail "the dock ended"
@@ -119,12 +119,14 @@ for name in $(outputs); do
   esac
 done
 [[ -n $HOST && -n $OTHER ]] || fail "not exactly one dock on two outputs"
-ipc output "$HOST" unplug >/dev/null
+remove_output "$HOST"
 expect 2 shown
 expect "${BAR}x${BAR}+$(((W - BAR) / 2))+$((H - BAR - GAP))" bar "$OTHER"
 
 begin "the compositor ends: exit code 0"
 kill "$SWAY"
+# Its end is no failure.
+SWAY=''
 expect_end 0
 grep -q "the compositor is gone" "$LOG" || fail "the log does not say why"
 

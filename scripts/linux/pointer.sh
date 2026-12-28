@@ -40,6 +40,7 @@ pointer_ends() { # the longest wait in seconds
     sleep 0.02
   done
   echo "the pointer does not answer" >&2
+  check_sway
   exit 1
 }
 

@@ -142,7 +142,7 @@ print(hashlib.md5(rows).hexdigest())'
   DOCK_ENV=()
   shows_on "$ONE" "none"
   # Its windows go to the other one as well.
-  ipc output "$TWO" unplug >/dev/null
+  remove_output "$TWO"
   expect "red. yellow | blue. green." eval "dock_on $ONE | sed 's/green. blue./blue. green./'"
   rests
   expect "" recent

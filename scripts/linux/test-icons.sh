@@ -191,7 +191,7 @@ expect 3 ready
 grep -q "icons shown: 2 of 2, 60 and 97 pixels" "$LOG" || fail "not in the log"
 expect "red blue" colors "$second"
 stop_dock
-ipc output "$second" unplug >/dev/null
+remove_output "$second"
 expect "$FIRST" outputs
 
 begin "an output comes and goes 20 times: nothing piles up"
@@ -210,7 +210,7 @@ come_and_go() { # times
     more() { (($(at_scale "$scale") > drawn)); }
     eventually more || fail "not drawn at $scale"
     expect "red blue" colors "$second"
-    ipc output "$second" unplug >/dev/null
+    remove_output "$second"
     expect "$FIRST" outputs
   done
   expect_clean

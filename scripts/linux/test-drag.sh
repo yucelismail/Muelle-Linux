@@ -670,7 +670,7 @@ walk(json.load(sys.stdin))'
     drop
     expect "let go away from the dock" ended
     hold $((1280 + $(x_of 0))) $Y $((1280 + W / 2 + 100)) $Y
-    ipc output "$TWO" unplug >/dev/null
+    remove_output "$TWO"
     expect 1 eval 'outputs | wc -w'
     pointer size $W $H
     drop
@@ -714,7 +714,7 @@ walk(json.load(sys.stdin))'
         pointer press
         pointer release
       fi
-      ipc output "$TWO" unplug >/dev/null
+      remove_output "$TWO"
       expect 1 eval 'outputs | wc -w'
       pointer size $W $H
       [[ $what != an* ]] || drop

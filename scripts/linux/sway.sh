@@ -14,6 +14,19 @@ eventually() {
 
 ipc() { isolated env SWAYSOCK="$SOCK" swaymsg "$@"; }
 
+# Takes an output away. For its clients this is as if it were unplugged, but
+# `unplug` makes Sway 1.11 (wlroots 0.19.2) write to memory it has freed, with
+# or without a dock. It then crashes at once, or later at anything else.
+# After `disable` that waits until Sway ends, where it does no harm to a test.
+remove_output() { # name
+  ipc output "$1" disable >/dev/null
+}
+
+# For what is told of a failure: without its compositor any test fails.
+check_sway() {
+  [[ -z ${SWAY:-} ]] || kill -0 "$SWAY" 2>/dev/null || echo "Sway itself has ended" >&2
+}
+
 has_sway() {
   DISPLAY_SOCKET=$(find "$ISO_RUNTIME" -name 'wayland-*' -type s -print -quit)
   SOCK=$(find "$ISO_RUNTIME" -name 'sway-ipc.*.sock' -type s -print -quit)
