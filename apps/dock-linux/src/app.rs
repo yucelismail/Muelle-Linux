@@ -397,10 +397,13 @@ impl Live {
         let by_output = self.apps.borrow().differ_by_output();
         let asking = calls.asking.into_iter().map(|(_, outputs)| Peek {
             outputs: if by_output { outputs } else { Vec::new() },
+            or_all: false,
             lasts: bounce::attention(),
         });
         let minimized = calls.minimized.into_iter().map(|(_, outputs)| Peek {
             outputs,
+            // Its icon is then in the docks of other outputs, too.
+            or_all: !by_output,
             lasts: self.landing,
         });
         self.peeks.borrow_mut().extend(asking.chain(minimized));

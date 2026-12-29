@@ -818,9 +818,10 @@ impl Shell {
         &self,
         surface: &WlSurface,
         key: &Key,
-        (x, y): (f64, f64),
+        at: (f64, f64),
     ) -> Option<(f32, f32)> {
-        let icon = self.docks[self.index_of(surface)?].icon_of(key)?;
+        let dock = &self.docks[self.index_of(surface)?];
+        let ((x, y), icon) = (dock.unslid(at)?, dock.icon_of(key)?);
         let part = |at: f64, from: u32, length: u32| {
             ((at - f64::from(from)) / f64::from(length.max(1))) as f32
         };

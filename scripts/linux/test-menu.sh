@@ -916,6 +916,13 @@ if wanted groups; then
   # Two cells in a row.
   ((MW >= 216 && MW <= 220 && MH >= 116 && MH <= 120)) || fail "it is $MW x $MH"
   ((MX > 65 && MX < 150 && MY >= 0 && MY + MH <= H)) || fail "it is at $MX $MY"
+  # On its plate, but on none of its apps: nothing happens.
+  before=$(closed)
+  pointer move $((MX + 6)) $((MY + 40))
+  pointer move $((MX + 8)) $((MY + 44))
+  left
+  sleep 0.5
+  [[ $(closed) == "$before" ]] || fail "a click on its edge closed it: $(why)"
   pointer move $((MX + 150)) $((MY + 40))
   pointer move $((MX + 154)) $((MY + 44))
   left

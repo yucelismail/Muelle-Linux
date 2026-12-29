@@ -248,6 +248,8 @@ impl View {
         MenuLayout {
             size: (self.size.0.ceil() as u32, self.size.1.ceil() as u32),
             columns: Some(columns.collect()),
+            // A grid is on a plate.
+            loose: self.fan,
             rows: spots.map(|spot| range(spot.all.1, spot.all.3)).collect(),
             shadow: if self.fan { (0, 0, 0) } else { SHADOW },
             gap: LIFT,
@@ -807,6 +809,7 @@ mod tests {
         let layout = view.layout();
         assert_eq!(layout.size.1, 3 * 62 + 48 + 12 + 6);
         assert_eq!(layout.center, Some(24 + 10 + 220 + 12));
+        assert!(layout.loose);
         let icons: Vec<_> = view.spots.iter().map(|spot| spot.icon).collect();
         assert_eq!(icons[0], (242.0, layout.size.1 as f32 - 54.0));
         for (lower, upper) in icons.iter().zip(&icons[1..]) {
@@ -830,6 +833,8 @@ mod tests {
         let beside = view(3, DockEdge::Left, (1200, 720));
         let layout = beside.layout();
         assert!(!beside.fan && layout.center.is_none());
+        // Its padding and the empty cell are a part of it.
+        assert!(!layout.loose);
         // Two columns and two rows.
         assert_eq!(layout.size, (2 * 92 + 32, 2 * 84 + 32));
         assert_eq!(layout.rows, [16..100, 16..100, 100..184]);

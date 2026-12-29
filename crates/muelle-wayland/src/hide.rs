@@ -271,6 +271,22 @@ pub(crate) fn slid(area: Area, edge: DockEdge, shift: u32, size: (u32, u32)) -> 
     }
 }
 
+/// Where a place in that box is without the slide. `None` for one outside: a
+/// button that is held tells of those too.
+pub(crate) fn unslid(
+    (x, y): (f64, f64),
+    edge: DockEdge,
+    shift: f64,
+    size: (u32, u32),
+) -> Option<(f64, f64)> {
+    let within = (0.0..f64::from(size.0)).contains(&x) && (0.0..f64::from(size.1)).contains(&y);
+    within.then_some(match edge {
+        DockEdge::Bottom => (x, y - shift),
+        DockEdge::Left => (x + shift, y),
+        DockEdge::Right => (x - shift, y),
+    })
+}
+
 /// The same for the pixels of a buffer of `size`, four bytes each. What comes
 /// from beyond the other side is transparent.
 pub(crate) fn slide_pixels(pixels: &mut [u8], edge: DockEdge, shift: u32, size: (u32, u32)) {
@@ -569,6 +585,34 @@ mod tests {
         hide.cover(after(now, 200), false);
         hide.decide(after(now, 200), false, false);
         assert!(hide.next().is_none());
+    }
+
+    #[test]
+    fn a_place_is_found_again_on_the_dock_that_slides() {
+        for edge in [DockEdge::Bottom, DockEdge::Left, DockEdge::Right] {
+            let icon = Area {
+                x: 60,
+                y: 60,
+                width: 20,
+                height: 20,
+            };
+            let slid = slid(icon, edge, 30, (200, 200));
+            let seen = (f64::from(slid.x) + 5.0, f64::from(slid.y) + 5.0);
+            let size = (200, 200);
+            assert_eq!(
+                unslid(seen, edge, 30.0, size),
+                Some((65.0, 65.0)),
+                "{edge:?}"
+            );
+            // Beyond the edge of the screen, from where the slide would bring
+            // it back.
+            let beyond = match edge {
+                DockEdge::Bottom => (70.0, 210.0),
+                DockEdge::Left => (-10.0, 70.0),
+                DockEdge::Right => (210.0, 70.0),
+            };
+            assert_eq!(unslid(beyond, edge, 30.0, size), None, "{edge:?}");
+        }
     }
 
     #[test]
