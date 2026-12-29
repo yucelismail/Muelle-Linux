@@ -397,11 +397,14 @@ impl AppMatcher {
             .exe
             .and_then(Path::file_name)
             .and_then(OsStr::to_str)
-            .is_some_and(is_wine);
+            .is_some_and(|name| is_wine(name.strip_suffix(DELETED).unwrap_or(name)));
         let mut program_seen = false;
-        let mut launched = false;
-        for arg in window.args {
-            wine = wine || is_wine(file_name(arg));
+        // The last launcher before the program.
+        let mut launched = None;
+        let mut args = window.args.iter();
+        while let Some(arg) = args.next() {
+            // After the program it is only a word.
+            wine = wine || !program_seen && is_wine(file_name(arg));
             if let Some(id) = windows_exe(arg)
                 .filter(|_| wine)
                 .and_then(|exe| self.wine.get(&exe))
@@ -411,17 +414,22 @@ impl AppMatcher {
             let name = file_name(arg);
             let base = launcher(name);
             if program_seen || arg.starts_with('-') || base.is_some() {
-                launched |= base.is_some();
+                if !program_seen {
+                    if launched.is_some_and(|base| takes_value(base, arg)) {
+                        args.next();
+                    }
+                    launched = base.or(launched);
+                }
                 continue;
             }
             program_seen = true;
             let common = is_common_script(arg);
-            if launched || common {
+            if launched.is_some() || common {
                 if let Some(id) = self.scripts.get(arg) {
                     return Some(id);
                 }
                 // Any application may have a script of this name.
-                if launched && common {
+                if launched.is_some() && common {
                     continue;
                 }
             }
@@ -637,21 +645,28 @@ fn flatpak_app<'a>(args: &[&'a str]) -> Option<&'a str> {
     None
 }
 
+/// Whether the word after this option of a launcher is its value.
+fn takes_value(base: &str, option: &str) -> bool {
+    let options: &[&str] = match base {
+        "sudo" | "pkexec" => &["-u", "--user", "-g", "--group", "-C", "-D", "--chdir"],
+        "python" => &["-W", "-X"],
+        "java" => &["-cp", "-classpath", "--class-path"],
+        _ => &[],
+    };
+    options.contains(&option)
+}
+
 /// The program an interpreter or `sudo` runs: the first word that is not an
 /// option, a setting, an option's value or another launcher. `base` is the
 /// launcher, as [`launcher`] gives it.
 fn interpreted_program<'a>(base: &str, words: &[&'a str]) -> Option<&'a str> {
-    let takes_value: &[&str] = match base {
-        "sudo" | "pkexec" => &["-u", "--user", "-g", "--group", "-C", "-D", "--chdir"],
-        _ => &["-W", "-X", "-cp", "-classpath", "--class-path"],
-    };
     let mut words = words.iter().copied();
     while let Some(word) = words.next() {
         match word {
             // Code or a module follows, not a file.
             "-c" | "-e" | "-m" if !matches!(base, "sudo" | "pkexec") => return None,
             "-jar" => return words.next(),
-            _ if takes_value.contains(&word) => {
+            _ if takes_value(base, word) => {
                 words.next();
             }
             _ if word.starts_with('-')
