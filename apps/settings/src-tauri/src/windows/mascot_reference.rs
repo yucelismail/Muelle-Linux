@@ -84,7 +84,7 @@ fn picture(bytes: &[u8]) -> Option<Vec<u8>> {
     if width.min(height) < MIN_SIDE {
         return None;
     }
-    crate::png(imagery::decode_frame(bytes, frame, SIDE, MAX_PIXELS)?)
+    super::png(imagery::decode_frame(bytes, frame, SIDE, MAX_PIXELS)?)
 }
 
 /// The icons a page declares, the most detailed first. Drawings (SVG) are left
