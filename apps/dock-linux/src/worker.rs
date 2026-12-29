@@ -23,7 +23,7 @@ use crate::{
     apps::{self, Catalog, Lists},
     first, helper,
     proc::{self, Process},
-    watch::{self, Watches},
+    watch::{self, Event, Watches},
 };
 
 /// More windows than that are not open at once.
@@ -74,6 +74,8 @@ struct Context {
 }
 
 struct Running {
+    /// It is to tell of new watches, and has not yet.
+    scans: bool,
     stop: Arc<AtomicBool>,
     thread: JoinHandle<()>,
 }
@@ -84,6 +86,8 @@ pub struct Worker {
     /// Without it, apps that come and go are not noticed.
     inotify: Option<Arc<OwnedFd>>,
     watches: Arc<Watches>,
+    /// What these say nothing about, but those to come may.
+    doubtful: Vec<Event>,
     scan: bool,
     asks: Vec<(u64, u32)>,
     /// As the dock has them, and as the file has them.
@@ -126,6 +130,7 @@ impl Worker {
             keep,
             inotify: inotify.ok(),
             watches: Arc::default(),
+            doubtful: Vec::new(),
             scan: false,
             asks: Vec::new(),
             saved: lists.clone(),
@@ -144,10 +149,13 @@ impl Worker {
     }
 
     /// Whether apps may have come or gone.
-    pub fn noticed(&self) -> bool {
+    pub fn noticed(&mut self) -> bool {
+        // What the thread watches by now is not known here yet.
+        let reads = self.running.as_ref().is_some_and(|running| running.scans);
+        let doubtful = reads.then_some(&mut self.doubtful);
         self.inotify
             .as_ref()
-            .is_some_and(|fd| self.watches.noticed(fd))
+            .is_some_and(|fd| self.watches.noticed(fd, doubtful))
     }
 
     /// Reads the installed apps, once more if it is just doing so.
@@ -200,7 +208,14 @@ impl Worker {
                     }
                     all.push(news);
                 }
-                Message::Watches(watches) => self.watches = Arc::new(watches),
+                Message::Watches(watches) => {
+                    // Once more, at the end of this one.
+                    self.scan |= watches.concern(&std::mem::take(&mut self.doubtful));
+                    self.watches = Arc::new(watches);
+                    if let Some(running) = &mut self.running {
+                        running.scans = false;
+                    }
+                }
                 Message::Saved(lists) => self.saved = lists,
                 Message::End => {
                     if let Some(running) = self.running.take() {
@@ -240,7 +255,13 @@ impl Worker {
         };
         let thread = thread::Builder::new().name("muelle-worker".into());
         match thread.spawn(move || work.run()) {
-            Ok(thread) => self.running = Some(Running { stop, thread }),
+            Ok(thread) => {
+                self.running = Some(Running {
+                    scans: scan && self.inotify.is_some(),
+                    stop,
+                    thread,
+                });
+            }
             Err(error) => {
                 (self.context.log)(&format!("no thread for apps and settings: {error}"));
                 // With the next work.
@@ -267,7 +288,7 @@ impl Worker {
             }
         }
         if self.keep == Keep::Always && self.lists != self.saved {
-            self.context.save(&self.lists);
+            self.context.save(&self.lists, &AtomicBool::new(false));
         }
     }
 }
@@ -304,7 +325,7 @@ impl Work {
         // The end of the dock saves by itself, and may have newer ones.
         if let Some(lists) = self.save.take()
             && !self.is_stopped()
-            && self.context.save(&lists)
+            && self.context.save(&lists, &self.stop)
         {
             self.send(Message::Saved(lists));
         }
@@ -394,14 +415,21 @@ impl Context {
         Some(lists)
     }
 
-    /// Returns whether the file has these now.
-    fn save(&self, lists: &Lists) -> bool {
-        self.update(|saved| {
+    /// Returns whether the file has these now. Not once it is told to stop: the
+    /// file may already have newer ones, from the end of the dock.
+    fn save(&self, lists: &Lists, stop: &AtomicBool) -> bool {
+        let mut stopped = false;
+        let written = self.update(|saved| {
+            // Nobody else writes meanwhile.
+            stopped = stop.load(Ordering::Relaxed);
+            if stopped {
+                return None;
+            }
             let mut config = saved.unwrap_or_else(|| Config::clone(&self.config));
             lists.put_into(&mut config);
             Some(config)
-        })
-        .is_ok()
+        });
+        written.is_ok() && !stopped
     }
 
     /// Tries once more if someone else is writing or the disk is in trouble.

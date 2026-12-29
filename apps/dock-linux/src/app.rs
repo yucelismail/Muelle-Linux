@@ -21,8 +21,8 @@ use muelle_config::{Appearance, Config, DockPosition, Look};
 use muelle_core::{frame::DockEdge, layout::Metrics, roster::is_group_id};
 use muelle_wayland::{
     Aim, Button, Canvas, Chosen, Click, DragCanvas, DragOver, Drags, Draw, Dropped, Hiding, Item,
-    Key, LabelCanvas, Labels, MenuCanvas, MenuDrawn, MenuLayout, MenuPlace, Menus, Options, Peek,
-    PixelOrder, Placement, Shell, Taken, WindowId, Windows, WithToken,
+    Kept, Key, LabelCanvas, Labels, MenuCanvas, MenuDrawn, MenuLayout, MenuPlace, Menus, Options,
+    Peek, PixelOrder, Placement, Shell, Taken, WindowId, Windows, WithToken,
 };
 use muelle_xdg::{BaseDirs, IconDirs, Locale, applications::Finder};
 
@@ -133,6 +133,7 @@ fn show(event_loop: &mut EventLoop<'static, Shell>, signals: Signals) -> Result<
     let (follows, starter) = (false, Starter::default());
     let live = Rc::new(Live {
         apps: RefCell::new(apps),
+        changes: Cell::default(),
         gallery: Rc::clone(&gallery),
         store: Rc::clone(&store),
         worker: RefCell::new(worker),
@@ -162,6 +163,7 @@ fn show(event_loop: &mut EventLoop<'static, Shell>, signals: Signals) -> Result<
         desktop: Rc::clone(&desktop),
         strings,
         open: None,
+        seen: 0,
         painter: Painter::default(),
     };
     let drags = ItemDrags {
@@ -258,6 +260,8 @@ fn landing(config: &Config) -> Duration {
 /// What is in the docks, and its pictures.
 struct Live {
     apps: RefCell<Apps>,
+    /// How often the apps or their windows may have changed.
+    changes: Cell<u64>,
     gallery: Rc<RefCell<Gallery>>,
     store: Rc<RefCell<Store>>,
     worker: RefCell<Worker>,
@@ -373,6 +377,7 @@ impl Live {
             minimized: window.state.minimized,
         });
         let changed = self.apps.borrow_mut().follow(open);
+        self.changes.set(self.changes.get() + 1);
         let apps = self.apps.borrow();
         let next = |app: &str, after| apps.window_after(app, after);
         let now = Instant::now();
@@ -676,7 +681,7 @@ fn follow_apps(
         event_loop
             .handle()
             .insert_source(source, move |_, _, _| {
-                if live.worker.borrow().noticed() {
+                if live.worker.borrow_mut().noticed() {
                     live.scan_later();
                 }
                 Ok(PostAction::Continue)
@@ -793,6 +798,8 @@ struct AppMenus {
     desktop: Rc<Desktop>,
     strings: Strings,
     open: Option<Opened>,
+    /// `Live::changes` when it was last compared with the apps.
+    seen: u64,
     painter: Painter,
 }
 
@@ -846,6 +853,31 @@ impl Menus for AppMenus {
 
     fn opens_at_once(&self, key: &str) -> bool {
         is_group_id(key)
+    }
+
+    fn keeps(&mut self, key: &str, output: Option<&str>) -> Kept {
+        let changes = self.live.changes.get();
+        if !is_group_id(key) || std::mem::replace(&mut self.seen, changes) == changes {
+            return Kept::Same;
+        }
+        let Some(members) = self.live.apps.borrow().members(key, output) else {
+            return Kept::Gone;
+        };
+        match &mut self.open {
+            Some(Opened::Group(view)) => view.follow(members),
+            Some(Opened::Rows(menu)) => {
+                let shown = menu.rows.iter().filter_map(|row| match &row.action {
+                    MenuAction::Member { app, .. } => Some(app),
+                    _ => None,
+                });
+                if shown.eq(members.iter().map(|member| &member.app)) {
+                    Kept::Same
+                } else {
+                    Kept::Gone
+                }
+            }
+            None => Kept::Same,
+        }
     }
 
     fn draw(&mut self, canvas: MenuCanvas<'_>) -> MenuDrawn {
@@ -1423,6 +1455,7 @@ mod tests {
         let store = Store::new(Vec::new(), ping, label::process::request, log::line);
         Ok(Rc::new(Live {
             apps: RefCell::new(Apps::new(&Config::default(), OsStr::new(""), |_| None)),
+            changes: Cell::default(),
             gallery: Rc::new(RefCell::new(gallery)),
             store: Rc::new(RefCell::new(store)),
             handle: EventLoop::try_new()

@@ -35,7 +35,7 @@ pub use canvas::{AROUND, Area, Canvas, Draw, DrawAway, Item, Lifts, PixelOrder};
 pub use drag::{Aim, DragCanvas, DragOver, Drags, Dropped};
 pub use geometry::{Hiding, Placement};
 pub use label::{LabelCanvas, Labels};
-pub use menu::{Chosen, MenuCanvas, MenuDrawn, MenuLayout, MenuPlace, Menus, Taken};
+pub use menu::{Chosen, Kept, MenuCanvas, MenuDrawn, MenuLayout, MenuPlace, Menus, Taken};
 pub use press::{Button, Click, Key};
 pub use shell::{
     Error, FollowWindows, OnClick, Options, Peek, Peeks, PlacementFor, Shell, WindowsIn,

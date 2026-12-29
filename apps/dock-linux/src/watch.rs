@@ -38,6 +38,9 @@ enum Interest {
 #[derive(Debug, Default)]
 pub struct Watches(HashMap<i32, Vec<Interest>>);
 
+/// The number of the watch, what has happened, and to which name.
+pub type Event = (i32, ReadFlags, Vec<u8>);
+
 pub fn open() -> io::Result<OwnedFd> {
     inotify::init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC)
 }
@@ -96,8 +99,10 @@ fn watch(fd: &OwnedFd, places: &[Place]) -> Watches {
 }
 
 impl Watches {
-    /// Takes what has happened, or the first part of much. Returns whether apps may have changed.
-    pub fn noticed(&self, fd: &OwnedFd) -> bool {
+    /// Takes what has happened, or the first part of much. Returns whether apps
+    /// may have changed. While `renew` is on its way, a folder may matter more
+    /// than these know: what they do not care about goes to `doubtful`.
+    pub fn noticed(&self, fd: &OwnedFd, mut doubtful: Option<&mut Vec<Event>>) -> bool {
         let mut buffer = [MaybeUninit::uninit(); 4096];
         let mut events = Reader::new(fd, &mut buffer);
         let mut noticed = false;
@@ -108,7 +113,15 @@ impl Watches {
             match events.next() {
                 Ok(event) => {
                     let name = event.file_name().map_or(&[][..], |name| name.to_bytes());
-                    noticed |= self.concerns(event.wd(), event.events(), name);
+                    let concerns = self.concerns(event.wd(), event.events(), name);
+                    noticed |= concerns;
+                    if let Some(doubtful) = doubtful.as_deref_mut().filter(|_| !concerns) {
+                        if doubtful.len() < EVENTS {
+                            doubtful.push((event.wd(), event.events(), name.to_vec()));
+                        } else {
+                            noticed = true;
+                        }
+                    }
                 }
                 Err(Errno::INTR) => {}
                 // Nothing more.
@@ -116,6 +129,12 @@ impl Watches {
             }
         }
         noticed
+    }
+
+    /// Whether one of these matters after all.
+    pub fn concern(&self, events: &[Event]) -> bool {
+        let mut events = events.iter();
+        events.any(|(number, flags, name)| self.concerns(*number, *flags, name))
     }
 
     fn concerns(&self, number: i32, flags: ReadFlags, name: &[u8]) -> bool {
@@ -182,26 +201,26 @@ mod tests {
         let fd = open()?;
         let watches = renew(&fd, &scratch.dirs(), &Watches::default());
         assert_eq!(watches.0.len(), 2);
-        assert!(!watches.noticed(&fd));
+        assert!(!watches.noticed(&fd, None));
         fs::write(apps.join("mimeinfo.cache"), "")?;
         fs::write(apps.join("a.desktop.new"), "")?;
-        assert!(!watches.noticed(&fd));
+        assert!(!watches.noticed(&fd, None));
         fs::rename(apps.join("a.desktop.new"), apps.join("a.desktop"))?;
-        assert!(watches.noticed(&fd));
-        assert!(!watches.noticed(&fd), "all was taken");
+        assert!(watches.noticed(&fd, None));
+        assert!(!watches.noticed(&fd, None), "all was taken");
         fs::write(apps.join("a.desktop"), "changed")?;
-        assert!(watches.noticed(&fd));
+        assert!(watches.noticed(&fd, None));
         fs::write(apps.join("wine/b.desktop"), "")?;
-        assert!(watches.noticed(&fd));
+        assert!(watches.noticed(&fd, None));
         fs::remove_file(apps.join("a.desktop"))?;
-        assert!(watches.noticed(&fd));
+        assert!(watches.noticed(&fd, None));
         fs::create_dir(apps.join("more"))?;
-        assert!(watches.noticed(&fd));
+        assert!(watches.noticed(&fd, None));
         // Not yet known in there, then it is.
         let watches = renew(&fd, &scratch.dirs(), &watches);
         assert_eq!(watches.0.len(), 3);
         fs::write(apps.join("more/c.desktop"), "")?;
-        assert!(watches.noticed(&fd));
+        assert!(watches.noticed(&fd, None));
         Ok(())
     }
 
@@ -211,23 +230,23 @@ mod tests {
         let fd = open()?;
         let mut watches = renew(&fd, &scratch.dirs(), &Watches::default());
         fs::write(scratch.0.join("other"), "")?;
-        assert!(!watches.noticed(&fd));
+        assert!(!watches.noticed(&fd, None));
         for folder in ["home", "home/share", "home/share/applications"] {
             fs::create_dir(scratch.0.join(folder))?;
-            assert!(watches.noticed(&fd), "{folder}");
+            assert!(watches.noticed(&fd, None), "{folder}");
             watches = renew(&fd, &scratch.dirs(), &watches);
             assert_eq!(watches.0.len(), 1);
             // The end of the watch before is no news.
-            assert!(!watches.noticed(&fd), "{folder}");
+            assert!(!watches.noticed(&fd, None), "{folder}");
         }
         fs::write(scratch.0.join("home/share/applications/a.desktop"), "")?;
-        assert!(watches.noticed(&fd));
+        assert!(watches.noticed(&fd, None));
         fs::rename(scratch.0.join("home"), scratch.0.join("away"))?;
         fs::remove_dir_all(scratch.0.join("away"))?;
-        assert!(watches.noticed(&fd));
+        assert!(watches.noticed(&fd, None));
         let watches = renew(&fd, &scratch.dirs(), &watches);
         fs::create_dir_all(scratch.0.join("home/share"))?;
-        assert!(watches.noticed(&fd));
+        assert!(watches.noticed(&fd, None));
         Ok(())
     }
 
@@ -240,8 +259,32 @@ mod tests {
         let old = Watches::default();
         let _new = renew(&fd, &scratch.dirs(), &old);
         fs::write(apps.join("a.desktop"), "")?;
-        assert!(old.noticed(&fd));
+        assert!(old.noticed(&fd, None));
         assert!(old.concerns(-1, ReadFlags::QUEUE_OVERFLOW, b""));
+        Ok(())
+    }
+
+    #[test]
+    fn what_comes_to_a_folder_that_matters_more_by_now_is_not_lost() -> TestResult {
+        let scratch = Scratch::new("more")?;
+        let share = scratch.0.join("home/share");
+        fs::create_dir_all(&share)?;
+        let fd = open()?;
+        // Waits for `applications` in there.
+        let old = renew(&fd, &scratch.dirs(), &Watches::default());
+        // The same folder, in which now apps are.
+        std::os::unix::fs::symlink(".", share.join("applications"))?;
+        assert!(old.noticed(&fd, None));
+        let new = renew(&fd, &scratch.dirs(), &old);
+        fs::write(share.join("a.desktop"), "")?;
+        let mut doubtful = Vec::new();
+        assert!(!old.noticed(&fd, Some(&mut doubtful)));
+        assert!(new.concern(&doubtful));
+        // But not everything.
+        fs::write(share.join("other"), "")?;
+        doubtful.clear();
+        assert!(!old.noticed(&fd, Some(&mut doubtful)));
+        assert!(!doubtful.is_empty() && !new.concern(&doubtful));
         Ok(())
     }
 }

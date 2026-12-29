@@ -25,7 +25,7 @@ mod linux {
     };
     use muelle_core::{frame::DockEdge, layout::Metrics};
     use muelle_wayland::{
-        Aim, Chosen, Click, DragCanvas, DragOver, Drags, Dropped, Item, LabelCanvas, Labels,
+        Aim, Chosen, Click, DragCanvas, DragOver, Drags, Dropped, Item, Kept, LabelCanvas, Labels,
         MenuCanvas, MenuDrawn, MenuLayout, MenuPlace, Menus, News, Options, Placement, Shell,
         Taken, WindowId, Windows,
     };
@@ -61,6 +61,10 @@ mod linux {
 
         fn opens_at_once(&self, _: &str) -> bool {
             false
+        }
+
+        fn keeps(&mut self, _: &str, _: Option<&str>) -> Kept {
+            Kept::Same
         }
 
         fn draw(&mut self, _: MenuCanvas<'_>) -> MenuDrawn {

@@ -874,6 +874,50 @@ if wanted groups; then
   sleep 0.5
   expect_idle
 
+  begin "an app of it opens and closes meanwhile, and one is installed and removed"
+  # How often the popup was drawn.
+  popup_drawn() {
+    local surface
+    surface=$(grep -oE 'get_xdg_surface\([^,]*, wl_surface[@#][0-9]+' "$WORK/dock.log" |
+      tail -n 1 | grep -oE '[0-9]+$')
+    grep -cE -- "-> wl_surface[@#]$surface\.attach\(wl_buffer" "$WORK/dock.log" || true
+  }
+  more_drawn() { (($(popup_drawn) > before)); }
+  before=$(popup_drawn)
+  opens open red
+  eventually more_drawn || fail "its dot does not come"
+  sleep 0.3
+  before=$(popup_drawn)
+  tell "close red"
+  eventually more_drawn || fail "its dot does not go"
+  closing
+  [[ $(menu) != none ]] || fail "it has closed: $(why)"
+  app gone '#0ff'
+  closes "its rows have changed"
+  away
+  rests
+  before=$(menus) AT=60
+  over 60
+  left
+  expect $((before + 1)) menus
+  closing
+  rm "$DATA/applications/gone.desktop"
+  closes "its rows have changed"
+
+  begin "a pointer that comes to a row and stays there is on it"
+  : >"$STARTS"
+  away
+  rests
+  open_menu 60
+  closing
+  pointer move $((MX + 60)) $((MY + 17))
+  left
+  closes "a row is chosen"
+  expect red1 front
+  away
+  rests
+  unfold
+
   begin "a click on one of its apps"
   escape
   opens open yellow
@@ -901,7 +945,11 @@ if wanted groups; then
   expect "yellow red gone blue" saved pinned
   [[ $(python3 -c 'import json, sys; print(len(json.load(open(sys.argv[1]))["groups"]))' "$WORK/home/muelle/config.json") == 0 ]] ||
     fail "the group is still in the settings"
-  expect 3 icons_shown
+  away
+  # As wide as with three. What was loaded last says less: one is gone since.
+  dock_width() { grep "dock redrawn" "$LOG" | tail -n 1 | sed -E 's/.*; ([0-9]+)x.*/\1/'; }
+  expect 384 dock_width
+  [[ $KIND == kwin ]] || expect "yellow. red. blue." dock
   ends
 
   begin "beside a dock on a side it is a grid"
