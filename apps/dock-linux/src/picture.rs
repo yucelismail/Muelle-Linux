@@ -239,9 +239,24 @@ impl Picture {
     /// A copy for a smaller place.
     pub fn small(&self, side: usize) -> Self {
         Self {
-            rest: self.rest.clone().scaled(side.max(1)),
+            rest: self.level_for(side as f32).clone().scaled(side.max(1)),
             grown: Vec::new(),
         }
+    }
+
+    /// The smallest one that need not be enlarged, or else the largest.
+    fn level_for(&self, side: f32) -> &Level {
+        let enough = |level: &&Level| level.side as f32 >= side - 1e-3;
+        Some(&self.rest)
+            .filter(enough)
+            .or_else(|| self.grown.iter().find(enough))
+            .or(self.grown.last())
+            .unwrap_or(&self.rest)
+    }
+
+    /// The side of what this would be drawn from in this size.
+    pub fn side_for(&self, side: usize) -> usize {
+        self.level_for(side as f32).side
     }
 
     /// Whether it was made for these two sizes.
@@ -262,12 +277,7 @@ impl Picture {
         if side <= 0.0 || target.width == 0 {
             return;
         }
-        let enough = |level: &&Level| level.side as f32 >= side - 1e-3;
-        let level = Some(&self.rest)
-            .filter(enough)
-            .or_else(|| self.grown.iter().find(enough))
-            .or(self.grown.last())
-            .unwrap_or(&self.rest);
+        let level = self.level_for(side);
         let columns = Steps::new(level, x, side, target.width);
         let rows = Steps::new(level, y, side, target.pixels.len() / 4 / target.width);
         let lines = target.pixels.as_chunks_mut::<4>().0;

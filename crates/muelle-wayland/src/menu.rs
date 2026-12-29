@@ -1188,7 +1188,8 @@ impl Shell {
             return self.close_menu("the dock hides");
         }
         let next = self.next_spot(index, &menu.key);
-        let catches = menu.catches.as_ref();
+        // An app that is dragged is let go on the popup, wherever that is.
+        let catches = menu.catches.as_ref().filter(|_| !menu.is_lent());
         if next != Some(menu.spot) {
             self.close_menu("its icon has moved");
         } else if catches

@@ -1005,6 +1005,12 @@ impl Shell {
                 self.log("drag ended: the dock has changed");
                 continue;
             }
+            // It may be there as before, but only as one that was open last.
+            let takes = drag.out_of.is_some() || self.options.drags.takes(&drag.key);
+            if !takes && !matches!(drag.phase, Phase::Back(..)) {
+                self.cancel_drag(index, "nothing can become of it any more");
+                continue;
+            }
             if drag.phase != Phase::Dropped {
                 continue;
             }

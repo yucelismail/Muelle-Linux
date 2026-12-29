@@ -33,7 +33,7 @@ const BEFORE: u32 = 24;
 const AFTER: u32 = 24;
 /// The same where rows have icons, which are this large and this far away.
 const BEFORE_ICON: u32 = 32;
-const ICON: f32 = 16.0;
+pub const ICON: f32 = 16.0;
 const TO_ICON: f32 = 9.0;
 const WIDTH: std::ops::RangeInclusive<u32> = 180..=346;
 /// The shadow is that of a menu without a frame of Windows.
@@ -44,7 +44,7 @@ const FORM: Form = Form {
 };
 /// Between an icon and its menu: that of the labels. Or from the bar, as long as
 /// that is larger: where windows may not be, KWin cuts a menu.
-const GAP: u32 = 8;
+pub const GAP: u32 = 8;
 /// Room for it: beside the menu, above and below.
 const SHADOW: (u32, u32, u32) = (18, 13, 23);
 const ROW_CORNER: f32 = 5.0;
@@ -232,6 +232,24 @@ impl AppMenu {
         self.layout()
     }
 
+    /// As it is, or without the rows for which there is no room.
+    pub fn within(&mut self, height: u32) -> MenuLayout {
+        if self.layout.size.1 <= height {
+            return self.layout();
+        }
+        self.fit(height);
+        // No higher than what is left.
+        self.fit(places(&self.rows, PAD).1 + PAD)
+    }
+
+    /// The apps of a group, also those that have no room.
+    pub fn members(&self) -> impl Iterator<Item = &Arc<str>> {
+        self.all.iter().filter_map(|row| match &row.action {
+            MenuAction::Member { app, .. } => Some(app),
+            _ => None,
+        })
+    }
+
     pub fn layout(&self) -> MenuLayout {
         self.layout.clone()
     }
@@ -322,7 +340,7 @@ impl AppMenu {
 }
 
 /// About how wide a name will be, in logical pixels; rather more than less.
-pub fn guessed(name: &str) -> u32 {
+fn guessed(name: &str) -> u32 {
     let of = |letter: char| match letter {
         'i' | 'j' | 'l' | 'I' | ' ' | '.' | ',' | ':' | ';' | '\'' | '|' | '!' => 4,
         'f' | 'r' | 't' | '-' | '(' | ')' | '[' | ']' | '/' => 6,
@@ -557,6 +575,31 @@ mod tests {
         };
         assert_eq!(lines(rows(unmatched, Vec::new())), 0);
         assert_eq!(lines(rows(unmatched, windows(1))), 1);
+    }
+
+    #[test]
+    fn a_group_with_many_apps_begins_as_high_as_there_is_room() {
+        let member = |index: usize| MenuAction::Member {
+            app: format!("{index}.desktop").into(),
+            name: format!("App {index}").into(),
+            icon: None,
+        };
+        let rows = group_rows((0..40).map(member).collect());
+        let mut menu = AppMenu::new(rows, &Strings::of("en"), 1.0, |_| None);
+        let whole = menu.layout();
+        assert_eq!(menu.within(whole.size.1), whole);
+        let less = menu.within(600);
+        assert!(less.size.1 <= 600 && less.size.1 > 600 - ROW);
+        assert_eq!(less.rows.first(), Some(&(PAD..PAD + ROW)));
+        assert_eq!(less.rows.last().map(|row| row.end + PAD), Some(less.size.1));
+        // The end of the group is still there, and the others are known.
+        assert_eq!(
+            menu.rows.last().map(|row| &row.action),
+            Some(&MenuAction::Ungroup)
+        );
+        assert_eq!(menu.members().count(), 40);
+        // And as the compositor then says it.
+        assert_eq!(menu.fit(less.size.1), less);
     }
 
     #[test]

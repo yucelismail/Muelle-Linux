@@ -257,9 +257,14 @@ impl Gallery {
         }
     }
 
-    /// In any size.
-    pub fn any(&self, icon: &str) -> Option<&Picture> {
-        self.sets.iter().rev().find_map(|set| set.picture(icon))
+    /// The one that looks best with this side, of all that are there: no docks
+    /// need to have that size.
+    pub fn nearest(&self, icon: &str, side: usize) -> Option<&Picture> {
+        let pictures = self.sets.iter().rev().filter_map(|set| set.picture(icon));
+        pictures.min_by_key(|picture| {
+            let from = picture.side_for(side);
+            (from < side, from.abs_diff(side))
+        })
     }
 
     /// Takes what the thread has brought. Returns whether the docks have to be

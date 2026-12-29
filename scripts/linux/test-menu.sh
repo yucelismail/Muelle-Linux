@@ -814,6 +814,22 @@ fi
 if wanted groups; then
   X=$((W / 2 - 30))
   GROUP='{"id": "muelle:group:1", "apps": ["red.desktop", "gone.desktop", "blue.desktop"]}'
+  begin "a group with more apps than have room is above the dock, and stays"
+  for ((number = 0; number < 40; number++)); do
+    printf '%s\n' '[Desktop Entry]' Type=Application "Name=Many $number" Exec=true \
+      >"$DATA/applications/many$number.desktop"
+  done
+  many=$(python3 -c 'print(", ".join(f"\"many{n}.desktop\"" for n in range(40)))')
+  start "{\"pinned\": [\"yellow.desktop\", \"muelle:group:2\"], \"groups\": [{\"id\": \"muelle:group:2\", \"apps\": [$many]}], \"showRecents\": false}"
+  open_menu 60
+  # An icon that has grown is no higher than this.
+  ((MY >= 0 && MY + MH <= H - 60 && MH > H / 2)) || fail "it is at $MY, and $MH high"
+  sleep 0.5
+  [[ $(menu) != none ]] || fail "it has closed: $(why)"
+  escape
+  rm "$DATA"/applications/many*.desktop
+  ends
+
   start "{\"pinned\": [\"yellow.desktop\", \"muelle:group:1\"], \"groups\": [$GROUP], \"showRecents\": false}"
 
   begin "a row of a group starts its app"

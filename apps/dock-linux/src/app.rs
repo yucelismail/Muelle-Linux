@@ -838,8 +838,15 @@ impl Menus for AppMenus {
         store.set_titles(scale, titles.collect());
         store.start_next();
         let text = |name: &str| store.text(name, scale);
-        let menu = AppMenu::new(rows, &self.strings, scale as f32 / 120.0, text);
-        let layout = menu.layout();
+        let mut menu = AppMenu::new(rows, &self.strings, scale as f32 / 120.0, text);
+        // The compositor would first move it over the dock, and only then have
+        // it shorter.
+        let gap = if place.edge.is_vertical() {
+            0
+        } else {
+            menu::GAP
+        };
+        let layout = menu.within(place.room.1.saturating_sub(gap));
         self.open = Some(Opened::Rows(menu));
         Some(layout)
     }
@@ -866,11 +873,7 @@ impl Menus for AppMenus {
         match &mut self.open {
             Some(Opened::Group(view)) => view.follow(members),
             Some(Opened::Rows(menu)) => {
-                let shown = menu.rows.iter().filter_map(|row| match &row.action {
-                    MenuAction::Member { app, .. } => Some(app),
-                    _ => None,
-                });
-                if shown.eq(members.iter().map(|member| &member.app)) {
+                if menu.members().eq(members.iter().map(|member| &member.app)) {
                     Kept::Same
                 } else {
                     Kept::Gone
@@ -909,12 +912,13 @@ impl Menus for AppMenus {
                     order: order(canvas.order),
                 };
                 let corner = view.corner(canvas.scale);
+                let side = view.icon_side(canvas.scale);
                 let moves = view.draw(
                     &mut self.painter,
                     canvas,
                     &colors,
                     |name| store.text(name, scale),
-                    |icon| gallery.any(icon),
+                    |icon| gallery.nearest(icon, side),
                 );
                 return MenuDrawn {
                     columns: view.layout().columns,
@@ -932,13 +936,14 @@ impl Menus for AppMenus {
             scale: scale as f32 / 120.0,
             order: order(canvas.order),
         };
+        let side = (menu::ICON * canvas.scale).round() as usize;
         menu.draw(
             &mut self.painter,
             &mut canvas,
             &self.strings,
             &colors,
             |name| store.text(name, scale),
-            |icon| gallery.any(icon),
+            |icon| gallery.nearest(icon, side),
         );
         let corner = menu::corner(canvas.scale);
         MenuDrawn {

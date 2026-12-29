@@ -58,6 +58,13 @@ is_untouched() {
   sleep 0.3
   [[ $(stat -c %y "$CONFIG") == "$stat_of_config" ]]
 }
+# How many layers the dock has.
+layers() {
+  local made gone
+  made=$(grep -c -- '-> zwlr_layer_shell_v1[@#][0-9]*\.get_layer_surface' "$WORK/dock.log")
+  gone=$(grep -c -- '-> zwlr_layer_surface_v1[@#][0-9]*\.destroy' "$WORK/dock.log")
+  echo $((made - gone))
+}
 drags() { grep -c 'drag started' "$LOG" || true; }
 ended() { sed -n 's/.*drag ended: //p' "$LOG" | tail -n 1; }
 
@@ -403,6 +410,7 @@ groups() {
 
 # With windows, in Sway.
 windows_change() {
+  gone_from_hand() { [[ $(ended) == @(nothing can become*|the dock has changed) ]]; }
   begin "$1: an app that opens ends it, one more window does not"
   start
   hold "$(x_of 1)" $Y $((W / 2 + 100)) $Y
@@ -414,6 +422,19 @@ windows_change() {
   drop
   equals "red yellow blue" pinned || fail "the order is another one"
   shows "red. yellow blue | green."
+
+  begin "$1: an open app that closes is let go, also if it stays as a recent one"
+  stop_dock
+  start_dock '{"pinned": ["red.desktop", "yellow.desktop"], "showRecents": true}'
+  expect 4 eval 'dock | wc -w'
+  quiet_for 0.8
+  # Red, yellow, the line, and green.
+  hold $((W / 2 + 66)) $Y $((W / 2 + 60)) $((Y - 30))
+  tell "close green"
+  eventually gone_from_hand || fail "it has ended: $(ended)"
+  drop
+  equals "red yellow" pinned || fail "the order is another one"
+  tell "open green"
 
   begin "$1: an open app moves among the open ones"
   tell "open yellow" "open blue"
@@ -637,6 +658,21 @@ walk(json.load(sys.stdin))'
     ipc output "$FIRST" mode "${W}x$H" scale 1 >/dev/null
     words="${BESIDE:+on a layer of its own}"
     words=${words:-on the dock}
+    if [[ -n $BESIDE ]]; then
+      begin "$words: that is gone once the drag is over"
+      rm -f "$WORK/dock.log"
+      DOCK_ENV+=(WAYLAND_DEBUG=client)
+      start
+      hold "$(x_of 0)" $Y $((W / 2 + 100)) $Y $((W / 2 + 100)) $((H - 400))
+      expect 2 layers
+      # Without a motion after that, which would have the dock look again.
+      pointer release
+      expect "let go away from the dock" ended
+      expect 1 layers
+      away
+      stop_dock
+      DOCK_ENV=(MUELLE_BESIDE=1)
+    fi
     windows_change "$words"
     in_between "$words"
     groups "$words"
@@ -751,6 +787,36 @@ walk(json.load(sys.stdin))'
     drop
     expect "blue red yellow" pinned
     stop_dock
+
+    begin "$words: another dock changes its size while an app is dragged out of a group"
+    ipc create_output >/dev/null
+    expect 2 eval 'outputs | wc -w'
+    TWO=$(outputs | tr ' ' '\n' | grep -vx "$ONE")
+    ipc output "$ONE" position 0 0 >/dev/null
+    ipc output "$TWO" position 1280 0 >/dev/null
+    ipc output "$TWO" mode 1280x720 >/dev/null
+    pointer size 2560 720
+    ipc focus output "$TWO" >/dev/null
+    stat_of_config=''
+    start_dock '{"pinned": ["yellow.desktop", "muelle:group:1"], "groups": [{"id": "muelle:group:1", "apps": ["red.desktop", "blue.desktop"]}], "showRecents": false, "magnification": false, "dockAllDisplays": true, "dockApps": "display"}'
+    expect 2 shown
+    # One that has just come is on no output yet, and so in both docks.
+    tell "open other"
+    quiet_for 0.8
+    take 2 $((W / 2)) $((H - 400))
+    before=$(grep -c 'dock redrawn' "$LOG" || true)
+    tell "close other"
+    other_redrawn() { (($(grep -c 'dock redrawn' "$LOG") > before)); }
+    eventually other_redrawn || fail "no dock has changed"
+    sleep 0.3
+    [[ -z $(ended) ]] || fail "the drag has ended: $(ended)"
+    pointer move $((W / 2 - 60)) $Y
+    drop
+    expect "red yellow blue" pinned
+    stop_dock
+    remove_output "$TWO"
+    expect 1 eval 'outputs | wc -w'
+    pointer size $W $H
 
     # The popup, and what folds up, are on the dock of that output.
     for what in "an app is dragged out of a group" "a group folds up"; do
