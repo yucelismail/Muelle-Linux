@@ -13,10 +13,10 @@ and build it with us.**
 
 ## Where we are
 
-**You cannot use it as your dock yet.** It shows your pinned and open apps, and
-a click starts one, brings it to the front or minimizes it, but there are no
-menus, and nothing can be pinned with the mouse. There is no package and no
-release date.
+**It is not ready to be your dock yet.** You can start, switch, pin and group
+apps with the mouse, but there is no Settings app: all else is changed in a
+file. It does not start by itself when you sign in, and Plasma's own panel stays
+where it is. There is no package and no release date.
 
 What works today:
 
@@ -25,9 +25,15 @@ What works today:
 - the four glass materials, with blur where the compositor offers it;
 - light and dark, high contrast and the icon theme, followed live;
 - the icons of your pinned and open apps, from your icon theme, with a dot for
-  those that are open;
-- a click to start an app or switch to it, and the middle button for one more
-  window;
+  those that are open, on every display or only on the one where the app is
+  (`dockApps`);
+- a click to start an app, switch to it or, in KDE, minimize it, and the middle
+  button for one more window;
+- a menu on the right button, with the windows of the app, a new window, "Keep in
+  Dock" and "Quit";
+- dragging, to move an app, to pin an open one, and to make a group by dropping
+  one app on another; a click unfolds the group;
+- apps that are installed or removed come and go without a new start;
 - icons that grow smoothly under the pointer, with the name of the app above;
 - a dock that hides, and comes when the pointer rests at the edge (`autoHide`),
   or only while a window is where the dock is (`smartHide`, as a new dock does);
@@ -36,8 +42,9 @@ What works today:
 - no CPU use and no wake-ups while nothing happens.
 
 We test it in a headless Sway on every change, and have tried it by hand in a
-real session of KDE Plasma 6.6, on one laptop with one display. Hyprland has
-seen parts of it. Everything else is waiting for you.
+real session of KDE Plasma 6.6, on one laptop, with one display and with two.
+Hyprland has only run inside of another session so far. Everything else is
+waiting for you.
 
 ## Where we are going
 
@@ -45,9 +52,9 @@ seen parts of it. Everything else is waiting for you.
 | --- | --- | --- |
 | Foundations | Shared code that builds and is tested on both systems | Done |
 | The dock you see | Glass, theme, magnification, icons, labels | Done; a comparison with the Windows dock is left |
-| Live apps | Start, switch and minimize apps; running dots; pins | Open apps and their dots are there, and a click starts an app, switches to it or minimizes it; in KDE and Hyprland its menu has its windows, pins it and quits it |
-| Living on your desktop | Auto-hide, on each display only its own open apps, start at sign-in, a safe way back | The dock can hide, always or only when a window needs the room |
-| Beta | Menus, drag and drop, Settings, packages | Planned |
+| Live apps | Start, switch and minimize apps; running dots; menus, pins and groups | Built; a full working day in KDE is the last test |
+| Living on your desktop | Auto-hide, on each display only its own open apps, start at sign-in, a safe way back | The dock can hide, and each display can have its own apps; the rest is next |
+| Beta | Settings, files dropped on apps, the Trash, packages | Planned |
 | After the beta | Menu bar, window previews, search, widgets, more desktops | Planned |
 
 KDE Plasma 6 on Wayland comes first, then Hyprland, Sway, niri, COSMIC and
@@ -67,8 +74,8 @@ You do not have to write Rust.
   desktop.
 - **Tell us about your setup.** Several displays, unusual scales, less common
   desktops and icon themes are what we lack most.
-- **Write code.** The next big piece is the menu of an app: to close it, and
-  to pin it.
+- **Write code.** Next is the life on your desktop: the start at sign-in, one
+  dock at a time, and Plasma's panel, which gives way and always comes back.
 - **Know GNOME Shell extensions, packaging or accessibility?** We will need you,
   and early advice saves us from mistakes.
 - **Question the plan.** If you know a better way, say so.
@@ -93,8 +100,9 @@ installed. For others, stop it, put their desktop file names in
 { "pinned": ["org.kde.dolphin.desktop", "firefox.desktop"] }
 ```
 
-The names are those of the files in `/usr/share/applications`. Press Ctrl+C in
-the terminal to stop.
+The names are those of the files in `/usr/share/applications`. You can also open
+an app and drag it among the pinned ones, or choose "Keep in Dock" in its menu.
+Press Ctrl+C in the terminal to stop.
 
 ## Report a problem
 
@@ -128,9 +136,9 @@ cargo test -p muelle-linux -p muelle-wayland -p muelle-desktop -p muelle-xdg
 ```
 
 The CI checks the shared crates too, and runs the `scripts/linux/test-*.sh`,
-which look at the dock on a screen of their own. It has no KWin: run
-`test-minimize.sh`, `test-effect.sh`, `test-menu.sh`, and those that take `kwin` as their
-argument, yourself if you change what they test.
+which look at the dock on a screen of their own. It has no KWin: if you change
+what they test, run `test-minimize.sh` and `test-effect.sh` yourself, and those
+that take `kwin` as their argument, such as `test-menu.sh kwin`.
 
 [CONTRIBUTING.md](CONTRIBUTING.md) has the rest. A first contribution does not
 have to be perfect; we will finish it together.
