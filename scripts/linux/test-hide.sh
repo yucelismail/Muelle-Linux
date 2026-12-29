@@ -213,6 +213,7 @@ if [[ $KIND == kwin ]]; then
     begin "smart: it starts away under a window"
     start "$(smart)"
     stays_away
+    [[ $(input times) == 0 ]] || fail "it was there for $(input times) ms"
     ends
     begin "smart: another program's panel is counted in"
     panel

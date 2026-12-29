@@ -246,8 +246,11 @@ impl Windows {
 
     /// Whether windows are where a dock is, see `cover::covers`. `place` is
     /// that of the output and of the bar.
-    pub(crate) fn cover(&self, place: Option<(Spot, Spot)>, was: bool) -> bool {
-        cover::covers(self.model.front(), self.model.shown(), place, was)
+    pub(crate) fn cover(&self, place: Option<(Spot, Spot)>) -> Option<bool> {
+        if !self.model.is_listed() {
+            return None;
+        }
+        cover::covers(self.model.front(), self.model.shown(), place)
     }
 
     /// Whether it is known at all which windows there are.
@@ -269,13 +272,19 @@ fn names(place: &Place, outputs: &OutputState) -> Vec<String> {
         Place::Frame(spot) => outputs.info(output).is_some_and(|info| {
             info.logical_position
                 .zip(info.logical_size)
-                .is_some_and(|area| holds(area, spot.middle()))
+                .is_some_and(|area| has(area, *spot))
         }),
     };
     let there = outputs.outputs().filter(on);
     there
         .filter_map(|output| outputs.info(&output)?.name)
         .collect()
+}
+
+/// Whether a window there is on the output with this corner and size. One
+/// without a size is on none yet.
+fn has(output: ((i32, i32), (i32, i32)), spot: Spot) -> bool {
+    spot.is_known() && holds(output, spot.middle())
 }
 
 /// Whether the point is in the area with this corner and size.
@@ -319,6 +328,25 @@ impl Dispatch2<WlCallback, Shell> for Listing {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_without_a_size_is_on_no_output() {
+        let output = ((0, 0), (1920, 1080));
+        let at = |width, height| {
+            let (x, y) = (0, 0);
+            has(
+                output,
+                Spot {
+                    x,
+                    y,
+                    width,
+                    height,
+                },
+            )
+        };
+        assert!(at(1, 1) && at(640, 480));
+        assert!(!at(0, 0) && !at(640, 0) && !at(0, 480));
+    }
 
     #[test]
     fn outputs_share_an_edge_without_sharing_points() {

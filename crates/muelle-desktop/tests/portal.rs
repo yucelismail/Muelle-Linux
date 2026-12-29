@@ -5,7 +5,9 @@
 
 use std::{
     env, fs,
-    io::{BufRead, BufReader, Lines, Write},
+    io::{self, BufRead, BufReader, Lines, Read, Write},
+    net::Shutdown,
+    os::unix::net::{UnixListener, UnixStream},
     path::{Path, PathBuf},
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
     sync::mpsc::{self, Receiver},
@@ -565,5 +567,57 @@ fn the_thread_ends_without_a_bus() -> TestResult {
     let nowhere = env::temp_dir().join("muelle-no-such-bus");
     let watcher = watch_at(&format!("unix:path={}", nowhere.display()))?;
     assert!(watcher.ended());
+    Ok(())
+}
+
+/// Hands on what the watcher sends to the bus. `pause` runs before the second
+/// rule goes on: by then the bus tells of a portal that ends.
+fn hand_on(
+    mut from: UnixStream,
+    mut to: UnixStream,
+    mut pause: Option<impl FnOnce()>,
+) -> io::Result<()> {
+    const RULE: &[u8] = b"AddMatch";
+    let mut sent = Vec::new();
+    let mut part = [0; 4096];
+    loop {
+        let count = from.read(&mut part)?;
+        if count == 0 {
+            return to.shutdown(Shutdown::Write);
+        }
+        sent.extend_from_slice(&part[..count]);
+        let rules = sent.windows(RULE.len()).filter(|text| *text == RULE);
+        if rules.count() > 1
+            && let Some(pause) = pause.take()
+        {
+            pause();
+        }
+        to.write_all(&part[..count])?;
+    }
+}
+
+#[test]
+fn a_portal_that_ends_before_the_first_reading_is_told() -> TestResult {
+    let bus = TestBus::start("early")?;
+    let portal = bus.portal()?;
+    let between = bus.folder.join("between");
+    let listener = UnixListener::bind(&between)?;
+    let watcher = watch_at(&format!("unix:path={}", between.display()))?;
+    let (client, _) = listener.accept()?;
+    let server = UnixStream::connect(bus.folder.join("bus"))?;
+    let (mut answers, mut back) = (server.try_clone()?, client.try_clone()?);
+    thread::spawn(move || io::copy(&mut answers, &mut back));
+    let pause = move || {
+        let _ = portal.quit();
+        // The bus notices by itself.
+        thread::sleep(SHORT);
+    };
+    thread::spawn(move || hand_on(client, server, Some(pause)));
+    watcher.unread.recv_timeout(LONG)?;
+    assert!(watcher.line()?.ends_with("the portal has ended"));
+    assert!(watcher.idle(), "it is told once");
+    // The next one is read as ever.
+    let _portal = bus.portal()?;
+    watcher.next()?;
     Ok(())
 }

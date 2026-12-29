@@ -267,6 +267,9 @@ pub(crate) fn forced(variable: &str) -> bool {
     cfg!(any(debug_assertions, feature = "frame-times")) && std::env::var_os(variable).is_some()
 }
 
+/// How long a dock waits for its size at most. It then takes the last one.
+const SIZING: Duration = Duration::from_secs(1);
+
 /// How far a dock is. Only the compositor knows how long the edge is without
 /// what other panels take, so it is asked first.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -276,8 +279,10 @@ enum Phase {
     /// A size is requested. Until the compositor has come to this
     /// `wl_display.sync`, sent just before the request, it answers older ones.
     Requested(ObjectId),
-    /// The next answer is the one to the request.
-    Sizing,
+    /// The next answer is the one to the request. Until then: a compositor
+    /// that gives the dock another size than it wants, and had given it that
+    /// before, may see nothing to tell.
+    Sizing(Instant),
     Ready,
 }
 
@@ -387,6 +392,9 @@ pub(crate) struct Dock {
     pub name: Option<String>,
     /// The output, with its logical size, whose edge was last measured.
     measured: Option<(WlOutput, (i32, i32))>,
+    /// That output is gone, and what is known of its edge says nothing about
+    /// the next one.
+    gone: bool,
     /// Measures the edge again while the dock stays as it is.
     probe: Option<LayerSurface>,
     /// Where the compositor needs it to find the icons.
@@ -1162,9 +1170,15 @@ impl Shell {
     fn hide_dock(&mut self, index: usize) {
         let now = Instant::now();
         let filled = self.is_filled(index);
-        let covered = self.docks[index].hide.is_smart() && self.is_covered(index);
+        let smart = self.docks[index].hide.is_smart();
+        let covered = smart.then(|| self.is_covered(index)).flatten();
         let dock = &mut self.docks[index];
-        dock.hide.cover(now, covered);
+        match covered {
+            Some(covered) => dock.hide.cover(now, covered),
+            // Some compositors choose the output only for one that is there.
+            None if dock.drawn.is_some() => dock.hide.doubt(now),
+            None => {}
+        }
         let kept = dock.is_kept();
         let rest = dock.hide.decide(now, kept, filled);
         if dock.drawn.is_none() {
@@ -1213,10 +1227,9 @@ impl Shell {
         })
     }
 
-    /// Whether windows are where the dock is at rest.
-    fn is_covered(&self, index: usize) -> bool {
-        let dock = &self.docks[index];
-        self.windows.cover(self.place(dock), dock.hide.is_covered())
+    /// Whether windows are where the dock is at rest, if that can be said.
+    fn is_covered(&self, index: usize) -> Option<bool> {
+        self.windows.cover(self.place(&self.docks[index]))
     }
 
     /// Where the output of the dock is, and the bar at rest. `None` until the
@@ -1224,8 +1237,10 @@ impl Shell {
     fn place(&self, dock: &Dock) -> Option<(Spot, Spot)> {
         let (output, size) = dock.measured.as_ref()?;
         let info = self.output_state.info(output)?;
+        let elsewhere = dock.outputs.first().is_some_and(|on| on != output);
         if dock.probe.is_some()
-            || dock.outputs.first() != Some(output)
+            || dock.phase == Phase::Probing
+            || elsewhere
             || info.logical_size != Some(*size)
         {
             return None;
@@ -1267,10 +1282,16 @@ impl Shell {
         }
     }
 
-    /// Wakes up for the next dock that comes or goes, and for a menu that folds
-    /// up without being asked for frames.
+    /// Wakes up for the next dock that comes or goes or gets no size, and for a
+    /// menu that folds up without being asked for frames.
     fn wake_for_docks(&mut self) {
-        let docks = self.docks.iter().filter_map(|dock| dock.hide.next());
+        let docks = self.docks.iter().flat_map(|dock| {
+            let size = match dock.phase {
+                Phase::Sizing(until) => Some(until),
+                _ => None,
+            };
+            [dock.hide.next(), size].into_iter().flatten()
+        });
         let fold = self.fold.as_ref().and_then(Fold::ends);
         let next = docks.chain(fold).min();
         if next == self.wake.as_ref().map(|&(at, _)| at) {
@@ -1415,23 +1436,23 @@ impl Shell {
                 let known = self.output_state.info(&output).is_some();
                 let has_dock = |dock: &Dock| dock.output.as_ref() == Some(&output);
                 if known && !self.docks.iter().any(has_dock) {
-                    let name = self.output_name(Some(&output));
-                    self.add(Some(output), name);
+                    self.add(Some(output.clone()), Some(&output));
                 }
             }
         } else if self.docks.is_empty() && !outputs.is_empty() {
             // With several the compositor tells its choice only once there is
             // something on the surface.
-            let name = match &outputs[..] {
-                [only] => self.output_name(Some(only)),
+            let on = match &outputs[..] {
+                [only] => Some(only),
                 _ => None,
             };
-            self.add(None, name);
+            self.add(None, on);
         }
     }
 
-    /// `name` is that of the output the dock will be on, if known.
-    fn add(&mut self, output: Option<WlOutput>, name: Option<String>) {
+    /// `output` is the one it is for, `on` the one that it will be on, if known.
+    fn add(&mut self, output: Option<WlOutput>, on: Option<&WlOutput>) {
+        let (name, measured) = (self.output_name(on), self.with_size(on));
         let placement = self.placement(name.as_deref());
         // With fractional scales the compositor tells it before the first
         // drawing; the others only once the surface is on an output.
@@ -1481,7 +1502,8 @@ impl Shell {
             effect: None,
             fractional,
             layer,
-            measured: self.with_size(output.as_ref()),
+            measured,
+            gone: false,
             outputs: Outputs(output.iter().cloned().collect()),
             output,
             name,
@@ -1716,6 +1738,9 @@ impl Shell {
     /// Called once all events at hand have been read: a change of the output's
     /// scale changes all of them, and is to be drawn once.
     fn settle(&mut self) {
+        if self.stopping {
+            return;
+        }
         if let Some(news) = self.windows.take_news(&self.output_state) {
             // Not for each new title.
             let shown = [&news.opened, &news.closed, &news.changed];
@@ -1748,6 +1773,7 @@ impl Shell {
             }
         }
         self.name_docks();
+        self.size_docks();
         self.hide_docks();
         // After that: a dock that comes or goes anyway is no longer as it was.
         for peek in (self.options.peeks)() {
@@ -1767,8 +1793,8 @@ impl Shell {
             if on.is_some() && self.docks[index].measured != on {
                 // Not known before the surface was on an output that the
                 // compositor chose; the first answer was for that one.
-                let changed = self.docks[index].measured.is_some();
                 let dock = &mut self.docks[index];
+                let changed = std::mem::take(&mut dock.gone) || dock.measured.is_some();
                 if let (Some(anchor), Some((output, _))) = (&dock.anchor, &on)
                     && !anchor.is_on(output)
                 {
@@ -1845,6 +1871,10 @@ impl Shell {
         // A pointer may be on another place of a dock that has just changed.
         let now = Instant::now();
         for dock in &mut self.docks {
+            if dock.drawn.is_some() {
+                // Also one that has just been drawn: nothing more may happen.
+                dock.hide.doubt(now);
+            }
             dock.hide.watch(now, dock.is_kept());
         }
         self.wake_for_docks();
@@ -1955,6 +1985,9 @@ impl Shell {
         }
         let placement = self.placement(self.docks[index].name.as_deref());
         let dock = &mut self.docks[index];
+        if dock.placement.hide != placement.hide {
+            dock.hide.change(placement.hide);
+        }
         dock.placement = Placement {
             edge: dock.placement.edge,
             ..placement
@@ -2024,7 +2057,21 @@ impl Shell {
             dock.phase = Phase::Ready;
             dock.due = true;
         } else {
-            dock.phase = Phase::Sizing;
+            dock.phase = Phase::Sizing(Instant::now() + SIZING);
+        }
+    }
+
+    /// Docks that got no answer take the size they have.
+    fn size_docks(&mut self) {
+        let now = Instant::now();
+        for dock in &mut self.docks {
+            if matches!(dock.phase, Phase::Sizing(until) if now >= until) {
+                if dock.size.0 == 0 || dock.size.1 == 0 {
+                    dock.size = dock.geometry.size;
+                }
+                dock.phase = Phase::Ready;
+                dock.due = true;
+            }
         }
     }
 
@@ -2705,6 +2752,10 @@ impl OutputHandler for Shell {
             .retain(|dock| dock.output.as_ref() != Some(&output));
         for dock in &mut self.docks {
             dock.outputs.leave(&output);
+            // Nothing may be asked for on it any more.
+            if dock.measured.take_if(|(on, _)| *on == output).is_some() {
+                dock.gone = true;
+            }
         }
         self.icons_due = true;
         self.outputs_changed(Some(&output));

@@ -105,6 +105,8 @@ mod linux {
         // Only the reason to end, and only once.
         assert_eq!(errors.lines().count(), 1, "{errors}");
         assert!(errors.starts_with(&format!("muelle: {NO_COMPOSITOR}")));
+        // Nor are there settings of a dock that nobody has seen.
+        assert!(!folder.0.join("muelle/config.json").exists());
         Ok(())
     }
 

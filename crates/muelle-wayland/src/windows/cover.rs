@@ -18,6 +18,12 @@ impl Spot {
         )
     }
 
+    /// It has a size: some compositors tell the place of a new window before
+    /// that.
+    pub const fn is_known(self) -> bool {
+        self.width > 0 && self.height > 0
+    }
+
     /// Whether the two have any place in common.
     fn meets(self, other: Self) -> bool {
         let along = |from: i32, length: i32, other: i32, others: i32| {
@@ -44,23 +50,22 @@ pub(crate) enum Front {
 }
 
 /// Whether the dock at `bar` on `output` is to stay away. `shown` are the
-/// windows that can be seen, `was` is the last answer. Without a place, one
-/// that needs it stays as it was.
+/// windows that can be seen. `None` where that cannot be said: a dock then
+/// stays as it was.
 pub(crate) fn covers(
     front: Front,
     shown: impl IntoIterator<Item = Spot>,
     place: Option<(Spot, Spot)>,
-    was: bool,
-) -> bool {
-    match (front, place) {
+) -> Option<bool> {
+    Some(match (front, place) {
         // Sway and Hyprland do not tell places. A dock that keeps nothing free
         // would lie on their tiled windows, on every output.
         (Front::App(None), _) => true,
-        (Front::Other, _) | (_, None) => was,
+        (Front::Other, _) | (_, None) => return None,
         // On another output the user works there.
         (Front::App(Some(spot)), Some((output, bar))) => !spot.meets(output) || spot.meets(bar),
         (Front::Desktop, Some((_, bar))) => shown.into_iter().any(|spot| spot.meets(bar)),
-    }
+    })
 }
 
 #[cfg(test)]
@@ -80,7 +85,7 @@ mod tests {
 
     #[test]
     fn the_app_in_front_decides() {
-        let app = |at| covers(Front::App(Some(at)), [spot(0, 0, 1280, 720)], PLACE, false);
+        let app = |at| covers(Front::App(Some(at)), [spot(0, 0, 1280, 720)], PLACE) == Some(true);
         assert!(!app(spot(10, 10, 300, 300)));
         assert!(app(spot(0, 0, 1280, 720)));
         // To the pixel.
@@ -90,17 +95,16 @@ mod tests {
         // On the next output, and on both.
         assert!(app(spot(1280, 0, 300, 300)));
         assert!(!app(spot(1200, 0, 300, 300)));
-        assert!(covers(Front::App(None), [], PLACE, false));
-        assert!(covers(Front::App(None), [], None, false));
-        for was in [false, true] {
-            let front = Front::App(Some(spot(0, 0, 1280, 720)));
-            assert_eq!(covers(front, [], None, was), was);
-        }
+        assert_eq!(covers(Front::App(None), [], PLACE), Some(true));
+        assert_eq!(covers(Front::App(None), [], None), Some(true));
+        let front = Front::App(Some(spot(0, 0, 1280, 720)));
+        assert_eq!(covers(front, [], None), None);
     }
 
     #[test]
     fn on_the_desktop_any_window_that_is_seen_does() {
-        let desktop = |shown: &[Spot]| covers(Front::Desktop, shown.iter().copied(), PLACE, true);
+        let desktop =
+            |shown: &[Spot]| covers(Front::Desktop, shown.iter().copied(), PLACE) == Some(true);
         assert!(!desktop(&[]));
         assert!(!desktop(&[
             spot(10, 10, 300, 300),
@@ -111,11 +115,6 @@ mod tests {
 
     #[test]
     fn what_comes_over_the_app_changes_nothing() {
-        for was in [false, true] {
-            assert_eq!(
-                covers(Front::Other, [spot(0, 0, 1280, 720)], PLACE, was),
-                was
-            );
-        }
+        assert_eq!(covers(Front::Other, [spot(0, 0, 1280, 720)], PLACE), None);
     }
 }
