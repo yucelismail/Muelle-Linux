@@ -22,10 +22,10 @@ use muelle_config::{MASCOT_COLUMNS, MascotDesign, MascotFace};
 use muelle_shell::{icons::IconImage, worker_job::WorkerJob};
 use serde::{Deserialize, Serialize};
 
-use crate::{mascot_gallery, mascot_reference};
+use super::{mascot_gallery, mascot_reference};
 
 /// The same ones the site gives to use with any other AI.
-const INSTRUCTIONS: &str = include_str!("../../../../muelle/src/lib/mascot-prompt.md");
+const INSTRUCTIONS: &str = include_str!("../../../../../muelle/src/lib/mascot-prompt.md");
 const MAX_DESCRIPTION: usize = 300;
 const TIMEOUT: Duration = Duration::from_secs(180);
 /// A wrong drawing goes back to be corrected this many times.
@@ -420,7 +420,7 @@ fn art(design: &MascotDesign) -> Option<Art> {
         }
     }
     Some(Art {
-        src: crate::data_uri(IconImage {
+        src: super::data_uri(IconImage {
             width: width as u32,
             height: height as u32,
             bgra,
@@ -505,7 +505,8 @@ pub fn mascot_correction(text: String) -> Option<String> {
 mod tests {
     use super::*;
 
-    const CAT: &str = include_str!("../../../../crates/muelle-config/src/mascot_design/cat.json");
+    const CAT: &str =
+        include_str!("../../../../../crates/muelle-config/src/mascot_design/cat.json");
 
     #[test]
     fn the_instructions_carry_an_example_that_passes_their_own_rules() {

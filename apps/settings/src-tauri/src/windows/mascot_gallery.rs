@@ -16,7 +16,7 @@ use muelle_shell::launcher;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::json;
 
-use crate::mascot_maker::Problem;
+use super::mascot_maker::Problem;
 
 const SITE: &str = "https://muelle.crafter.run";
 const LINK: &str = "muelle://mascot/";
@@ -351,7 +351,7 @@ mod tests {
 
     #[test]
     fn a_key_is_never_lost_to_another_change_or_a_damaged_file() -> io::Result<()> {
-        let cat = include_str!("../../../../crates/muelle-config/src/mascot_design/cat.json");
+        let cat = include_str!("../../../../../crates/muelle-config/src/mascot_design/cat.json");
         let design = MascotDesign::from_text(cat).map_err(io::Error::other)?;
         let folder = env::temp_dir().join(format!("muelle-published-{}", std::process::id()));
         fs::create_dir_all(&folder)?;
@@ -390,7 +390,7 @@ mod tests {
     #[test]
     #[ignore = "Needs MUELLE_GALLERY, a gallery to try it on, and its own APPDATA"]
     fn a_mascot_goes_to_the_gallery_and_back() -> Result<(), Problem> {
-        let cat = include_str!("../../../../crates/muelle-config/src/mascot_design/cat.json");
+        let cat = include_str!("../../../../../crates/muelle-config/src/mascot_design/cat.json");
         let design = MascotDesign::from_text(cat).map_err(|_| Problem::Drawing)?;
         assert!(published(&design).is_none());
         let place = publish(design.clone())?;

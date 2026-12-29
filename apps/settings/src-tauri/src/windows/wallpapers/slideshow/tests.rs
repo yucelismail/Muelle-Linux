@@ -1,5 +1,5 @@
 use super::*;
-use crate::wallpapers::tests::{Directory, fetch};
+use crate::windows::wallpapers::tests::{Directory, fetch};
 use std::cell::Cell;
 mod desktop;
 

@@ -41,7 +41,7 @@ pub(super) fn all() -> Result<&'static [Wallpaper], String> {
     CATALOG
         .get_or_init(|| {
             let catalog: Vec<Wallpaper> =
-                serde_json::from_str(include_str!("../../../wallpapers/catalog.json"))
+                serde_json::from_str(include_str!("../../../../wallpapers/catalog.json"))
                     .map_err(|error| error.to_string())?;
             if catalog.is_empty()
                 || catalog.iter().enumerate().any(|(index, asset)| {

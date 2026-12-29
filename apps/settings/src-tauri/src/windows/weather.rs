@@ -222,7 +222,7 @@ pub async fn locate_weather(
             if generation.load(Ordering::Acquire) != expected {
                 return Err("cancelled".into());
             }
-            let city = crate::weather_locality::resolve(location, &language);
+            let city = super::weather_locality::resolve(location, &language);
             if generation.load(Ordering::Acquire) != expected {
                 return Err("cancelled".into());
             }
