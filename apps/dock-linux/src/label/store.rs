@@ -58,6 +58,9 @@ pub struct Store {
     /// Counts how often all docks had to be drawn again.
     turn: u64,
     running: Option<Running>,
+    /// The last call failed, and nobody knows for which name: only a few are
+    /// asked for at once, until all have an answer.
+    careful: bool,
     /// It failed for a reason that all names share, and would again.
     failed: bool,
     sender: Sender<Result<Texts, Failure>>,
@@ -78,6 +81,7 @@ impl Store {
             sets: Vec::new(),
             turn: 0,
             running: None,
+            careful: false,
             failed: false,
             sender,
             news,
@@ -187,9 +191,13 @@ impl Store {
         let mut all = menu
             .map(|set| (set.scale, true, lacking(set, &titles)))
             .chain(sets().map(|set| (set.scale, false, lacking(set, &names))));
-        let Some((scale, titles, names)) = all.find(|(_, _, names)| !names.is_empty()) else {
+        let Some((scale, titles, mut names)) = all.find(|(_, _, names)| !names.is_empty()) else {
+            self.careful = false;
             return;
         };
+        if self.careful && names.len() > TRIES {
+            names = names[..TRIES].into();
+        }
         let request = self.request;
         let stop = Arc::new(AtomicBool::new(false));
         let (asked, stopped) = (Arc::clone(&names), Arc::clone(&stop));
@@ -229,21 +237,28 @@ impl Store {
             return false;
         };
         let _ = running.thread.join();
-        let texts = match result {
-            Ok(texts) => texts,
+        // Those after the last answer are asked for again. After a failure that
+        // is no name's all are, but once: others would wait behind them for ever.
+        let (texts, answered) = match result {
+            Ok(texts) => {
+                let answered = texts.len();
+                (texts, answered)
+            }
             Err(error) => {
                 self.failed = matches!(error, Failure::NoFontconfig | Failure::NoFont);
                 (self.log)(&format!("no labels: {error}"));
-                Vec::new()
+                let answered = match error {
+                    Failure::Names(count, _) => count,
+                    _ if std::mem::replace(&mut self.careful, true) => TRIES,
+                    _ => 0,
+                };
+                (Vec::new(), answered)
             }
         };
         let scale = running.scale;
         let Some(at) = self.sets.iter().position(|set| set.scale == scale) else {
             return false;
         };
-        // Those after the last answer are asked for again. Without any answer
-        // the first few are not: the others would wait behind them for ever.
-        let answered = if texts.is_empty() { TRIES } else { texts.len() };
         for (index, name) in running.names.iter().enumerate().take(answered) {
             if self.wants(name, scale) {
                 // A copy that belongs to this thread, as with the icons: what
@@ -287,8 +302,8 @@ mod tests {
 
     use super::*;
 
-    /// As wide as the scale says; the name `-` has no picture, and `!` ends
-    /// the process. No more than three at once.
+    /// As wide as the scale says; the name `-` has no picture, `!` ends the
+    /// process, and `?` takes too long. No more than three at once.
     fn request(names: &[Arc<str>], scale: u32, stop: &AtomicBool) -> Result<Texts, Failure> {
         if scale == 13 {
             return Err(Failure::NoFont);
@@ -300,7 +315,11 @@ mod tests {
             return Err(crate::helper::Failure::Stopped.into());
         }
         if names.iter().any(|name| &**name == "!") {
-            return Err(crate::helper::Failure::Output.into());
+            let tried = names.len().min(TRIES);
+            return Err(Failure::Names(tried, Box::new(Failure::NoFont)));
+        }
+        if names.iter().any(|name| &**name == "?") {
+            return Err(crate::helper::Failure::Late.into());
         }
         let text = Text {
             width: scale as usize,
@@ -492,6 +511,32 @@ mod tests {
         store.start_next();
         assert!(news(&mut store));
         assert_eq!(widths(&store, 120).last(), Some(&Some(120)));
+        Ok(())
+    }
+
+    #[test]
+    fn what_takes_too_long_costs_only_the_names_it_is_among() -> std::io::Result<()> {
+        // It is the tenth.
+        let others: Vec<String> = (0..20).map(|name| name.to_string()).collect();
+        let mut names: Vec<&str> = others.iter().map(String::as_str).collect();
+        names.insert(9, "?");
+        let mut store = store(&names)?;
+        store.need(120);
+        store.start_next();
+        assert!(!news(&mut store));
+        assert!(store.sets[0].texts.is_empty(), "nobody knows which it is");
+        for _ in 0..names.len() {
+            store.start_next();
+            if store.running.is_none() {
+                break;
+            }
+            news(&mut store);
+        }
+        assert!(store.running.is_none() && !store.careful);
+        let widths = widths(&store, 120);
+        assert_eq!(widths[9], None);
+        let lost = widths.iter().filter(|width| width.is_none());
+        assert_eq!(lost.count(), TRIES);
         Ok(())
     }
 

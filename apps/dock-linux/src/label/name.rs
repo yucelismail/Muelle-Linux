@@ -5,13 +5,15 @@
 /// Far more than fits on a label.
 const LONGEST: usize = 256;
 
-/// The name on one line, or the ID of the app if nothing of it can be seen.
+/// The name on one line, or the ID of the app if nothing of it can be seen;
+/// empty if that shows nothing either.
 pub fn shown(name: &str, id: &str) -> String {
     let name = clean(name);
     if is_visible(&name) {
         return name;
     }
-    clean(id.strip_suffix(".desktop").unwrap_or(id))
+    let id = clean(id.strip_suffix(".desktop").unwrap_or(id));
+    if is_visible(&id) { id } else { String::new() }
 }
 
 /// The title of a window on one line of at most this many letters; `None` if
@@ -115,6 +117,7 @@ mod tests {
         }
         assert_eq!(shown("", "a\nb"), "a b");
         assert_eq!(shown("", ""), "");
+        assert_eq!(shown("", "\u{200D}\u{FE0F}.desktop"), "");
     }
 
     #[test]
