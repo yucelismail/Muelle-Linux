@@ -17,7 +17,7 @@ use crate::{
         Text,
         pill::{self, Pill},
     },
-    menu::{MenuAction, guessed},
+    menu::MenuAction,
     palette::{Color, Palette, rgba, white},
     picture::{Picture, Pixel, Place, Target},
     plate::{Area, Form, Order, Painter, Scene, covered, distance},
@@ -47,8 +47,10 @@ const DOT_SIZE: f32 = 5.0;
 const GLOW: f32 = 6.0;
 const GLOW_COLOR: Color = rgba(80, 150, 255, 80);
 const OPEN_SECONDS: f32 = 0.22;
-/// Each app begins a little after the one before it.
+/// Each app begins a little after the one before it, but the last one of many
+/// no later than this.
 const STAGGER_SECONDS: f32 = 0.025;
+const LAST_BEGINS: f32 = 0.25;
 /// How far a grid comes out of the dock.
 const RISE: f32 = 24.0;
 /// Where a name that is too long fades out.
@@ -85,8 +87,8 @@ pub struct View {
     fan: bool,
     /// The side of an icon.
     icon: f32,
-    /// How wide the label of each app is, or will be.
-    labels: Vec<f32>,
+    /// How wide the label of each app is. Without its text there is none.
+    labels: Vec<Option<f32>>,
     size: (f32, f32),
     spots: Vec<Spot>,
     /// Those of a grid that has all the height it was to have.
@@ -146,7 +148,7 @@ impl View {
         let count = view.members.len();
         let pitch = view.icon + FAN_SPACING;
         let fits = ((height - GLOW - view.icon) / pitch).floor().max(-1.0) + 1.0;
-        if count <= FAN_MAX.min(fits as usize) {
+        if count <= FAN_MAX.min(fits as usize) && view.fan_width() <= width {
             view.fan = true;
             let rows = count.saturating_sub(1) as f32;
             view.unfold(rows.mul_add(pitch, view.icon + MARGIN + GLOW));
@@ -174,11 +176,8 @@ impl View {
     /// Takes how wide the names are.
     fn measure<'a>(&mut self, scale: f32, text: impl Fn(&str) -> Option<&'a Text>) {
         let label = |member: &Member| {
-            let wide = text(&member.name).map_or_else(
-                || guessed(&member.name) as f32,
-                |text| text.width as f32 / scale,
-            );
-            2.0f32.mul_add(pill::PAD.0, wide).min(FAN_LABEL_MAX)
+            let wide = text(&member.name)?.width as f32 / scale;
+            Some(2.0f32.mul_add(pill::PAD.0, wide).min(FAN_LABEL_MAX))
         };
         self.labels = self.members.iter().map(label).collect();
     }
@@ -186,6 +185,10 @@ impl View {
     /// Where the middle of a fan's lowest icon is.
     fn center(&self) -> f32 {
         self.icon / 2.0 + FAN_LABEL_GAP + FAN_LABEL_MAX + MARGIN
+    }
+
+    fn fan_width(&self) -> f32 {
+        FAN_CURVE.mul_add(self.icon, self.center()) + self.icon / 2.0 + DOT_ROOM + MARGIN
     }
 
     /// The first app is right above the group; the others go up, and bend to
@@ -212,7 +215,7 @@ impl View {
             }
         };
         self.spots = (0..self.members.len()).map(spot).collect();
-        self.size = (center + curve + icon / 2.0 + DOT_ROOM + MARGIN, height);
+        self.size = (self.fan_width(), height);
     }
 
     /// Rows of cells. Apps that would not fit on the screen are left out.
@@ -254,10 +257,16 @@ impl View {
             from.round().max(0.0) as u32..(from + length).round().max(0.0) as u32
         };
         let spots = self.spots.iter();
-        // Beside a label there is nothing to click on.
+        // Beside a label there is nothing to click on, nor where one is still
+        // to come.
         let columns = spots.clone().zip(&self.labels).map(|(spot, label)| {
             let (left, _, width, _) = spot.all;
-            let beside = if self.fan { FAN_LABEL_MAX - label } else { 0.0 };
+            let label = label.map_or(0.0, |label| label + FAN_LABEL_GAP);
+            let beside = if self.fan {
+                FAN_LABEL_MAX + FAN_LABEL_GAP - label
+            } else {
+                0.0
+            };
             range(left + beside, width - beside)
         });
         MenuLayout {
@@ -315,10 +324,21 @@ impl View {
         true
     }
 
+    /// When this app begins, in seconds.
+    fn begins(&self, index: usize) -> f32 {
+        let last = self.spots.len().saturating_sub(1).max(1) as f32;
+        index as f32 * STAGGER_SECONDS.min(LAST_BEGINS / last)
+    }
+
     /// Until the last app is in its place.
     fn takes_in_all(&self) -> Duration {
-        let last = self.spots.len().saturating_sub(1) as f32;
-        Duration::from_secs_f32(last.mul_add(STAGGER_SECONDS, OPEN_SECONDS))
+        let last = self.begins(self.spots.len().saturating_sub(1));
+        Duration::from_secs_f32(last + OPEN_SECONDS)
+    }
+
+    /// The side of its icons in pixels.
+    pub fn icon_side(&self, scale: f32) -> usize {
+        (self.icon * scale).round() as usize
     }
 
     /// The radius of its corners in pixels, if there is glass.
@@ -359,7 +379,7 @@ impl View {
     ) -> bool {
         let (scale, elapsed) = (canvas.scale, elapsed.as_secs_f32());
         let eased = |index: usize| {
-            let since = (index as f32).mul_add(-STAGGER_SECONDS, elapsed);
+            let since = elapsed - self.begins(index);
             1.0 - (1.0 - (since / OPEN_SECONDS).clamp(0.0, 1.0)).powi(3)
         };
         canvas.pixels.fill(0);
@@ -869,6 +889,10 @@ mod tests {
         assert_eq!(layout.size, (2 * 92 + 32, 2 * 84 + 32));
         assert_eq!(layout.rows, [16..100, 16..100, 100..184]);
         assert_eq!(layout.columns, Some(vec![16..108, 108..200, 16..108]));
+        // A narrow screen has no room for the names beside the icons.
+        assert!(view(4, DockEdge::Bottom, (342, 700)).fan);
+        let narrow = view(4, DockEdge::Bottom, (340, 700));
+        assert!(!narrow.fan && narrow.layout().size.0 <= 340);
         // A hundred and more do not fit.
         assert!(view(500, DockEdge::Bottom, (1280, 640)).spots.len() < 100);
     }
@@ -932,7 +956,8 @@ mod tests {
             color: None,
         };
         let start = |view: &View| view.layout().columns.map(|columns| columns[0].start);
-        assert_ne!(start(&view), Some(242 - 10 - 172));
+        // Without a label there is only the icon.
+        assert_eq!(start(&view), Some(242));
         view.measure(1.0, |_| Some(&name));
         assert_eq!(start(&view), Some(242 - 10 - 172));
     }
@@ -958,6 +983,17 @@ mod tests {
             pixels[(y as usize + 24) * width + x as usize + 48 + 5][3]
         };
         assert!(dot(0) > 200 && dot(1) == 0);
+    }
+
+    #[test]
+    fn many_apps_do_not_take_longer() {
+        let seconds = |count| {
+            let view = view(count, DockEdge::Left, (1200, 1200));
+            assert_eq!(view.spots.len(), count);
+            view.takes_in_all().as_secs_f32()
+        };
+        assert!((seconds(3) - 0.27).abs() < 1e-3);
+        assert!((seconds(60) - 0.47).abs() < 1e-3);
     }
 
     #[test]

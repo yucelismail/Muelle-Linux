@@ -376,3 +376,13 @@ fn nothing_can_be_fitted() {
     assert_eq!(bitmap(0, 0, |_, _| [9; 4]).fitted(2), [[0; 4]; 4]);
     assert!(bitmap(3, 3, |_, _| [9; 4]).fitted(0).is_empty());
 }
+
+#[test]
+fn a_small_copy_is_made_from_a_size_that_is_enough() {
+    // Another color for each size.
+    let picture = Picture::new(24, 160, |side| vec![[side as u8, 0, 0, 255]; side * side]);
+    let from = |side: usize| picture.small(side).rest.pixels[0][0];
+    assert_eq!((from(11), from(24), from(34), from(68)), (24, 24, 160, 160));
+    let sides = [11, 24, 34, 68, 200].map(|side| picture.side_for(side));
+    assert_eq!(sides, [24, 24, 40, 80, 160]);
+}

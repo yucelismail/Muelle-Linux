@@ -454,3 +454,23 @@ fn icons_that_change_while_others_are_drawn_come_after_them() -> TestResult {
     assert_eq!(gallery.sets[0].pictures.len(), 1);
     Ok(())
 }
+
+/// As in an open group, on one of two screens.
+#[test]
+fn a_picture_for_no_dock_is_the_nearest_that_is_enough() -> TestResult {
+    let icons = Icons::new(&[("hicolor/48/a.png", "A")])?;
+    for sizes in [[SMALL, LARGE], [LARGE, SMALL]] {
+        let mut gallery = icons.gallery(&["a"])?;
+        for sides in sizes {
+            gallery.need(sides);
+            assert!(until(&mut gallery, &sizes, Gallery::is_idle));
+        }
+        let from = |side: usize| gallery.nearest("a", side).map(|from| from.side_for(side));
+        assert_eq!(
+            [3, 4, 6, 8, 12, 40].map(from),
+            [4, 4, 8, 8, 16, 16].map(Some)
+        );
+        assert!(gallery.nearest("b", 4).is_none());
+    }
+    Ok(())
+}

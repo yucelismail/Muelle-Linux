@@ -1774,15 +1774,20 @@ impl Shell {
             if placed {
                 self.hide_dock(index);
             }
-            self.check_beside(index);
             let dock = &mut self.docks[index];
             if !dock.waiting {
+                // Before the surface that it is on is asked for.
                 dock.take_away_apart();
-                dock.steer(&*self.options.drags);
             }
+            self.check_beside(index);
+            let dock = &mut self.docks[index];
             // The strip of a hidden dock may now be another one.
             let told = dock.told.input;
             dock.due |= dock.hide.is_away() && told.is_some_and(|told| told != dock.input());
+            if !dock.waiting || dock.due {
+                // Each drawing takes the icon along.
+                dock.steer(&*self.options.drags);
+            }
             let draws = (dock.due || dock.animates(&self.options.lifts)) && !self.held();
             // Not held: this takes a dock that has been drawn.
             let relabels = self.capabilities.subcompositor.is_some()
