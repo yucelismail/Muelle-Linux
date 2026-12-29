@@ -351,7 +351,7 @@ pub fn app_exists(id: &str) -> bool {
     const DRIVE_FIXED: u32 = 3;
     // SAFETY: Read-only query on a drive root.
     let fixed = unsafe { GetDriveTypeW(&HSTRING::from(root)) } == DRIVE_FIXED;
-    !fixed || path.exists()
+    !fixed || !matches!(path.try_exists(), Ok(false))
 }
 
 /// The package family of a Store app's `shell:AppsFolder\\Family!App`:
@@ -525,6 +525,24 @@ pub fn is_separate_app(app_id: &str, program: &str) -> bool {
         )
     };
     item.is_ok_and(|item| separate_item(&item, program))
+}
+
+/// Resolves a registered desktop app without opening it.
+pub(crate) fn registered_app(app_id: &str) -> Option<(String, String)> {
+    // SAFETY: Reads the existing AppsFolder item's identity and shortcut target.
+    unsafe {
+        let item: IShellItem2 =
+            SHCreateItemFromParsingName(&HSTRING::from(format!("{APPS_FOLDER}{app_id}")), None)
+                .ok()?;
+        let target = take_string(item.GetString(&PKEY_Link_TargetParsingPath).ok()?)?;
+        let id = item
+            .GetString(&PKEY_AppUserModel_ID)
+            .ok()
+            .and_then(|id| take_string(id))
+            .filter(|id| !id.is_empty())
+            .unwrap_or_else(|| app_id.to_owned());
+        Some((id, target))
+    }
 }
 
 fn separate_item(item: &IShellItem2, program: &str) -> bool {

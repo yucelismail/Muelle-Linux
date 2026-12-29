@@ -15,7 +15,7 @@ use windows::{
     UI::Notifications::{
         ToastNotificationManager, ToastNotificationManagerForUser, ToastNotificationMode,
     },
-    core::{PCWSTR, Ref, w},
+    core::{PCWSTR, w},
 };
 
 use crate::{status, watch::RegistryWatch};
@@ -82,9 +82,12 @@ impl ModeWatch {
         // One reading at a time, so an older one never overwrites a newer.
         let turn = Arc::new(Mutex::new(()));
         let shared = Arc::clone(&quiet);
-        let read = move |manager: &ToastNotificationManagerForUser| {
+        let read = move || {
             let _turn = turn.lock().unwrap_or_else(PoisonError::into_inner);
-            let Ok(mode) = manager.NotificationMode() else {
+            // Its own manager: Windows refuses one made on another thread.
+            let Ok(mode) = ToastNotificationManager::GetDefault()
+                .and_then(|manager| manager.NotificationMode())
+            else {
                 return;
             };
             let now = mode != ToastNotificationMode::Unrestricted;
@@ -94,20 +97,15 @@ impl ModeWatch {
         };
         let changed = read.clone();
         let token = manager
-            .NotificationModeChanged(&TypedEventHandler::new(
-                move |manager: Ref<ToastNotificationManagerForUser>, _| {
-                    if let Some(manager) = manager.as_ref() {
-                        changed(manager);
-                    }
-                    Ok(())
-                },
-            ))
+            .NotificationModeChanged(&TypedEventHandler::new(move |_, _| {
+                changed();
+                Ok(())
+            }))
             .ok()?;
-        let first = manager.clone();
         // Without the thread, the first change still brings it up to date.
         let _ = std::thread::Builder::new()
             .name("muelle-quiet".into())
-            .spawn(move || read(&first));
+            .spawn(read);
         Some(Self {
             manager,
             token,
@@ -137,6 +135,21 @@ mod tests {
         assert!(silences(false, Some(0)));
         assert!(silences(true, None));
         assert!(silences(true, Some(1)));
+    }
+
+    #[test]
+    #[ignore = "Reads the user's own notification mode; tells most with do not disturb on"]
+    fn native_watch_reads_the_mode_from_a_window_thread() -> windows::core::Result<()> {
+        // SAFETY: This test thread's own apartment, as the dock's.
+        unsafe { windows::Win32::System::Ole::OleInitialize(None)? };
+        let mode = ToastNotificationManager::GetDefault()?.NotificationMode()?;
+        let watch = Watch::start(0, 0);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert_eq!(
+            watch.mode.as_ref().map(ModeWatch::is_quiet),
+            Some(mode != ToastNotificationMode::Unrestricted)
+        );
+        Ok(())
     }
 
     #[test]

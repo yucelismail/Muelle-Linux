@@ -16,7 +16,10 @@ export function initPostcards(root: HTMLElement) {
     const title = mail.querySelector("[data-mail-title]")?.textContent ?? "";
     const message = mail.querySelector("[data-mail-message]")?.textContent ?? "";
     const open = post.dataset.open !== undefined;
-    post.setAttribute("aria-label", open ? `Postcard from ${title}: ${message} Turn it over` : "Open the envelope");
+    post.setAttribute(
+      "aria-label",
+      open ? `Postcard from ${title}: ${message} Turn it over` : "Open the envelope",
+    );
     if (hint) hint.textContent = open ? "Turn over" : "Open me";
   };
 

@@ -40,6 +40,31 @@ struct Reading {
     taskbar: Option<Vec<String>>,
 }
 
+/// Watch installed program registrations without polling or opening executables.
+pub(super) fn watch_installs(hwnd: isize) -> Vec<muelle_shell::watch::RegistryWatch> {
+    use windows::{
+        Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE},
+        core::w,
+    };
+    let normal = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall");
+    let wow = w!("Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall");
+    [
+        (HKEY_CURRENT_USER, normal),
+        (HKEY_LOCAL_MACHINE, normal),
+        (HKEY_LOCAL_MACHINE, wow),
+    ]
+    .into_iter()
+    .filter_map(|(root, path)| {
+        muelle_shell::watch::RegistryWatch::new_in(root, path, false, hwnd, super::APPS_CHANGED)
+    })
+    .collect()
+}
+
+/// Avoid starting the worker for an empty dock after an installer change.
+pub(super) fn has_apps_to_check(roster: &Roster) -> bool {
+    !roster.recent().is_empty() || !roster.pinned_apps().is_empty()
+}
+
 /// Drops `missing` apps from the dock, as the Windows taskbar does (issue
 /// #25), pinned (in groups too) or recent. Returns whether any was there.
 fn forget(roster: &mut Roster, missing: &[String]) -> bool {
@@ -213,6 +238,17 @@ mod tests {
 
     fn ids(ids: &[&str]) -> Vec<String> {
         ids.iter().map(|id| (*id).to_owned()).collect()
+    }
+
+    #[test]
+    fn uninstall_refresh_checks_pins_even_without_recents() {
+        let mut roster = Roster::new(ids(&["a", "b"]), Vec::new());
+        assert!(has_apps_to_check(&roster));
+        assert!(forget(&mut roster, &ids(&["b"])));
+        assert_eq!(roster.pinned_apps(), ids(&["a"]));
+        assert!(roster.recent().is_empty());
+        assert!(has_apps_to_check(&Roster::new(Vec::new(), ids(&["c"]))));
+        assert!(!has_apps_to_check(&Roster::new(Vec::new(), Vec::new())));
     }
 
     #[test]

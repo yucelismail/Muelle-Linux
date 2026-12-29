@@ -8,6 +8,80 @@ copia la sección de la versión que se publica a la release de GitHub.
 
 ## [Unreleased]
 
+### English
+
+### Español
+
+## [0.1.56]
+
+### English
+
+- The Dock no longer freezes on a right click on an app with no open windows, when one
+  of its own threads was asleep.
+- **Live tray icons in the menu bar**: they now change as their apps change them, such
+  as OneDrive while it syncs or a proxy turned on. They kept an old picture until
+  Windows saved another (#421).
+- Desktop icons go back to their own display after an external screen is unplugged,
+  plugged in again or swapped, and after a restart (#292).
+- If the Dock ever stops responding, its log now says what it was doing and what it
+  was waiting for (#387).
+- Muelle is available in Italian: the Dock, the menu bar, Search and Launchpad,
+  the weather, the postcards and Settings.
+- Closing a Windows panel now ends its previous menu bar placement request.
+- The Dock keeps its scene when the Recycle Bin fills or empties.
+- If an app stops responding, other jump lists reuse the same replacement worker.
+- Clarify Russian labels for glass themes, Start and the menu bar.
+- The desktop date takes its new place, color and letters at once when another
+  setting changes with it, instead of up to a minute later.
+- The Recycle Bin in the Dock follows its contents again after Windows Explorer
+  restarts. Until Muelle was reopened, it kept its full icon after being emptied.
+- Quick Settings opens under the menu bar, not at the bottom of the display.
+- Settings now queues repeat launches and logs window creation failures.
+- The Dock keeps jump lists for up to 64 apps to limit memory use over long sessions.
+- Hovering the tray refreshes its icons and shows the status text from Windows.
+- The menu bar stops retrying a completed hide if Windows denies cursor access.
+- Group Steam and registered Squirrel apps with their launchers and skip Windows dialog hosts.
+- Claude Code's notices can play a sound, one when it finishes and another when it
+  needs you. Off by default, and silent in Do Not Disturb (#404).
+- The bell shows Do Not Disturb when it was already on as Muelle started.
+- **Per-app volume in the menu bar and the Dock**: click the small tab beside
+  the volume slider to adjust or mute individual apps without changing the
+  slider's size (#367).
+
+### Español
+
+- El Dock ya no se bloquea al hacer clic derecho en una app sin ventanas abiertas, si
+  uno de sus propios hilos estaba dormido.
+- **Iconos de la bandeja en vivo en la barra superior**: ahora cambian a la vez que sus
+  apps, como OneDrive al sincronizar o un proxy al activarse. Seguían con una imagen
+  antigua hasta que Windows guardaba otra (#421).
+- Los iconos del escritorio vuelven a su pantalla al desconectar, reconectar o cambiar
+  un monitor externo, y también después de reiniciar (#292).
+- Si el Dock deja de responder, su registro dice ahora qué estaba haciendo y a qué
+  esperaba (#387).
+- Muelle está disponible en italiano: el Dock, la barra superior, Búsqueda y
+  Launchpad, el clima, las postales y Ajustes.
+- Los ajustes rápidos se abren bajo la barra superior, no abajo en la pantalla.
+- Al cerrar un panel de Windows se cancela su solicitud de posición anterior.
+- El Dock conserva la escena al llenar o vaciar la Papelera.
+- Si una app deja de responder, las otras listas reutilizan el mismo hilo de trabajo.
+- Aclaramos en ruso los nombres de los temas de cristal, Inicio y la barra de menús.
+- La fecha del escritorio cambia de sitio, color y letra al momento cuando se
+  cambia junto con otro ajuste, y no hasta un minuto después.
+- La Papelera del Dock vuelve a seguir su contenido después de que se reinicie el
+  Explorador de Windows. Hasta reabrir Muelle, seguía llena al vaciarla.
+- Ajustes pone en cola las aperturas repetidas y registra los fallos al crear la ventana.
+- El Dock guarda listas de hasta 64 aplicaciones para limitar el uso de memoria.
+- Al pasar el cursor por la bandeja se actualizan los iconos y se muestra su estado.
+- La barra deja de repetir una ocultación completada si Windows deniega el acceso al cursor.
+- Agrupamos Steam y las aplicaciones Squirrel registradas con sus lanzadores y omitimos los procesos de los diálogos de Windows.
+- Los avisos de Claude Code pueden sonar, con un sonido cuando termina y otro
+  cuando te necesita. Desactivado por defecto, y en silencio con No molestar (#404).
+- La campana muestra No molestar si ya estaba activado al iniciar Muelle.
+- **Volumen por aplicación en la barra superior y el Dock**: pulsa la pequeña
+  pestaña junto al deslizador de volumen para ajustar o silenciar cada
+  aplicación sin cambiar el tamaño del deslizador (#367).
+
 ## [0.1.55]
 
 ### English

@@ -288,6 +288,8 @@ impl App {
             || config.appearance != self.config.appearance
             || config.language != self.config.language;
         let follow_changed = config.menu_bar_dim_inactive != self.config.menu_bar_dim_inactive;
+        let date_changed = config.desktop_date != self.config.desktop_date
+            || config.desktop_date_place != self.config.desktop_date_place;
         let moved = config.dock_position != self.config.dock_position
             || config.dock_position_by_display != self.config.dock_position_by_display
             || config.dock_monitor != self.config.dock_monitor
@@ -318,6 +320,9 @@ impl App {
             self.sync()?;
         }
         self.apply_menu_bar_setting();
+        if date_changed {
+            self.desktop_date_changed();
+        }
         self.watch_win_key();
         self.update_menu_bar_app()?;
         self.calm_windows();

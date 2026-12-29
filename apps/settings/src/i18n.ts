@@ -13,6 +13,7 @@ import ru from "./i18n/ru.json";
 import ko from "./i18n/ko.json";
 import fa from "./i18n/fa.json";
 import tr from "./i18n/tr.json";
+import it from "./i18n/it.json";
 
 export type Texts = typeof en;
 export type ResolvedLanguage = Exclude<Language, "auto">;
@@ -31,6 +32,7 @@ const TEXTS: Record<ResolvedLanguage, Texts> = {
   ko,
   fa,
   tr,
+  it,
 };
 
 /** Autonyms keep the language picker usable after an accidental selection. */
@@ -52,6 +54,7 @@ export const LANGUAGE_OPTIONS: readonly {
   { value: "ko", label: "한국어" },
   { value: "fa", label: "فارسی" },
   { value: "tr", label: "Türkçe" },
+  { value: "it", label: "Italiano" },
 ];
 
 export function resolveLanguage(
@@ -60,11 +63,16 @@ export function resolveLanguage(
 ): ResolvedLanguage {
   if (language !== "auto") return language;
   const normalized = systemLanguage.toLowerCase().replace("_", "-");
-  if (normalized.startsWith("zh-tw") || normalized.startsWith("zh-hant") || normalized.startsWith("zh-hk") || normalized.startsWith("zh-mo")) {
+  if (
+    normalized.startsWith("zh-tw") ||
+    normalized.startsWith("zh-hant") ||
+    normalized.startsWith("zh-hk") ||
+    normalized.startsWith("zh-mo")
+  ) {
     return "zh-TW";
   }
   const primary = normalized.split("-")[0];
-  return Object.hasOwn(TEXTS, primary) ? primary as ResolvedLanguage : "en";
+  return Object.hasOwn(TEXTS, primary) ? (primary as ResolvedLanguage) : "en";
 }
 
 export function textsFor(language: ResolvedLanguage): Texts {

@@ -2,14 +2,24 @@ import type { ImageMetadata } from "astro";
 import type { MASCOT_PREVIEWS } from "../../../apps/settings/src/mascots";
 
 /** The app's own artwork, a pixel of it a cell. */
-const art = import.meta.glob<{ default: ImageMetadata }>("../../../assets/postcards/*.png", { eager: true });
+const art = import.meta.glob<{ default: ImageMetadata }>("../../../assets/postcards/*.png", {
+  eager: true,
+});
 const picture = (name: string) => {
   const file = art[`../../../assets/postcards/${name}.png`];
   if (!file) throw new Error(`Missing postcard artwork: ${name}`);
   return file.default.src;
 };
 
-const PARTS = ["card-front", "card-back", "envelope-front", "envelope-back", "flap-open", "flap-closed", "seal"] as const;
+const PARTS = [
+  "card-front",
+  "card-back",
+  "envelope-front",
+  "envelope-back",
+  "flap-open",
+  "flap-closed",
+  "seal",
+] as const;
 export const postcardArt = Object.fromEntries(PARTS.map((name) => [name, picture(name)])) as Record<
   (typeof PARTS)[number],
   string

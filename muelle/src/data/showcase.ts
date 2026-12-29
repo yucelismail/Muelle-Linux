@@ -90,7 +90,7 @@ export const anatomy: AnatomyGroup[] = [
 export const customizeIntro = {
   eyebrow: "Settings",
   title: "Make it yours.",
-  lead: "Size, spacing, speed. In 14 languages; try some in the preview.",
+  lead: "Size, spacing, speed. In 15 languages; try some in the preview.",
 } as const;
 
 /** The preview dock in the Customize scene. */

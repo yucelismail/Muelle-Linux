@@ -6,7 +6,7 @@ pub(super) const TEXT: Strings = Strings {
     jump_recent: "Недавние",
     jump_tasks: "Задачи",
     keyboard_settings: "Параметры языка и клавиатуры…",
-    island_hide_player: "Скрыть медиа плеер",
+    island_hide_player: "Скрыть медиаплеер",
     island_hide_usage: "Скрыть использование ИИ",
     island_settings: "Параметры островка…",
     shelf_title: "Полка",
@@ -42,7 +42,7 @@ pub(super) const TEXT: Strings = Strings {
     edit_quotes: "Изменить фразы…",
     power_mode: "Режим питания",
     power_modes: [
-        "Максимальная эффективность",
+        "Максимальное энергосбережение",
         "Сбалансированный",
         "Максимальная производительность",
     ],

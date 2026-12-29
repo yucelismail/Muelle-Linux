@@ -39,6 +39,7 @@ impl Strings {
             Language::Ko => "ko",
             Language::Fa => "fa",
             Language::Tr => "tr",
+            Language::It => "it",
         };
         by_tag(chosen).unwrap_or(EN)
     }
@@ -85,6 +86,7 @@ fn by_tag(tag: &str) -> Option<Strings> {
         "fa" => FA,
         "fr" => FR,
         "hi" => HI,
+        "it" => IT,
         "ko" => KO,
         "pt" => PT,
         "ru" => RU,
@@ -175,6 +177,16 @@ const HI: Strings = Strings {
     right_to_left: false,
 };
 
+const IT: Strings = Strings {
+    open: "Apri",
+    new_window: "Nuova finestra",
+    keep: "Mantieni nel Dock",
+    forget: "Rimuovi dal Dock",
+    quit: "Esci",
+    ungroup: "Separa gruppo",
+    right_to_left: false,
+};
+
 const KO: Strings = Strings {
     open: "열기",
     new_window: "새 창",
@@ -248,6 +260,7 @@ mod tests {
     fn the_settings_win_over_the_session() {
         assert_eq!(Strings::new(Language::Tr, &["de".to_owned()]), TR);
         assert_eq!(Strings::new(Language::ZhTw, &[]), ZH_TW);
+        assert_eq!(Strings::new(Language::It, &[]), IT);
         assert_eq!(session(&["de_DE", "de"]), DE);
     }
 
@@ -255,13 +268,16 @@ mod tests {
     fn the_first_known_language_of_the_session_is_used() {
         assert_eq!(session(&["cy_GB", "cy", "fr"]), FR);
         assert_eq!(session(&["pt_BR"]), PT);
+        assert_eq!(session(&["it_CH"]), IT);
         assert_eq!((session(&["zh_CN"]), session(&["zh_HK"])), (ZH, ZH_TW));
         assert_eq!((session(&[]), session(&["cy"])), (EN, EN));
     }
 
     #[test]
     fn no_name_has_marks_for_keys() {
-        for strings in [AR, BN, DE, EN, ES, FA, FR, HI, KO, PT, RU, TR, ZH, ZH_TW] {
+        for strings in [
+            AR, BN, DE, EN, ES, FA, FR, HI, IT, KO, PT, RU, TR, ZH, ZH_TW,
+        ] {
             for name in strings.all() {
                 assert!(!name.is_empty() && !name.contains(['&', '(']), "{name}");
             }

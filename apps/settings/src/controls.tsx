@@ -65,7 +65,12 @@ interface ToggleProps {
   onChange: (checked: boolean) => void;
 }
 
-export function Toggle({ checked, label, disabled = false, onChange }: ToggleProps) {
+export function Toggle({
+  checked,
+  label,
+  disabled = false,
+  onChange,
+}: ToggleProps) {
   const pending = checked === undefined;
   return (
     <button
@@ -76,9 +81,17 @@ export function Toggle({ checked, label, disabled = false, onChange }: TogglePro
       aria-busy={pending || undefined}
       disabled={pending || disabled}
       className="toggle"
-      onClick={() => { if (!pending && !disabled) onChange(!checked); }}
+      onClick={() => {
+        if (!pending && !disabled) onChange(!checked);
+      }}
     >
-      {pending ? <span className="toggle-pending" aria-hidden="true">…</span> : <span className="toggle-knob" />}
+      {pending ? (
+        <span className="toggle-pending" aria-hidden="true">
+          …
+        </span>
+      ) : (
+        <span className="toggle-knob" />
+      )}
     </button>
   );
 }
@@ -95,7 +108,15 @@ interface SliderProps {
 
 const SLIDER_TICKS = Array.from({ length: 11 }, (_, index) => index);
 
-export function Slider({ value, min, max, label, unit = "px", disabled, onChange }: SliderProps) {
+export function Slider({
+  value,
+  min,
+  max,
+  label,
+  unit = "px",
+  disabled,
+  onChange,
+}: SliderProps) {
   const span = max - min;
   const ratio = span > 0 ? Math.min(1, Math.max(0, (value - min) / span)) : 0;
   const formatted = unit ? `${value} ${unit}` : String(value);
@@ -109,7 +130,9 @@ export function Slider({ value, min, max, label, unit = "px", disabled, onChange
       >
         <span className="slider-fill" aria-hidden="true" />
         <span className="slider-ticks" aria-hidden="true">
-          {SLIDER_TICKS.map((tick) => <i key={tick} />)}
+          {SLIDER_TICKS.map((tick) => (
+            <i key={tick} />
+          ))}
         </span>
         <span className="slider-handle" aria-hidden="true" />
         <input
@@ -123,7 +146,9 @@ export function Slider({ value, min, max, label, unit = "px", disabled, onChange
           onChange={(event) => onChange(Number(event.target.value))}
         />
       </div>
-      <output className="slider-value" aria-hidden="true">{formatted}</output>
+      <output className="slider-value" aria-hidden="true">
+        {formatted}
+      </output>
     </div>
   );
 }
@@ -138,17 +163,46 @@ interface SelectProps<T extends string> {
 }
 
 /** Native popup and keyboard navigation, styled like the other Settings controls. */
-export function Select<T extends string>({ value, label, options, onChange, disabled, placeholder }: SelectProps<T>) {
-  return <span className="select-wrap">
-    <select className="select-control" aria-label={label} value={value} disabled={disabled}
-      onChange={(event) => onChange(event.target.value as T)}>
-      {placeholder !== undefined ? <option value="" disabled>{placeholder}</option> : null}
-      {options.map((option) => <option key={option.value} value={option.value} dir="auto">{option.label}</option>)}
-    </select>
-    <svg className="select-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
-      <path d="m4 6 4 4 4-4" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  </span>;
+export function Select<T extends string>({
+  value,
+  label,
+  options,
+  onChange,
+  disabled,
+  placeholder,
+}: SelectProps<T>) {
+  return (
+    <span className="select-wrap">
+      <select
+        className="select-control"
+        aria-label={label}
+        value={value}
+        disabled={disabled}
+        onChange={(event) => onChange(event.target.value as T)}
+      >
+        {placeholder !== undefined ? (
+          <option value="" disabled>
+            {placeholder}
+          </option>
+        ) : null}
+        {options.map((option) => (
+          <option key={option.value} value={option.value} dir="auto">
+            {option.label}
+          </option>
+        ))}
+      </select>
+      <svg
+        className="select-chevron"
+        viewBox="0 0 16 16"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        aria-hidden="true"
+      >
+        <path d="m4 6 4 4 4-4" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    </span>
+  );
 }
 
 interface VisualChoicesProps<T extends string> {
@@ -158,32 +212,78 @@ interface VisualChoicesProps<T extends string> {
   /** Wrap into rows of this many; one row by default. */
   columns?: number;
   /** `hint` explains the choice in a tooltip, so the card can show only a picture. */
-  options: readonly { value: T; label: string; preview: ReactNode; detail?: string; hint?: string }[];
+  options: readonly {
+    value: T;
+    label: string;
+    preview: ReactNode;
+    detail?: string;
+    hint?: string;
+  }[];
   onChange: (value: T) => void;
   /** Optional replay for a choice that is already selected. */
   onReselect?: (value: T) => void;
 }
 
 /** Native radios provide arrow-key navigation without extra listeners or state. */
-export function VisualChoices<T extends string>({ label, value, hideLabel, columns, options, onChange, onReselect }: VisualChoicesProps<T>) {
+export function VisualChoices<T extends string>({
+  label,
+  value,
+  hideLabel,
+  columns,
+  options,
+  onChange,
+  onReselect,
+}: VisualChoicesProps<T>) {
   const name = useId();
   return (
     <fieldset className="visual-setting">
-      <legend className={hideLabel ? "sr-only" : "visual-legend"}>{label}</legend>
-      <div className="visual-choices" style={{ gridTemplateColumns: `repeat(${columns ?? options.length}, minmax(0, 1fr))` }}>
+      <legend className={hideLabel ? "sr-only" : "visual-legend"}>
+        {label}
+      </legend>
+      <div
+        className="visual-choices"
+        style={{
+          gridTemplateColumns: `repeat(${columns ?? options.length}, minmax(0, 1fr))`,
+        }}
+      >
         {options.map((option) => (
-          <label className="visual-choice" key={option.value} title={option.hint}>
-            <input type="radio" name={name} value={option.value} checked={value === option.value}
-              onClick={() => { if (value === option.value) onReselect?.(option.value); }}
-              onChange={() => onChange(option.value)} />
+          <label
+            className="visual-choice"
+            key={option.value}
+            title={option.hint}
+          >
+            <input
+              type="radio"
+              name={name}
+              value={option.value}
+              checked={value === option.value}
+              onClick={() => {
+                if (value === option.value) onReselect?.(option.value);
+              }}
+              onChange={() => onChange(option.value)}
+            />
             <span className="visual-choice-body">
-              <span className="visual-preview" aria-hidden="true">{option.preview}</span>
-              <span className="visual-choice-label">{option.label}
+              <span className="visual-preview" aria-hidden="true">
+                {option.preview}
+              </span>
+              <span className="visual-choice-label">
+                {option.label}
                 <span className="visual-check" aria-hidden="true">
-                <svg viewBox="0 0 16 16" width="12" height="12"><path d="m4 8 2.5 2.5L12 5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>
+                  <svg viewBox="0 0 16 16" width="12" height="12">
+                    <path
+                      d="m4 8 2.5 2.5L12 5"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  </svg>
                 </span>
               </span>
-              {option.detail ? <span className="visual-choice-detail">{option.detail}</span> : null}
+              {option.detail ? (
+                <span className="visual-choice-detail">{option.detail}</span>
+              ) : null}
             </span>
           </label>
         ))}
@@ -199,14 +299,25 @@ interface SegmentedProps<T extends string> {
   onChange: (value: T) => void;
 }
 
-export function Segmented<T extends string>({ value, label, options, onChange }: SegmentedProps<T>) {
+export function Segmented<T extends string>({
+  value,
+  label,
+  options,
+  onChange,
+}: SegmentedProps<T>) {
   const name = useId();
   return (
     <div className="segmented" role="radiogroup" aria-label={label}>
       {options.map((option) => (
         <label key={option.value} className="segment">
-          <input type="radio" className="sr-only" name={name} value={option.value}
-            checked={option.value === value} onChange={() => onChange(option.value)} />
+          <input
+            type="radio"
+            className="sr-only"
+            name={name}
+            value={option.value}
+            checked={option.value === value}
+            onChange={() => onChange(option.value)}
+          />
           <span>{option.label}</span>
         </label>
       ))}
@@ -225,7 +336,13 @@ interface FeatureTileProps {
 }
 
 /** One option as a picture of what it adds: a switch (`role="switch"`), lit while on. */
-export function FeatureTile({ label, hint, preview, checked, onChange }: FeatureTileProps) {
+export function FeatureTile({
+  label,
+  hint,
+  preview,
+  checked,
+  onChange,
+}: FeatureTileProps) {
   return (
     <button
       type="button"
@@ -236,10 +353,14 @@ export function FeatureTile({ label, hint, preview, checked, onChange }: Feature
       title={hint}
       onClick={() => onChange(!checked)}
     >
-      <span className="feature-preview" aria-hidden="true">{preview}</span>
+      <span className="feature-preview" aria-hidden="true">
+        {preview}
+      </span>
       <span className="feature-label">
         <span className="feature-name">{label}</span>
-        <span className="feature-switch" aria-hidden="true"><i /></span>
+        <span className="feature-switch" aria-hidden="true">
+          <i />
+        </span>
       </span>
     </button>
   );
@@ -253,11 +374,21 @@ interface FeatureTilesProps {
 }
 
 /** On/off options as a grid of pictures: fewer words than a column of toggles. */
-export function FeatureTiles({ label, hideLabel, columns = 3, children }: FeatureTilesProps) {
+export function FeatureTiles({
+  label,
+  hideLabel,
+  columns = 3,
+  children,
+}: FeatureTilesProps) {
   return (
     <fieldset className="visual-setting">
-      <legend className={hideLabel ? "sr-only" : "visual-legend"}>{label}</legend>
-      <div className="feature-tiles" style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}>
+      <legend className={hideLabel ? "sr-only" : "visual-legend"}>
+        {label}
+      </legend>
+      <div
+        className="feature-tiles"
+        style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}
+      >
         {children}
       </div>
     </fieldset>

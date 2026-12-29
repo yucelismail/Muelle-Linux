@@ -6,14 +6,14 @@ use windows::{
         Foundation::{HWND, LPARAM},
         UI::WindowsAndMessaging::{
             EnumWindows, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetWindow, GetWindowLongW,
-            GetWindowTextLengthW, GetWindowThreadProcessId, IsWindow, IsWindowVisible, WS_CAPTION,
-            WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+            GetWindowThreadProcessId, IsWindow, IsWindowVisible, WS_CAPTION, WS_EX_NOACTIVATE,
+            WS_EX_TOOLWINDOW,
         },
     },
     core::BOOL,
 };
 
-use super::{is_program, process_image, program_id};
+use super::{has_title, is_program, process_image, program_id};
 
 /// Whether a hidden window of `app_id` means that the app is open. Windows
 /// itself runs in File Explorer's program, with or without its windows.
@@ -42,7 +42,7 @@ fn is_hidden_main_window(hwnd: HWND) -> bool {
     is_hidden(hwnd)
         && unsafe {
             is_main_window(
-                GetWindowTextLengthW(hwnd) != 0,
+                has_title(hwnd),
                 GetWindow(hwnd, GW_OWNER).is_ok_and(|owner| !owner.is_invalid()),
                 GetWindowLongW(hwnd, GWL_STYLE) as u32,
                 GetWindowLongW(hwnd, GWL_EXSTYLE) as u32,
@@ -138,6 +138,48 @@ mod tests {
         assert!(!keeps_app_open(&explorer));
         assert!(!keeps_app_open("shell:AppsFolder\\App_1!App"));
         assert!(keeps_app_open("c:\\apps\\weixin.exe"));
+    }
+
+    /// The dock has windows on threads that sleep: asking one for its title
+    /// with a message would hold the dock forever.
+    #[test]
+    fn a_window_of_a_sleeping_thread_does_not_hold_the_search() {
+        let (ready, made) = std::sync::mpsc::channel();
+        let (wake, asleep) = std::sync::mpsc::channel::<()>();
+        let sleeper = std::thread::spawn(move || {
+            // SAFETY: A window of this thread, never shown, destroyed below.
+            let window = unsafe {
+                CreateWindowExW(
+                    WINDOW_EX_STYLE(0),
+                    w!("Static"),
+                    w!("Muelle sleeping window test"),
+                    WS_OVERLAPPEDWINDOW,
+                    0,
+                    0,
+                    10,
+                    10,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+            };
+            let _ = ready.send(window.is_ok());
+            let _ = asleep.recv();
+            if let Ok(window) = window {
+                // SAFETY: Destroyed once, by the thread that owns it.
+                let _ = unsafe { DestroyWindow(window) };
+            }
+        });
+        assert_eq!(made.recv(), Ok(true));
+        let (send, found) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = send.send(hidden_main_windows("c:\\apps\\closed.exe"));
+        });
+        let found = found.recv_timeout(std::time::Duration::from_secs(5));
+        let _ = wake.send(());
+        assert_eq!(found, Ok(Vec::new()));
+        assert!(sleeper.join().is_ok());
     }
 
     #[test]

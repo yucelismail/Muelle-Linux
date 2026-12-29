@@ -5,7 +5,9 @@ use std::{sync::atomic::Ordering, thread, time::Instant};
 use anyhow::Result;
 use muelle_core::{attention::Attention, bounce};
 use muelle_shell::{
-    power, recycle_bin, status,
+    power,
+    recycle_bin::{self, BinWatch},
+    status,
     system::animations_enabled,
     tracker::{self, TrackedWindow},
 };
@@ -18,10 +20,10 @@ use windows::Win32::{
 use crate::{mascot, menubar::MenuBar, moments};
 
 use super::{
-    APP_BADGES_CHANGED, ATTENTION_HOPS, App, BIN_QUERY, BIN_STATE, BREAK_CHECK_MS, BREAK_TIMER,
-    Bounce, CHARGING_AGAIN, Entry, HIDE_DELAY_MS, HIDE_TIMER, MAIN_WINDOW, MASCOT_POLL_MS,
-    MASCOT_TIMER, QUIET_CHANGED, RUNNING_LAUNCH_HOPS, Role, WELCOME_DELAY_MS, WELCOME_RETRY_MS,
-    WELCOME_TIMER, WELCOME_TRIES, window_of,
+    APP_BADGES_CHANGED, ATTENTION_HOPS, App, BIN_CHANGED, BIN_QUERY, BIN_STATE, BREAK_CHECK_MS,
+    BREAK_TIMER, Bounce, CHARGING_AGAIN, Entry, HIDE_DELAY_MS, HIDE_TIMER, MAIN_WINDOW,
+    MASCOT_POLL_MS, MASCOT_TIMER, QUIET_CHANGED, RUNNING_LAUNCH_HOPS, Role, WELCOME_DELAY_MS,
+    WELCOME_RETRY_MS, WELCOME_TIMER, WELCOME_TRIES, window_of,
 };
 
 pub(super) fn app_has_attention(
@@ -409,14 +411,31 @@ impl App {
         }
     }
 
+    /// Asks Explorer again for the recycle bin's changes after it restarted,
+    /// and reads the bin, which may have changed meanwhile. `false` while the
+    /// new Explorer does not take the request yet.
+    pub(super) fn renew_bin_watch(&mut self) -> bool {
+        // The old registration goes first: the new Explorer may give the new
+        // one the same number, and dropping the old one later would end it.
+        self.bin_watch = None;
+        self.bin_watch = BinWatch::register(self.input, BIN_CHANGED);
+        if self.bin_watch.is_none() {
+            return false;
+        }
+        query_bin_in_background();
+        true
+    }
+
     pub(super) fn set_bin_full(&mut self, full: bool) -> Result<()> {
         if full == self.bin_full {
             return Ok(());
         }
         let emptied = self.bin_full && !full;
         self.bin_full = full;
-        self.assets.remove(recycle_bin::PARSING_NAME);
-        self.refresh()?;
+        if !self.update_bin_icon()? {
+            self.assets.remove(recycle_bin::PARSING_NAME);
+            self.refresh()?;
+        }
         // Emptied: a proud hop on the recycle bin itself.
         if emptied
             && self
@@ -501,7 +520,7 @@ impl App {
         crate::overlays::start(window);
         let has_bell =
             self.config.menu_bar_notifications && (self.config.menu_bar || self.config.dock_status);
-        if !has_bell {
+        if !has_bell && !self.config.claude_notice_sound() {
             self.quiet = None;
         } else if self.quiet.is_none() {
             self.quiet = Some(muelle_shell::quiet::Watch::start(

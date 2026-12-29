@@ -376,6 +376,16 @@ fn watch(pid: u32, process: HANDLE, recovery: HANDLE, recovered: bool) -> Result
                 taskbar::give_back_on_exit();
                 // Apps must not wait on a hung window for their overlay calls.
                 muelle_shell::taskband::restore_after_exit();
+                // SAFETY: Read-only lookups.
+                let (owner, thread) = unsafe {
+                    let mut owner = 0;
+                    let window = FindWindowW(DOCK_WINDOW_CLASS, None).unwrap_or_default();
+                    let thread = GetWindowThreadProcessId(window, Some(&mut owner));
+                    (owner, thread)
+                };
+                if owner == pid {
+                    crate::hang::explain(pid, thread);
+                }
             }
             Verdict::Replace if debugger_attached(process) => {
                 // Stopped at a breakpoint, not hung: never kill a debugged dock.

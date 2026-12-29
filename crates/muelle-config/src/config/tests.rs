@@ -193,6 +193,7 @@ fn supported_languages_round_trip_without_changing_other_settings() -> Result<()
         ("ko", Language::Ko),
         ("fa", Language::Fa),
         ("tr", Language::Tr),
+        ("it", Language::It),
     ] {
         let value = serde_json::json!({"language": code, "iconSize": 56});
         let config: Config = serde_json::from_value(value)?;
@@ -327,11 +328,11 @@ fn other_displays_bars_dim_only_when_chosen() -> Result<(), serde_json::Error> {
 }
 
 #[test]
-fn the_holiday_theme_is_on_until_turned_off() -> Result<(), serde_json::Error> {
+fn the_holiday_theme_is_off_until_turned_on() -> Result<(), serde_json::Error> {
     let older: Config = serde_json::from_str("{}")?;
-    assert!(older.holiday_theme);
-    let off: Config = serde_json::from_str(r#"{"holidayTheme":false}"#)?;
-    assert!(!off.holiday_theme);
+    assert!(!older.holiday_theme);
+    let on: Config = serde_json::from_str(r#"{"holidayTheme":true}"#)?;
+    assert!(on.holiday_theme);
     Ok(())
 }
 
@@ -742,6 +743,15 @@ fn dock_usage_is_opt_in_apart_from_the_bar_and_can_go_anywhere() {
 }
 
 #[test]
+fn the_notice_sound_is_opt_in_and_needs_the_notices() {
+    let read = |json: &str| serde_json::from_str::<Config>(json).unwrap_or_default();
+    assert!(!read("{}").claude_notice_sound());
+    assert!(read(r#"{"menuBarIslandAiNoticesSound":true}"#).claude_notice_sound());
+    let off = read(r#"{"menuBarIslandAiNoticesSound":true,"menuBarIslandAiNotices":false}"#);
+    assert!(!off.claude_notice_sound() && off.menu_bar_island_ai_notices_sound);
+}
+
+#[test]
 fn dock_accessories_is_opt_in_and_apart_from_the_bar() {
     use DockWidget::{Accessories, Clock, Status, Weather};
     let read = |json: &str| serde_json::from_str::<Config>(json).unwrap_or_default();
@@ -903,4 +913,12 @@ fn the_dock_quote_is_opt_in_and_takes_no_room_without_phrases() {
     assert!(!shown.menu_bar_quote);
     assert_eq!(shown.dock_widgets()[0], Quote);
     assert!(shown.dock_widgets().contains(&Clock));
+}
+
+#[test]
+fn merged_island_is_enabled_by_default_and_can_be_disabled() {
+    let read = |json: &str| serde_json::from_str::<Config>(json).unwrap_or_default();
+    assert!(Config::default().menu_bar_island_merged);
+    assert!(read("{}").menu_bar_island_merged);
+    assert!(!read(r#"{"menuBarIslandMerged":false}"#).menu_bar_island_merged);
 }

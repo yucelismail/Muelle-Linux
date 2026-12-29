@@ -115,7 +115,13 @@ impl MonitorModel {
 fn uses_decimal_comma(language: Language) -> bool {
     matches!(
         language,
-        Language::Es | Language::Fr | Language::De | Language::Pt | Language::Ru | Language::Tr
+        Language::Es
+            | Language::Fr
+            | Language::De
+            | Language::Pt
+            | Language::Ru
+            | Language::Tr
+            | Language::It
     )
 }
 

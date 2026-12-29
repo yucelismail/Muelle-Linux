@@ -15,7 +15,7 @@ pub use hidden_icons::{
     close_hidden_icons, follow_hidden_icons, hidden_icons_lost_focus, hidden_icons_open,
     note_menu_bar_press, opening_hidden_icons, toggle_hidden_icons,
 };
-pub use panels::{Origin, Side, StartAnchor, follow_panel};
+pub use panels::{Origin, Side, StartAnchor, follow_panel, panel_hidden};
 pub use programs::{
     LaunchError, open, open_as_admin, open_from, open_with, process_is_elevated, reveal,
     start_folder,
@@ -27,22 +27,19 @@ pub use tooltip::handle_hidden_icons_tooltip;
 use programs::{foreground_is_elevated, self_is_elevated, should_leave_elevated_foreground};
 use switching::bring_to_front;
 
-use windows::{
-    Win32::{
-        Foundation::{HWND, LPARAM, POINT, WPARAM},
-        UI::{
-            Input::KeyboardAndMouse::{
-                INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
-                KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_A, VK_D,
-                VK_LCONTROL, VK_LMENU, VK_LWIN, VK_N, VK_R, VK_RWIN, VK_S, VK_TAB, VK_V, VK_W,
-            },
-            WindowsAndMessaging::{
-                ASFW_ANY, AllowSetForegroundWindow, FindWindowW, PostMessageW, SC_TASKLIST,
-                WM_SYSCOMMAND,
-            },
+use windows::Win32::{
+    Foundation::{HWND, LPARAM, POINT, WPARAM},
+    UI::{
+        Input::KeyboardAndMouse::{
+            INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
+            KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_A, VK_D, VK_LCONTROL, VK_LMENU, VK_LWIN,
+            VK_N, VK_R, VK_RWIN, VK_S, VK_TAB, VK_V, VK_W,
+        },
+        WindowsAndMessaging::{
+            ASFW_ANY, AllowSetForegroundWindow, FindWindowW, PostMessageW, SC_TASKLIST,
+            WM_SYSCOMMAND,
         },
     },
-    core::w,
 };
 
 /// The dock never takes the focus, so Windows may refuse the foreground to the
@@ -165,7 +162,7 @@ pub fn open_start_menu() {
     // SAFETY: A lookup and a queued system command to Explorer's taskbar,
     // which opens Start for it; nothing is read back.
     let asked = unsafe {
-        FindWindowW(w!("Shell_TrayWnd"), None).is_ok_and(|taskbar| {
+        crate::tray_feed::taskbar().is_some_and(|taskbar| {
             PostMessageW(
                 Some(taskbar),
                 WM_SYSCOMMAND,

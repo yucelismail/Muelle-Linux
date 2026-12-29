@@ -14,7 +14,7 @@ use windows::Win32::{
 
 use super::{App, DOCK_NETWORK_TIMER, DOCK_NOTICE_TIMER, STATUS_NETWORK_CHANGED};
 use crate::{
-    claude::{self, Outlet},
+    claude::{self, Chime, Notice, Outlet},
     dock_notice::NoticePopup,
     dock_popup::Context,
     mascot::{Act, Place},
@@ -32,6 +32,7 @@ pub(super) struct State {
     offline_since: Option<Instant>,
     offline_told: bool,
     pub(super) notice: Option<NoticePopup>,
+    chime: Chime,
 }
 
 impl App {
@@ -174,6 +175,7 @@ impl App {
             }
             return;
         };
+        self.sound_claude_notice(&notice);
         let result = match &mut self.dock_moments.notice {
             Some(shown) => shown.update(&self.gfx, context, notice),
             None => NoticePopup::open(&self.gfx, context, notice).map(|shown| {
@@ -188,6 +190,12 @@ impl App {
             crate::recovery::graphics_error(&error);
             muelle_shell::log::line(&format!("aviso de Claude Code en el dock: {error:#}"));
         }
+    }
+
+    /// For the notice on screen, in the bar or over the Dock.
+    pub(super) fn sound_claude_notice(&mut self, notice: &Notice) {
+        let audible = self.config.claude_notice_sound() && !self.notifications_silenced();
+        self.dock_moments.chime.shown(notice, audible);
     }
 
     /// Over the usage card, or over the middle of the Dock while it is away.

@@ -222,6 +222,11 @@ pub struct Scene {
 }
 
 impl Scene {
+    pub(crate) fn replace_icon(&self, index: usize, brush: &CompositionSurfaceBrush) -> Result<()> {
+        self.slots[index].SetBrush(brush)?;
+        Ok(())
+    }
+
     /// Turns the dock shimmer on or off (the Dock Shimmer Effect setting). It takes effect on
     /// the next `apply` or `set_shimmer_visible`.
     pub fn set_shimmer_enabled(&self, enabled: bool) {

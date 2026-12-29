@@ -77,7 +77,7 @@ fn parse(bytes: &[u8]) -> Result<Vec<WeatherCity>, String> {
 fn search(query: &str, language: &str) -> Result<Vec<WeatherCity>, String> {
     let language = match language {
         "es" | "fr" | "de" | "pt" | "ru" | "zh" | "zh-TW" | "hi" | "ar" | "bn" | "ko" | "fa"
-        | "tr" => language,
+        | "tr" | "it" => language,
         _ => "en",
     };
     let client = reqwest::blocking::Client::builder()

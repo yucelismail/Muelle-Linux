@@ -20,12 +20,16 @@ use windows::{
             TH32CS_SNAPPROCESS,
         },
         UI::WindowsAndMessaging::{
-            EnumWindows, FindWindowW, GetForegroundWindow, GetWindowTextLengthW,
-            GetWindowThreadProcessId, IsWindowVisible, PostMessageW, WM_APP,
+            EnumWindows, FindWindowW, GetForegroundWindow, GetWindowThreadProcessId,
+            IsWindowVisible, PostMessageW, WM_APP,
         },
     },
     core::{BOOL, PCWSTR},
 };
+
+mod sound;
+
+pub use sound::Chime;
 
 /// Tells the dock that the notices changed.
 pub const CHANGED: u32 = WM_APP + 40;
@@ -399,7 +403,7 @@ unsafe extern "system" fn titled_windows(window: HWND, found: LPARAM) -> BOOL {
     // SAFETY: `found` is the vector `host_window` passes for this enumeration.
     unsafe {
         let found = &mut *(found.0 as *mut Vec<(u32, isize)>);
-        if IsWindowVisible(window).as_bool() && GetWindowTextLengthW(window) > 0 {
+        if IsWindowVisible(window).as_bool() && muelle_shell::tracker::has_title(window) {
             let mut process = 0;
             GetWindowThreadProcessId(window, Some(&mut process));
             found.push((process, window.0 as isize));
@@ -591,7 +595,7 @@ mod tests {
         Ok(dir)
     }
 
-    fn notice(key: &str, kind: Kind, created_ms: u64, expires_ms: u64) -> Notice {
+    pub(super) fn notice(key: &str, kind: Kind, created_ms: u64, expires_ms: u64) -> Notice {
         Notice {
             key: key.into(),
             session: key.into(),

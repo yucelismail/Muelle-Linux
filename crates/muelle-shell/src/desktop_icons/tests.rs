@@ -154,6 +154,7 @@ fn old_positions_are_kept_until_explorer_leaves_the_icons_alone() {
         until: None,
         clean: 0,
         tries: 0,
+        late: 0,
         running: true,
     };
     assert!(!hold.after(Outcome::InPlace));
@@ -184,6 +185,29 @@ fn cells_follow_the_grid_and_fit_inside_the_work_area() {
     );
 }
 
+#[test]
+fn an_icon_is_known_by_its_parsing_name() {
+    let _com = Mta::enter();
+    let this_pc = "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
+    let mut id = std::ptr::null_mut();
+    // SAFETY: The ID list is copied, then freed once.
+    let icon = unsafe {
+        let name = windows::core::HSTRING::from(this_pc);
+        let parsed =
+            windows::Win32::UI::Shell::SHParseDisplayName(&name, None, &raw mut id, 0, None);
+        assert!(parsed.is_ok());
+        let size = ILGetSize(Some(id)) as usize;
+        let bytes = std::slice::from_raw_parts(id.cast::<u8>(), size).to_vec();
+        CoTaskMemFree(Some(id.cast()));
+        Icon {
+            id: bytes,
+            at: POINT { x: 3, y: 4 },
+        }
+    };
+    let named = named(&[icon]);
+    assert_eq!(named, vec![(this_pc.to_owned(), POINT { x: 3, y: 4 })]);
+}
+
 /// Reads Explorer's desktop view without moving anything: run by hand with
 /// `cargo test -p muelle-shell desktop_icons::tests::reads_the_desktop -- --ignored --nocapture`.
 #[test]
@@ -211,6 +235,14 @@ fn reads_the_desktop() {
     for icon in &icons {
         println!("  {} bytes at {},{}", icon.id.len(), icon.at.x, icon.at.y);
     }
+    let timed = Instant::now();
+    let named = named(&icons);
+    println!("names: {} ms", timed.elapsed().as_millis());
+    assert_eq!(named.len(), icons.len());
+    let mut names: Vec<_> = named.iter().map(|(name, _)| name).collect();
+    names.sort_unstable();
+    names.dedup();
+    assert_eq!(names.len(), icons.len(), "every icon has its own name");
     let timed = Instant::now();
     let limited = read_with_limit().unwrap_or_default();
     println!(

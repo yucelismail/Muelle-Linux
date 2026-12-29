@@ -562,6 +562,8 @@ impl FeatureWire for FeatureHid {
     }
 }
 
+const COMPX_SPLIT_REPLY: Duration = Duration::from_millis(700);
+
 struct CompxSplitWire {
     send: FeatureHid,
     receive: Hid,
@@ -574,7 +576,7 @@ impl Wire for CompxSplitWire {
             Instant::now() < self.until && request.len() == self.send.feature,
             "HID query budget exhausted"
         );
-        let end = self.until.min(Instant::now() + HIDPP_REPLY);
+        let end = self.until.min(Instant::now() + COMPX_SPLIT_REPLY);
         // Arm the overlapped input read on FF01 before sending the feature
         // command on FF02 so a fast receiver reply is never missed.
         let mut input = PendingRead::new(&self.receive)?;
@@ -688,7 +690,9 @@ pub fn query(paths: &[String]) -> Result<Vec<Reading>> {
             receive: receive.context("missing Compx split reply collection (FF01:0000)")?,
             until,
         };
-        return Ok(protocol::compx_split(&mut wire)?.into_iter().collect());
+        return Ok(protocol::compx_split(&mut wire, profile.product)?
+            .into_iter()
+            .collect());
     }
     let collections = paths
         .iter()

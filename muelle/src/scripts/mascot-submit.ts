@@ -1,7 +1,7 @@
-import { checkDesign, readDesign, tidyName, type Design } from "@/lib/mascot.js";
+import { checkDesign, COLUMNS, readDesign, tidyName, type Design } from "@/lib/mascot.js";
 import { keepSent, Refusal, sentFromHere, tell } from "./mascot-api";
 import { copyFrom, rest, tellOn } from "./mascot-feedback";
-import type { createTheatre } from "./mascot-stage";
+import type { Actor, createTheatre } from "./mascot-stage";
 
 const REFUSALS: Record<string, string> = {
   refused: "This same drawing was already turned down. Change it and send it again.",
@@ -20,12 +20,15 @@ export function initSubmit(theatre: ReturnType<typeof createTheatre>, onSent: ()
   const next = part<HTMLElement>("next");
   const byHand = part<HTMLTextAreaElement>("by-hand");
   const text = part<HTMLTextAreaElement>("answer");
+  const pasteAction = part<HTMLButtonElement>("paste-answer");
   const wrong = part<HTMLElement>("wrong");
   const problem = part<HTMLElement>("problem");
   const fix = part<HTMLButtonElement>("copy-fix");
   const right = part<HTMLElement>("right");
+  const frame = part<HTMLElement>("submit-frame");
   const stage = part<HTMLCanvasElement>("submit-stage");
   const empty = part<HTMLElement>("submit-empty");
+  const meta = part<HTMLElement>("submit-meta");
   const name = part<HTMLInputElement>("submit-name");
   const author = part<HTMLInputElement>("submit-author");
   const send = part<HTMLButtonElement>("send");
@@ -33,6 +36,8 @@ export function initSubmit(theatre: ReturnType<typeof createTheatre>, onSent: ()
   const done = part<HTMLElement>("done");
   const doneStage = part<HTMLCanvasElement>("done-stage");
   let design: Design | null = null;
+  let stageActor: Actor | null = null;
+  let lastAutoName = "";
   let prompt = "";
 
   /** Got before it is needed: a browser only lets a fresh press copy. */
@@ -42,11 +47,18 @@ export function initSubmit(theatre: ReturnType<typeof createTheatre>, onSent: ()
   };
   const passed = (step: string, yes: boolean) =>
     part<HTMLElement>(`step-${step}`).toggleAttribute("data-passed", yes);
+  const syncDescribe = () => {
+    copy.disabled = wanted.value.trim() === "";
+  };
+  const syncPasteAction = () => {
+    pasteAction.textContent = text.value.trim() ? "Clear" : "Paste";
+  };
   const say = (message: string) => {
     result.textContent = message;
     result.hidden = !message;
   };
   const check = () => {
+    syncPasteAction();
     const read = text.value.trim() ? readDesign(text.value) : null;
     design = read?.design ?? null;
     problem.textContent = read?.problem ?? "";
@@ -57,20 +69,34 @@ export function initSubmit(theatre: ReturnType<typeof createTheatre>, onSent: ()
     right.textContent = read?.mended
       ? "Drawing ready. Your AI made a few small slips and we put them right."
       : "Drawing ready.";
+    frame.toggleAttribute("data-ready", design !== null);
     empty.hidden = design !== null;
     stage.hidden = design === null;
+    meta.hidden = design === null;
     send.disabled = design === null;
     passed("paste", design !== null);
     say("");
     if (design) {
-      name.value = design.name;
-      theatre.enter(stage, design).greet();
-    } else theatre.leave(stage);
+      const colors = Object.keys(design.palette).length;
+      meta.textContent = `${COLUMNS} × ${design.body.length} px · ${colors} ${colors === 1 ? "color" : "colors"}`;
+      if (name.value.trim() === "" || name.value === lastAutoName) {
+        name.value = design.name;
+      }
+      lastAutoName = design.name;
+      stageActor = theatre.enter(stage, design);
+      stageActor.greet();
+    } else {
+      if (name.value === lastAutoName) name.value = "";
+      lastAutoName = "";
+      stageActor = null;
+      theatre.leave(stage);
+    }
     named();
   };
   const named = () => passed("name", design !== null && name.value.trim() !== "");
   const start = () => {
     form.reset();
+    lastAutoName = "";
     form.hidden = false;
     done.hidden = true;
     theatre.leave(doneStage);
@@ -78,13 +104,23 @@ export function initSubmit(theatre: ReturnType<typeof createTheatre>, onSent: ()
     byHand.hidden = true;
     passed("describe", false);
     rest(copy);
+    syncDescribe();
     check();
   };
 
+  syncDescribe();
+  syncPasteAction();
+
   copy.addEventListener("click", async () => {
+    const description = wanted.value.trim();
+    if (!description) {
+      syncDescribe();
+      wanted.focus();
+      return;
+    }
     let whole = "";
     try {
-      whole = `${await getPrompt()}\n\nThe mascot wanted: ${wanted.value.trim() || wanted.placeholder}`;
+      whole = `${await getPrompt()}\n\nThe mascot wanted: ${description}`;
     } catch {
       tellOn(copy, "wrong", "Try again", 2500);
       return;
@@ -109,11 +145,37 @@ export function initSubmit(theatre: ReturnType<typeof createTheatre>, onSent: ()
     byHand.hidden = true;
     passed("describe", false);
     rest(copy);
+    syncDescribe();
   });
   wanted.addEventListener("keydown", (event) => {
     if (event.key !== "Enter") return;
     event.preventDefault();
-    copy.click();
+    if (!copy.disabled) copy.click();
+  });
+  pasteAction.addEventListener("click", async () => {
+    if (text.value.trim()) {
+      text.value = "";
+      check();
+      text.focus();
+      return;
+    }
+    try {
+      const clip = await navigator.clipboard.readText();
+      if (clip) {
+        text.value = clip;
+        check();
+        return;
+      }
+    } catch {
+      /* Browser denied clipboard read: focus textarea for manual paste. */
+    }
+    text.focus();
+  });
+  stage.addEventListener("click", () => stageActor?.greet());
+  dialog.addEventListener("close", () => {
+    stageActor = null;
+    theatre.leave(stage);
+    theatre.leave(doneStage);
   });
   fix.addEventListener("click", async () => {
     const message = `Your drawing has a mistake: ${problem.textContent} Fix it and answer with the whole JSON object again in a \`\`\`json code block, nothing else.`;
@@ -169,6 +231,12 @@ export function initSubmit(theatre: ReturnType<typeof createTheatre>, onSent: ()
     if (again) {
       text.value = JSON.stringify(again);
       check();
+    } else {
+      syncDescribe();
+      syncPasteAction();
+      if (design && !form.hidden) {
+        stageActor = theatre.enter(stage, design);
+      }
     }
     dialog.showModal();
     // Without it the copy button tries once more.

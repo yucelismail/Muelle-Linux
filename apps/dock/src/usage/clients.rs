@@ -96,8 +96,8 @@ pub(super) fn claude_process_in_use(pid: u32, windows: &mut Option<Vec<u32>>) ->
             QueryFullProcessImageNameW,
         },
         UI::WindowsAndMessaging::{
-            EnumWindows, GWL_EXSTYLE, GetWindowLongPtrW, GetWindowTextLengthW,
-            GetWindowThreadProcessId, IsWindowVisible, WS_EX_TOOLWINDOW,
+            EnumWindows, GWL_EXSTYLE, GetWindowLongPtrW, GetWindowThreadProcessId, IsWindowVisible,
+            WS_EX_TOOLWINDOW,
         },
     };
     use windows::core::{BOOL, PWSTR};
@@ -153,7 +153,7 @@ pub(super) fn claude_process_in_use(pid: u32, windows: &mut Option<Vec<u32>>) ->
         let owners = unsafe { &mut *(data.0 as *mut Vec<u32>) };
         if unsafe { IsWindowVisible(hwnd) }.as_bool()
             && unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } & WS_EX_TOOLWINDOW.0 as isize == 0
-            && unsafe { GetWindowTextLengthW(hwnd) } > 0
+            && muelle_shell::tracker::has_title(hwnd)
         {
             let mut owner = 0;
             unsafe {

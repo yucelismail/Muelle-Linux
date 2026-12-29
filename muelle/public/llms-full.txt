@@ -63,7 +63,7 @@ Unlike legacy docks or closed-source paid tools, Muelle is written from scratch 
 - Optional event-driven pixel-art desktop mascots (Santa, Crab, Cat, Fox, Capybara, Mochi, Girl) that react to power events and AI quota resets.
 - Daily postcard: once a day the mascot brings one from a trip, kept in an album.
 - Focus sessions of 25 or 50 minutes, with a break after them.
-- Settings UI available in 14 languages.
+- Settings UI available in 15 languages.
 
 ## 4. Comparison: Muelle vs Other macOS Docks for Windows
 

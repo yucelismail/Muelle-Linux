@@ -224,15 +224,21 @@ export function initMascots() {
     if (!fresh) more.textContent = "Loading…";
     list.setAttribute("aria-busy", "true");
     try {
-      const page = await ask(
-        {
-          ...(wanted && { q: wanted }),
-          ...(sort
-            ? { sort, skip: String(fresh ? 0 : shown.size) }
-            : !fresh && last && { before: last }),
-        },
-        signal,
-      );
+      const prioritizePopular = fresh && !wanted && !sort;
+      const [page, popular] = await Promise.all([
+        ask(
+          {
+            ...(wanted && { q: wanted }),
+            ...(sort
+              ? { sort, skip: String(fresh ? 0 : shown.size) }
+              : !fresh && last && { before: last }),
+          },
+          signal,
+        ),
+        prioritizePopular
+          ? ask({ sort: "liked", skip: "0" }, signal).catch(() => null)
+          : Promise.resolve(null),
+      ]);
       if (fresh) {
         list.querySelectorAll("canvas").forEach((canvas) => theatre.leave(canvas));
         list.replaceChildren();
@@ -240,6 +246,15 @@ export function initMascots() {
         stale = false;
       }
       const arrived: Mascot[] = [];
+      if (prioritizePopular && popular?.mascots) {
+        for (const value of popular.mascots) {
+          const mascot = readMascot<Mascot>(value);
+          if (!mascot || (mascot.likes ?? 0) <= 3 || shown.has(mascot.id)) continue;
+          shown.add(mascot.id);
+          arrived.push(mascot);
+          list.append(card(mascot));
+        }
+      }
       for (const value of page.mascots) {
         last = value.created;
         const mascot = readMascot<Mascot>(value);
