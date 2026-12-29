@@ -152,6 +152,22 @@ fn a_name_that_crashes_it_costs_only_its_own_label() {
 }
 
 #[test]
+fn nothing_is_said_of_names_that_were_not_tried() {
+    let names: Vec<Arc<str>> = ["!", "a", "b"].map(Into::into).into();
+    let mut calls = 0;
+    let texts = each_if_crashed(&names, |_| {
+        calls += 1;
+        // All, then the first alone; then the time is over.
+        Err(if calls < 3 {
+            ended(libc::SIGABRT)
+        } else {
+            helper::Failure::Late.into()
+        })
+    });
+    assert!(matches!(texts, Err(Failure::Names(1, _))));
+}
+
+#[test]
 fn what_no_name_is_the_reason_of_is_not_tried_again() {
     assert_eq!(drawn(&["!", "a"], "!", || Failure::NoFont), (1, None));
     assert_eq!(

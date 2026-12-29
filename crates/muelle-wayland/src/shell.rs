@@ -62,7 +62,7 @@ use crate::{
     fold::Fold,
     frames::{Frames, Motion},
     geometry::{Geometry, Hiding, Placement, SHADOW_ROOM, oriented},
-    hide::{Hide, Rest, slid, slide_pixels, unslid},
+    hide::{Hide, Rest, further, slid, slide_pixels, unslid},
     hover::{Hover, Pose},
     icons::{Teller, Told as IconsTold},
     label::{self, Change, Label, Labels, Shown, Tools},
@@ -361,6 +361,8 @@ struct Missed {
     pointer: u32,
     entered: bool,
     at: (f64, f64),
+    /// The surface had this size there.
+    size: (u32, u32),
 }
 
 pub(crate) struct Dock {
@@ -455,6 +457,8 @@ impl Dock {
     fn fit(&mut self) {
         let geometry = self.wanted();
         if geometry != self.geometry {
+            let (from, to) = (self.geometry.size, geometry.size);
+            self.hide.refit(further(geometry.edge(), from, to));
             // The pointer rests while the bar changes around its middle.
             let earlier = geometry.middle() - self.geometry.middle();
             let thicker = geometry.thickness() - self.geometry.thickness();
@@ -537,6 +541,21 @@ impl Dock {
         }
         if self.hover.along() != before {
             self.motion.came();
+        }
+    }
+
+    /// Whether it is drawn at its size, and no other was requested.
+    pub fn is_whole(&self) -> bool {
+        let fits = |drawn: &Drawn| drawn.size == self.size;
+        self.phase == Phase::Ready && self.drawn.as_ref().is_some_and(fits)
+    }
+
+    /// The size that a place told now is for. Between two sizes the compositor
+    /// has the new one from the request on, as wlroots does.
+    pub fn told_size(&self) -> (u32, u32) {
+        match self.phase {
+            Phase::Requested(_) => self.size,
+            _ => self.geometry.size,
         }
     }
 
@@ -1008,14 +1027,27 @@ impl Shell {
             menu.keep(pointer, Some((entered, at)));
             return;
         }
+        let size = self.docks[index].told_size();
+        self.told(index, pointer, entered, at, size);
+    }
+
+    /// The same for a place on the surface while that has this size.
+    pub(crate) fn told(
+        &mut self,
+        index: usize,
+        pointer: u32,
+        entered: bool,
+        at: (f64, f64),
+        size: (u32, u32),
+    ) {
         let dock = &mut self.docks[index];
-        // Between two sizes nobody knows which one this place is for.
-        if dock.phase != Phase::Ready || dock.drawn.is_none_or(|drawn| drawn.size != dock.size) {
+        if !dock.is_whole() {
             let before = dock.missed.filter(|missed| missed.pointer == pointer);
             dock.missed = Some(Missed {
                 pointer,
                 entered: entered || before.is_some_and(|missed| missed.entered),
                 at,
+                size,
             });
             return;
         }
@@ -1023,24 +1055,21 @@ impl Shell {
         self.point(index, pointer, entered, at);
     }
 
-    /// Once the new size is there: a pointer that is on the dock keeps its
-    /// place, but one that came meanwhile would be lost. Returns whether there
-    /// is one.
+    /// Once the new size is there: a pointer that rests on the dock keeps its
+    /// place, but one that came or moved meanwhile would be lost. Returns
+    /// whether there is one.
     fn catch_up(&mut self, index: usize) -> bool {
         let dock = &mut self.docks[index];
-        if dock.phase != Phase::Ready || dock.drawn.is_none_or(|drawn| drawn.size != dock.size) {
+        if !dock.is_whole() {
             return false;
         }
-        let missed = dock.missed.take().filter(|_| !dock.hover.is_inside());
-        if let Some(Missed {
-            pointer,
-            entered,
-            at,
-        }) = missed
-        {
-            self.point(index, pointer, entered, at);
-        }
-        self.docks[index].hover.is_inside() && missed.is_some()
+        let Some(missed) = dock.missed.take() else {
+            return false;
+        };
+        let (right, down) = further(dock.geometry.edge(), missed.size, dock.size);
+        let at = (missed.at.0 + right, missed.at.1 + down);
+        self.point(index, missed.pointer, missed.entered, at);
+        self.docks[index].hover.is_inside()
     }
 
     pub(crate) fn point(&mut self, index: usize, pointer: u32, entered: bool, (x, y): (f64, f64)) {
@@ -1063,6 +1092,10 @@ impl Shell {
             dock.geometry.on_bar(dock.size, (x, y)),
             dock.geometry.reach(),
         );
+        // It is leaving, and cannot be caught.
+        if dock.hide.goes() && (dock.hide.is_pressed() || filled) {
+            return;
+        }
         let before = dock.hover.along();
         if dock
             .drag
@@ -1074,7 +1107,7 @@ impl Shell {
         } else {
             dock.hover.moved(pointer, entered, at, reach);
         }
-        if dock.hide.goes() && dock.hover.is_inside() && !dock.hide.is_pressed() && !filled {
+        if dock.hide.goes() && dock.hover.is_inside() {
             // Caught on its way.
             dock.hide.show();
         }
@@ -1145,8 +1178,8 @@ impl Shell {
     /// Tells the dock of the pointer to which it comes. That rests: nothing
     /// more may be heard of it.
     fn meet(&mut self, index: usize, rest: Rest) {
-        let surface = self.docks[index].layer.wl_surface().clone();
-        self.pointer_at(&surface, rest.pointer, true, rest.at);
+        let size = self.docks[index].geometry.size;
+        self.told(index, rest.pointer, true, rest.at, size);
     }
 
     fn peek(&mut self, peek: &Peek) {

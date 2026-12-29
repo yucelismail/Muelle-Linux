@@ -202,6 +202,9 @@ pub enum Failure {
     NoFontconfig,
     #[error("no font can be used")]
     NoFont,
+    /// Each of the first names, tried alone.
+    #[error("{0} of them cannot be drawn: {1}")]
+    Names(usize, Box<Self>),
     #[error(transparent)]
     Helper(#[from] helper::Failure),
 }
@@ -262,26 +265,30 @@ fn judge(
 }
 
 /// Draws as many names as may be together. When that crashes, the first few
-/// are tried alone, so that a name or its font costs only that label.
+/// are tried alone, so that a name or its font costs only that label. Of those
+/// that were not tried nothing is said.
 fn each_if_crashed(
     names: &[Arc<str>],
     mut draw: impl FnMut(&[Arc<str>]) -> Result<Vec<Option<Text>>, Failure>,
 ) -> Result<Vec<Option<Text>>, Failure> {
     let asked = &names[..names.len().min(NAMES)];
     match draw(asked) {
-        Err(crash) if crash.is_crash() && asked.len() > 1 => {
+        Err(crash) if crash.is_crash() && asked.len() == 1 => {
+            Err(Failure::Names(1, Box::new(crash)))
+        }
+        Err(crash) if crash.is_crash() => {
             let mut texts = Vec::new();
             for name in asked.chunks(1).take(TRIES) {
                 match draw(name) {
                     Ok(text) => texts.extend(text),
                     Err(failure) if failure.is_crash() => texts.push(None),
                     // The time may be over; what is there is there.
-                    Err(_) if texts.iter().any(Option::is_some) => break,
+                    Err(_) if !texts.is_empty() => break,
                     Err(failure) => return Err(failure),
                 }
             }
             if texts.iter().all(Option::is_none) {
-                return Err(crash);
+                return Err(Failure::Names(texts.len(), Box::new(crash)));
             }
             Ok(texts)
         }

@@ -500,6 +500,14 @@ impl Menu {
         Ok(())
     }
 
+    /// From its next commit on the pointer is on what is below it.
+    fn takes_nothing(&self, compositor: &CompositorState) -> Result<(), String> {
+        let nowhere = Region::new(compositor).map_err(|error| error.to_string())?;
+        let surface = self.popup.wl_surface();
+        surface.set_input_region(Some(nowhere.wl_region()));
+        Ok(())
+    }
+
     fn row_at(&self, at: (f64, f64)) -> Option<usize> {
         self.layout.row_at(self.size?, at)
     }
@@ -873,14 +881,15 @@ impl Shell {
         };
         for dock in &self.docks {
             let surface = dock.layer.wl_surface();
-            let current = dock.drawn.filter(|_| dock.is_current());
-            let size = current.map_or(dock.geometry.size, |drawn| drawn.size);
+            // Also while it is only measured: that may change nothing.
+            let whole = dock.drawn.filter(|_| dock.is_whole());
+            let size = whole.map_or(dock.geometry.size, |drawn| drawn.size);
             let edge = dock.geometry.edge();
             let around = screen_around(edge, size, dock.screen(), dock.span());
             catches.below(surface, around, subcompositor, viewporter, &self.qh)?;
             // Another one is about to be drawn, with a size that its buffer does
             // not have yet: that takes it along.
-            if current.is_some() {
+            if whole.is_some() {
                 surface.commit();
             }
         }
@@ -959,7 +968,10 @@ impl Shell {
             self.end_member_drag(&surface, why);
         } else if folds && self.fold(&menu, None) && !menu.aside && !dismissed {
             let (capabilities, compositor) = (&self.capabilities, &self.compositor);
-            let gone = menu.lend(capabilities, None, compositor, &self.qh);
+            // A click there is for what is seen.
+            let gone = menu
+                .takes_nothing(compositor)
+                .and_then(|()| menu.lend(capabilities, None, compositor, &self.qh));
             match (gone, &mut self.fold) {
                 (Ok(()), Some(fold)) => {
                     // No more clicks and keys for it.
@@ -1044,12 +1056,18 @@ impl Shell {
         };
         let taken = self.taken(&menu, pointer, at);
         let mut fails = false;
+        // The dock hears of them now.
+        let mut pointers = Vec::new();
         let lent = taken.and_then(|(index, drag)| {
             let row = menu.pressed;
             self.fold(&menu, row);
             let catching = self.xdg.as_ref().and_then(|xdg| xdg.catching.as_ref());
             let (capabilities, compositor) = (&self.capabilities, &self.compositor);
+            let known = menu.pointers.clone();
             let lent = menu.lend(capabilities, catching, compositor, &self.qh);
+            if lent.is_ok() {
+                pointers = known;
+            }
             if let Err(error) = &lent {
                 self.log(&format!("nothing can be taken out of the menu: {error}"));
                 fails = true;
@@ -1062,6 +1080,15 @@ impl Shell {
         if let Some((index, drag)) = lent {
             self.docks[index].menu = false;
             self.docks[index].end_drag();
+            for (other, word) in pointers {
+                match word {
+                    Some((entered, at)) if other != pointer => {
+                        let size = self.docks[index].told_size();
+                        self.told(index, other, entered, at, size);
+                    }
+                    _ => self.docks[index].left(other),
+                }
+            }
             self.docks[index].drag = Some(drag);
             self.log("drag started: out of a group");
             self.member_to(pointer, at);

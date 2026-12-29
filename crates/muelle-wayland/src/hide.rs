@@ -159,6 +159,14 @@ impl Hide {
         self.pressing.retain(|&other| other != (pointer, button));
     }
 
+    /// The surface has another size, on which the same places of the screen are
+    /// this much further.
+    pub fn refit(&mut self, (right, down): (f64, f64)) {
+        for rest in &mut self.resting {
+            rest.at = (rest.at.0 + right, rest.at.1 + down);
+        }
+    }
+
     /// Comes back, also from halfway.
     pub fn show(&mut self) {
         self.slide.target = 0.0;
@@ -268,6 +276,20 @@ pub(crate) fn slid(area: Area, edge: DockEdge, shift: u32, size: (u32, u32)) -> 
                 ..area
             }
         }
+    }
+}
+
+/// How much further a place of the screen is on a dock of the size `to` than on
+/// one of the size `from`: both are in the middle of the same edge.
+pub(crate) fn further(edge: DockEdge, from: (u32, u32), to: (u32, u32)) -> (f64, f64) {
+    let (wider, higher) = (
+        f64::from(to.0) - f64::from(from.0),
+        f64::from(to.1) - f64::from(from.1),
+    );
+    match edge {
+        DockEdge::Bottom => (wider / 2.0, higher),
+        DockEdge::Left => (0.0, higher / 2.0),
+        DockEdge::Right => (wider, higher / 2.0),
     }
 }
 
@@ -613,6 +635,26 @@ mod tests {
             };
             assert_eq!(unslid(beyond, edge, 30.0, size), None, "{edge:?}");
         }
+    }
+
+    #[test]
+    fn a_place_stays_where_it_is_on_a_screen_when_the_size_changes() {
+        let (small, large) = ((200, 60), (260, 100));
+        let of = |edge| further(edge, small, large);
+        assert_eq!(of(DockEdge::Bottom), (30.0, 40.0));
+        assert_eq!(of(DockEdge::Left), (0.0, 20.0));
+        assert_eq!(of(DockEdge::Right), (60.0, 20.0));
+        assert_eq!(further(DockEdge::Bottom, large, small), (-30.0, -40.0));
+    }
+
+    #[test]
+    fn it_comes_to_where_the_pointer_is_after_another_size() {
+        let start = Instant::now();
+        let mut hide = Hide::new(ALWAYS);
+        hide.at_edge(1, (100.0, 59.0), start);
+        hide.refit(further(DockEdge::Bottom, (200, 60), (260, 100)));
+        let rest = hide.decide(start + DWELL, false, false);
+        assert_eq!(rest.map(|rest| rest.at), Some((130.0, 99.0)));
     }
 
     #[test]

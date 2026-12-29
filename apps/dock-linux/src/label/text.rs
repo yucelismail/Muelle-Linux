@@ -46,7 +46,8 @@ pub struct Writer {
     family: String,
     /// Once it was asked for.
     emoji: Option<String>,
-    faces: Vec<Face>,
+    /// Each with its family.
+    faces: Vec<(Face, Option<String>)>,
     /// What no font has, so that it is looked for once.
     nowhere: BTreeSet<char>,
     scale: f32,
@@ -114,6 +115,9 @@ impl Writer {
     /// cosmic-text would take the first, which in a Chinese font has the
     /// Japanese forms.
     fn load(&mut self, face: Face) -> Option<String> {
+        if let Some((_, family)) = self.faces.iter().find(|(known, _)| *known == face) {
+            return family.clone();
+        }
         let db = self.system.db_mut();
         let ids = db.load_font_source(fontdb::Source::File(face.file.clone()));
         let mut found = None;
@@ -128,12 +132,11 @@ impl Writer {
         let family = families
             .and_then(|names| names.first())
             .map(|(name, _)| name.clone());
-        let known = self.faces.contains(&face);
-        if known || self.system.get_font(id, Weight(WEIGHT)).is_none() {
+        if self.system.get_font(id, Weight(WEIGHT)).is_none() {
             self.system.db_mut().remove_face(id);
-            return if known { family } else { None };
+            return None;
         }
-        self.faces.push(face);
+        self.faces.push((face, family.clone()));
         family
     }
 
@@ -165,7 +168,8 @@ impl Writer {
         let left = run.glyphs.iter().map(|glyph| glyph.x).reduce(f32::min)?;
         let mut images = Vec::new();
         // The line, and what of the letters lies outside of it.
-        let (mut from, mut to) = ((0, 0), (run.line_w.ceil() as i32, run.line_height as i32));
+        let line = (run.line_w.ceil() as i32, run.line_height as i32);
+        let (mut from, mut to) = ((0, 0), line);
         for glyph in run.glyphs {
             let place = glyph.physical((-left, run.line_y), 1.0);
             let Some(image) = self
@@ -187,6 +191,10 @@ impl Writer {
             }
         }
         let (most_wide, most_high) = largest(self.scale);
+        let from = (
+            start(from.0, line.0, most_wide),
+            start(from.1, line.1, most_high),
+        );
         let mut sheet = Sheet::new(
             from,
             (to.0.saturating_sub(from.0).unsigned_abs() as usize).clamp(1, most_wide),
@@ -205,6 +213,13 @@ impl Writer {
         }
         Some(sheet.finish())
     }
+}
+
+/// Where a sheet of at most this length starts for what begins at `from`, so
+/// that the line itself is on it: marks can be piled up far above that.
+fn start(from: i32, line: i32, most: usize) -> i32 {
+    let most = i32::try_from(most).unwrap_or(i32::MAX);
+    from.max(line.saturating_sub(most)).min(0)
 }
 
 /// What a name is drawn onto.
@@ -371,6 +386,14 @@ mod tests {
         assert_eq!(language(Some("pt_BR")), "pt-br");
         assert_eq!(language(Some("zh")), "zh-cn");
         assert_eq!(language(Some("zh_TW")), "zh-tw");
+    }
+
+    #[test]
+    fn the_line_is_on_the_sheet_whatever_is_piled_up_above_it() {
+        assert_eq!(start(-3, 20, 40), -3);
+        assert_eq!(start(-500, 20, 40), -20);
+        assert_eq!(start(0, 20, 40), 0);
+        assert_eq!(start(-5, 50, 40), 0);
     }
 
     #[test]
