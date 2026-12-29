@@ -304,7 +304,15 @@ impl AppMatcher {
         let by_app_id = (!app_id.is_empty())
             .then(|| self.find_app_id(app_id))
             .flatten();
-        by_app_id.or_else(|| found(self.find_process(window), Rule::Process))
+        by_app_id
+            .or_else(|| found(self.find_process(window), Rule::Process))
+            // Its process tells more than the last part of its name, but not
+            // every compositor tells of that.
+            .or_else(|| {
+                let stem = app_id.strip_suffix(".desktop").unwrap_or(app_id);
+                let tail = loose(reverse_dns_tail(stem)?);
+                found(self.snap.get(&tail), Rule::Snap)
+            })
     }
 
     fn find_app_id(&self, app_id: &str) -> Option<Match<'_>> {

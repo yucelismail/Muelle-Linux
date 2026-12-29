@@ -252,6 +252,16 @@ fn flatpak_and_snap() {
         m.find(app("telegram-desktop")),
         found("telegram-desktop_telegram-desktop.desktop", Rule::Snap)
     );
+    // The name that the app itself has, unless its process is another one's.
+    let chromium = app("org.chromium.Chromium");
+    let snap = found("chromium_chromium.desktop", Rule::Snap);
+    assert_eq!(m.find(chromium), snap);
+    let other = Window {
+        exe: Some(Path::new("/usr/bin/my-tool")),
+        ..chromium
+    };
+    let tool = found("org.example.my_tool.desktop", Rule::Process);
+    assert_eq!(m.find(other), tool);
 }
 
 #[test]
