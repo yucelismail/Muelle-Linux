@@ -145,6 +145,20 @@ fn a_busy_writer_keeps_the_last_complete_configuration() -> Result<(), ConfigErr
     Ok(())
 }
 
+#[cfg(unix)]
+#[test]
+fn a_writer_that_takes_a_moment_is_waited_for() -> Result<(), ConfigError> {
+    let path = scratch("write-wait");
+    let writer = lock_for_write(&path)?;
+    let slow = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(300));
+        drop(writer);
+    });
+    save(&path, &Config::default())?;
+    assert!(slow.join().is_ok());
+    Ok(())
+}
+
 #[cfg(windows)]
 #[test]
 fn settings_save_survives_a_brief_windows_reader_blocking_replacement()

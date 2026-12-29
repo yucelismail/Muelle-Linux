@@ -15,6 +15,9 @@ use thiserror::Error;
 
 use crate::Config;
 
+/// How long to wait for another writer.
+const PATIENCE: Duration = Duration::from_millis(if cfg!(windows) { 80 } else { 1000 });
+
 /// Error reading or saving the configuration.
 #[derive(Debug, Error)]
 pub enum ConfigError {
@@ -262,7 +265,7 @@ fn lock_for_write(path: &Path) -> Result<File, ConfigError> {
     loop {
         match lock.try_lock() {
             Ok(()) => return Ok(lock),
-            Err(TryLockError::WouldBlock) if start.elapsed() < Duration::from_millis(80) => {
+            Err(TryLockError::WouldBlock) if start.elapsed() < PATIENCE => {
                 thread::sleep(Duration::from_millis(4));
             }
             Err(TryLockError::WouldBlock) => {
@@ -274,6 +277,20 @@ fn lock_for_write(path: &Path) -> Result<File, ConfigError> {
             Err(TryLockError::Error(error)) => return Err(io_error(error)),
         }
     }
+}
+
+/// The new name reaches the disk only with its folder. It is there for everyone
+/// in any case, so a file system that cannot do this is no failure.
+fn sync_folder(path: &Path) {
+    #[cfg(unix)]
+    if let Some(folder) = path.parent() {
+        // A bare name is in the current folder.
+        let here = folder.as_os_str().is_empty();
+        let folder = if here { Path::new(".") } else { folder };
+        let _ = File::open(folder).and_then(|folder| folder.sync_all());
+    }
+    #[cfg(not(unix))]
+    let _ = path;
 }
 
 fn write_config(path: &Path, config: &Config) -> Result<(), ConfigError> {
@@ -297,7 +314,10 @@ fn write_config(path: &Path, config: &Config) -> Result<(), ConfigError> {
     let start = Instant::now();
     loop {
         match fs::rename(&temporary, path) {
-            Ok(()) => return Ok(()),
+            Ok(()) => {
+                sync_folder(path);
+                return Ok(());
+            }
             // Windows can report ACCESS_DENIED as well as SHARING/LOCK_VIOLATION
             // while a scanner/reader briefly omits FILE_SHARE_DELETE. Retry only
             // publication, under the writer lock; never remove the saved file.

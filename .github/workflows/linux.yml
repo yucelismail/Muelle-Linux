@@ -34,7 +34,7 @@ jobs:
             libfontconfig-dev sway swaybg grim dbus-daemon xwayland \
             fonts-noto-core fonts-noto-color-emoji fonts-dejavu-core
 
-      - run: cargo fmt -p muelle-core -p muelle-config -p muelle-weather -p muelle-xdg -p muelle-wayland -p muelle-desktop -p muelle-linux --check
+      - run: cargo fmt -p muelle-core -p muelle-config -p muelle-weather -p muelle-xdg -p muelle-wayland -p muelle-desktop -p muelle-linux -p spikes-linux --check
       - run: cargo clippy -p muelle-core -p muelle-config -p muelle-weather -p muelle-xdg -p muelle-wayland -p muelle-desktop -p muelle-linux --all-targets -- -D warnings
       # The dock without D-Bus, which measures what D-Bus costs.
       - run: cargo clippy -p muelle-linux --no-default-features --all-targets -- -D warnings

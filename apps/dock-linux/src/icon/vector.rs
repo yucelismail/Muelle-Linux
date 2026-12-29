@@ -80,7 +80,7 @@ impl Drawing {
 
 /// A picture inside of the file, if it is one of the two common kinds; what
 /// it says about its kind is not asked. Too many pixels are only counted
-/// here, and none of them is decoded then.
+/// here: from then on none is kept, and none of them is decoded.
 fn embedded(data: Arc<Vec<u8>>, pixels: &AtomicU64) -> Option<ImageKind> {
     let kind = match imagesize::image_type(&data).ok()? {
         ImageType::Png => ImageKind::PNG,
@@ -89,7 +89,32 @@ fn embedded(data: Arc<Vec<u8>>, pixels: &AtomicU64) -> Option<ImageKind> {
     };
     let size = imagesize::blob_size(&data).ok()?;
     let more = (size.width as u64).saturating_mul(size.height as u64);
-    let before = pixels.load(Ordering::Relaxed);
-    pixels.store(before.saturating_add(more), Ordering::Relaxed);
-    Some(kind(data))
+    let all = pixels.load(Ordering::Relaxed).saturating_add(more);
+    pixels.store(all, Ordering::Relaxed);
+    (all <= EMBEDDED_PIXELS).then(|| kind(data))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The beginning of a PNG file, up to its size.
+    fn png(width: u32, height: u32) -> Arc<Vec<u8>> {
+        let mut bytes = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        bytes.extend(width.to_be_bytes());
+        bytes.extend(height.to_be_bytes());
+        bytes.extend([8, 6, 0, 0, 0]);
+        Arc::new(bytes)
+    }
+
+    #[test]
+    fn pictures_past_the_most_are_counted_and_not_kept() {
+        let pixels = AtomicU64::new(0);
+        assert!(embedded(png(2000, 1000), &pixels).is_some());
+        assert!(embedded(png(2000, 1000), &pixels).is_some());
+        let last = png(1, 1);
+        assert!(embedded(Arc::clone(&last), &pixels).is_none());
+        assert_eq!(Arc::strong_count(&last), 1);
+        assert_eq!(pixels.load(Ordering::Relaxed), EMBEDDED_PIXELS + 1);
+    }
 }

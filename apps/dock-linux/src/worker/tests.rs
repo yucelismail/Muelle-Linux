@@ -214,6 +214,61 @@ fn a_file_that_breaks_later_is_left_until_it_is_repaired() -> TestResult {
 }
 
 #[test]
+fn what_could_not_be_saved_is_tried_again_with_the_next_work() -> TestResult {
+    let scratch = Scratch::new("again")?;
+    scratch.write("{}")?;
+    let mut worker = scratch.worker()?;
+    scratch.write("{")?;
+    worker.save(recent("a"));
+    news(&mut worker);
+    assert!(worker.running.is_none(), "not again and again");
+    scratch.write("{}")?;
+    worker.scan();
+    news(&mut worker);
+    assert_eq!(scratch.saved()?.ok_or("no file")?.recent, ["a"]);
+    assert!(!worker.save);
+    Ok(())
+}
+
+#[test]
+fn what_could_not_be_saved_goes_with_work_that_waits_already() -> TestResult {
+    let scratch = Scratch::new("waits")?;
+    scratch.write("{}")?;
+    let mut worker = scratch.worker()?;
+    scratch.write("{")?;
+    worker.save(recent("a"));
+    let start = Instant::now();
+    while let Some(running) = &worker.running
+        && !running.thread.is_finished()
+    {
+        assert!(start.elapsed() < Duration::from_secs(20), "it does not end");
+        thread::sleep(Duration::from_millis(1));
+    }
+    scratch.write("{}")?;
+    // Its end is not known here yet.
+    worker.scan();
+    assert!(worker.scan);
+    news(&mut worker);
+    assert_eq!(scratch.saved()?.ok_or("no file")?.recent, ["a"]);
+    Ok(())
+}
+
+#[test]
+fn another_writer_is_waited_for_only_once() -> TestResult {
+    let scratch = Scratch::new("lock")?;
+    scratch.write("{}")?;
+    let worker = scratch.worker()?;
+    let lock = fs::File::create(scratch.0.join("config/config.json.lock"))?;
+    lock.lock()?;
+    let start = Instant::now();
+    assert!(!worker.context.save(&recent("a"), &AtomicBool::new(false)));
+    let waited = start.elapsed();
+    assert!(waited >= Duration::from_secs(1), "{waited:?}");
+    assert!(waited < Duration::from_millis(1900), "{waited:?}");
+    Ok(())
+}
+
+#[test]
 fn only_what_the_dock_owns_is_saved_and_only_when_it_changes() -> TestResult {
     let scratch = Scratch::new("save")?;
     scratch.write(r#"{"pinned": ["p"], "recent": ["r"]}"#)?;
