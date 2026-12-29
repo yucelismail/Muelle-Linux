@@ -3,10 +3,11 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    ffi::OsString,
+    ffi::{OsStr, OsString},
+    fs,
     mem::MaybeUninit,
     os::{fd::OwnedFd, unix::ffi::OsStrExt},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 use muelle_xdg::{
@@ -28,8 +29,12 @@ const TRIES: usize = 3;
 /// What matters in a folder.
 #[derive(Debug, PartialEq, Eq)]
 enum Interest {
-    /// Desktop files and more folders.
-    Apps,
+    /// Desktop files and more folders in this one. A link to a folder does not
+    /// say that it is one, and once it is gone only these names tell.
+    Apps {
+        folder: PathBuf,
+        links: Vec<OsString>,
+    },
     /// Only this, which leads to a folder of apps once it is there.
     Name(OsString),
 }
@@ -78,24 +83,37 @@ fn watch(fd: &OwnedFd, places: &[Place]) -> Watches {
         | WatchFlags::ONLYDIR;
     let apps = above | WatchFlags::CLOSE_WRITE | WatchFlags::DELETE | WatchFlags::MOVED_FROM;
     let mut watches = Watches::default();
-    let mut add = |folder: &Path, flags, interest| {
+    let mut add = |folder: &Path, flags, interest: &dyn Fn(&Path) -> Interest| {
         // An error if it has gone since.
         if let Ok(number) = inotify::add_watch(fd, folder, flags) {
-            watches.0.entry(number).or_default().push(interest);
+            watches.0.entry(number).or_default().push(interest(folder));
         }
     };
     for place in places {
         if let Place::Above { folder, name } = place {
-            add(folder, above, Interest::Name(name.clone()));
+            add(folder, above, &|_| Interest::Name(name.clone()));
         }
     }
     // The flags of the last call count, should a folder be both.
     for place in places {
         if let Place::Folder(folder) = place {
-            add(folder, apps, Interest::Apps);
+            add(folder, apps, &|folder| Interest::Apps {
+                folder: folder.to_owned(),
+                links: links(folder),
+            });
         }
     }
     watches
+}
+
+/// The links in a folder that are no desktop files by their names.
+fn links(folder: &Path) -> Vec<OsString> {
+    let items = fs::read_dir(folder).into_iter().flatten().flatten();
+    items
+        .filter(|item| item.file_type().is_ok_and(|kind| kind.is_symlink()))
+        .map(|item| item.file_name())
+        .filter(|name| !name.as_bytes().ends_with(b".desktop"))
+        .collect()
 }
 
 impl Watches {
@@ -153,7 +171,18 @@ impl Watches {
         let itself = ReadFlags::DELETE_SELF | ReadFlags::MOVE_SELF | ReadFlags::UNMOUNT;
         flags.intersects(itself)
             || interests.iter().any(|interest| match interest {
-                Interest::Apps => flags.contains(ReadFlags::ISDIR) || name.ends_with(b".desktop"),
+                Interest::Apps { folder, links } => {
+                    let name = OsStr::from_bytes(name);
+                    // Where it leads is not looked at: that may take long.
+                    let is_link = || {
+                        let item = fs::symlink_metadata(folder.join(name));
+                        item.is_ok_and(|item| item.is_symlink())
+                    };
+                    flags.contains(ReadFlags::ISDIR)
+                        || name.as_bytes().ends_with(b".desktop")
+                        || links.iter().any(|link| link == name)
+                        || flags.intersects(ReadFlags::CREATE | ReadFlags::MOVED_TO) && is_link()
+                }
                 Interest::Name(wanted) => wanted.as_bytes() == name,
             })
     }
@@ -220,6 +249,30 @@ mod tests {
         let watches = renew(&fd, &scratch.dirs(), &watches);
         assert_eq!(watches.0.len(), 3);
         fs::write(apps.join("more/c.desktop"), "")?;
+        assert!(watches.noticed(&fd, None));
+        Ok(())
+    }
+
+    #[test]
+    fn links_to_folders_are_noticed() -> TestResult {
+        use std::os::unix::fs::symlink;
+
+        let scratch = Scratch::new("links")?;
+        let apps = scratch.0.join("home/share/applications");
+        let store = scratch.0.join("store");
+        fs::create_dir_all(&apps)?;
+        fs::create_dir_all(&store)?;
+        let fd = open()?;
+        let watches = renew(&fd, &scratch.dirs(), &Watches::default());
+        symlink(&store, apps.join("more"))?;
+        assert!(watches.noticed(&fd, None));
+        let watches = renew(&fd, &scratch.dirs(), &watches);
+        fs::write(store.join("a.desktop"), "")?;
+        assert!(watches.noticed(&fd, None));
+        fs::write(apps.join("other"), "")?;
+        fs::remove_file(apps.join("other"))?;
+        assert!(!watches.noticed(&fd, None));
+        fs::remove_file(apps.join("more"))?;
         assert!(watches.noticed(&fd, None));
         Ok(())
     }

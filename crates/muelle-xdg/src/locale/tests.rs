@@ -48,8 +48,22 @@ fn the_c_locale_means_no_translation() {
         let vars = [("LANGUAGE", "de"), ("LANG", value)];
         assert!(tags(&vars).is_empty(), "{value}");
     }
-    let listed = [("LANGUAGE", "C:de"), ("LANG", "tr")];
-    assert_eq!(tags(&listed), ["de"]);
+}
+
+/// As GLib does, which takes only `C` for a language without translations.
+#[test]
+fn no_language_after_c_is_used() {
+    for (list, expected) in [
+        ("C:de", &[][..]),
+        ("C.UTF-8:de", &[]),
+        ("fr:C:de", &["fr"]),
+        ("de:C", &["de"]),
+        ("POSIX:de", &["de"]),
+        (":de", &["de"]),
+    ] {
+        let vars = [("LANGUAGE", list), ("LANG", "tr_TR.UTF-8")];
+        assert_eq!(tags(&vars), expected, "{list}");
+    }
 }
 
 #[test]

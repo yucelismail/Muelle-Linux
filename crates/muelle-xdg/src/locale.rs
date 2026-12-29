@@ -36,6 +36,10 @@ impl Locale {
         if !is_untranslated(&messages) {
             let languages = set("LANGUAGE").unwrap_or(messages);
             for name in languages.split(':') {
+                // What comes after the text as it is never has its turn.
+                if split(name).0 == "C" {
+                    break;
+                }
                 if is_untranslated(name) {
                     continue;
                 }
