@@ -182,6 +182,16 @@ pub struct Taken {
     pub side: f32,
 }
 
+/// What has become of an open menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kept {
+    Same,
+    /// It looks different, with all rows where they were.
+    Redrawn,
+    /// It has other rows.
+    Gone,
+}
+
 /// Whoever knows what the menus are for. There is one at a time.
 pub trait Menus {
     /// The menu for this click; `None` if there is none for what it is on.
@@ -194,7 +204,11 @@ pub trait Menus {
     /// Whether the left button opens the menu of this item, too.
     fn opens_at_once(&self, key: &str) -> bool;
 
-    /// Asked again after `Shell::relabel` and `Shell::redraw`.
+    /// Asked after each round of events, for the item and the output that the
+    /// menu was opened for.
+    fn keeps(&mut self, key: &str, output: Option<&str>) -> Kept;
+
+    /// Asked again after `Shell::relabel`, `Shell::redraw` and `Kept::Redrawn`.
     fn draw(&mut self, canvas: MenuCanvas<'_>) -> MenuDrawn;
 
     /// `click` is the one on the row, for the item whose menu it is.
@@ -1181,6 +1195,12 @@ impl Shell {
             .is_some_and(|catches| !self.dock_sizes().eq(catches.docks.iter().copied()))
         {
             self.close_menu("another dock has changed");
+        } else if let Some(menu) = self.menu.as_mut().filter(|menu| !menu.is_lent()) {
+            match self.options.menus.keeps(&menu.key, menu.output.as_deref()) {
+                Kept::Same => {}
+                Kept::Redrawn => menu.drawn = None,
+                Kept::Gone => self.close_menu("its rows have changed"),
+            }
         }
     }
 

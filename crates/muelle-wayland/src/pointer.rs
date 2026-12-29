@@ -159,7 +159,10 @@ impl Shell {
         const LEFT: Option<Button> = Some(Button::Left);
         match event.kind {
             // Its place is not yet the pointer's in Hyprland.
-            PointerEventKind::Enter { .. } | PointerEventKind::Axis { .. } => {}
+            PointerEventKind::Enter { .. } if self.capabilities.lets_go() => {}
+            // It may stay there: the menu can also open under it.
+            PointerEventKind::Enter { .. } => self.menu_pointed(event.position),
+            PointerEventKind::Axis { .. } => {}
             PointerEventKind::Motion { .. } => {
                 self.menu_pointed(event.position);
                 if self.menu_pulls(event.position) {

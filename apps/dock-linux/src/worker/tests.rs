@@ -260,6 +260,7 @@ fn a_thread_that_hangs_does_not_hold_the_end() -> TestResult {
     let mut worker = scratch.worker()?;
     let (_open, never) = channel::<()>();
     worker.running = Some(Running {
+        scans: false,
         stop: Arc::default(),
         thread: thread::spawn(move || {
             let _ = never.recv();
@@ -287,6 +288,9 @@ fn a_thread_that_is_told_to_end_saves_nothing() -> TestResult {
         ping: worker.ping.clone(),
     };
     work(true).run();
+    // Also if it is told so only now, when it already waits for the file.
+    let stop = AtomicBool::new(true);
+    assert!(!worker.context.save(&recent("old"), &stop));
     assert_eq!(fs::read_to_string(scratch.settings())?, "{}");
     work(false).run();
     assert_eq!(scratch.saved()?.ok_or("no file")?.recent, ["old"]);
@@ -298,6 +302,7 @@ fn a_window_is_asked_about_once() -> TestResult {
     let mut worker = Scratch::new("asks")?.worker()?;
     let (_open, never) = channel::<()>();
     worker.running = Some(Running {
+        scans: false,
         stop: Arc::default(),
         thread: thread::spawn(move || {
             let _ = never.recv();

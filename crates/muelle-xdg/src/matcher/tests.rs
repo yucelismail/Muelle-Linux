@@ -398,6 +398,64 @@ fn process_when_the_app_id_says_nothing() {
 }
 
 #[test]
+fn a_process_is_known_behind_the_options_of_its_launcher() {
+    let m = matcher(&[
+        (
+            "viewer.desktop",
+            "Exec=java -cp /opt/lib.jar -jar /opt/viewer.jar",
+        ),
+        ("notes.desktop", "Exec=python3 -W ignore /opt/notes.py"),
+        ("backup.desktop", "Exec=pkexec backup"),
+        ("lib.desktop", "Exec=/opt/lib"),
+        ("script.desktop", "Exec=perl -W /opt/script.pl"),
+        ("game.desktop", "Exec=wine /opt/Game.exe"),
+    ]);
+    let process = |line: &str, exe: &str| {
+        let args: Vec<String> = line.split(' ').map(str::to_owned).collect();
+        let window = Window {
+            app_id: "",
+            exe: Some(Path::new(exe)),
+            args: &args,
+        };
+        m.find(window).map(|found| found.id.to_owned())
+    };
+    for (line, exe, id) in [
+        (
+            "java -cp /opt/lib.jar -jar /opt/viewer.jar",
+            "/usr/lib/jvm/bin/java",
+            Some("viewer.desktop"),
+        ),
+        (
+            "python3 -W ignore /opt/notes.py",
+            "/usr/bin/python3.12",
+            Some("notes.desktop"),
+        ),
+        // Not a value for this one.
+        (
+            "perl -W /opt/script.pl",
+            "/usr/bin/perl",
+            Some("script.desktop"),
+        ),
+        (
+            "pkexec -u root backup",
+            "/usr/bin/pkexec",
+            Some("backup.desktop"),
+        ),
+        // Wine has been updated since.
+        (
+            "/opt/Game.exe",
+            "/usr/lib/wine/wine64-preloader (deleted)",
+            Some("game.desktop"),
+        ),
+        ("wine /opt/Game.exe", "/usr/bin/bash", Some("game.desktop")),
+        // Somebody looks for it.
+        ("grepper wine Game.exe", "/usr/bin/grepper", None),
+    ] {
+        assert_eq!(process(line, exe).as_deref(), id, "{line}");
+    }
+}
+
+#[test]
 fn an_id_may_itself_end_with_desktop() {
     let m = matcher(&[
         ("org.telegram.desktop.desktop", "Exec=Telegram -- %u"),

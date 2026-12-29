@@ -10,7 +10,7 @@ use std::{
 };
 
 use muelle_core::frame::DockEdge;
-use muelle_wayland::{MenuLayout, MenuPlace, Taken};
+use muelle_wayland::{Kept, MenuLayout, MenuPlace, Taken};
 
 use crate::{
     label::{
@@ -154,6 +154,21 @@ impl View {
             view.grid((2.0f32.mul_add(-MARGIN, width), height));
         }
         view
+    }
+
+    /// Takes the apps as they are now. They stay in their places, so there must
+    /// be the same ones; what they look like may be new.
+    pub fn follow(&mut self, members: Vec<Member>) -> Kept {
+        let same = |(old, new): (&Member, &Member)| old.app == new.app && old.name == new.name;
+        if members == self.members {
+            Kept::Same
+        } else if members.len() == self.members.len() && self.members.iter().zip(&members).all(same)
+        {
+            self.members = members;
+            Kept::Redrawn
+        } else {
+            Kept::Gone
+        }
     }
 
     /// Takes how wide the names are.
@@ -687,6 +702,21 @@ mod tests {
             scale: 120,
         };
         View::new((0..count).map(member).collect(), &place, |_| None)
+    }
+
+    #[test]
+    fn an_open_group_follows_its_apps_as_long_as_they_are_the_same() {
+        let mut view = view(3, DockEdge::Bottom, (1280, 700));
+        let mut members = view.members.clone();
+        assert_eq!(view.follow(members.clone()), Kept::Same);
+        members[1].running = true;
+        members[2].icon = None;
+        assert_eq!(view.follow(members.clone()), Kept::Redrawn);
+        assert_eq!(view.members, members);
+        members.swap(0, 1);
+        assert_eq!(view.follow(members.clone()), Kept::Gone);
+        members.pop();
+        assert_eq!(view.follow(members), Kept::Gone);
     }
 
     fn drawn(view: &View, elapsed: f32, highlighted: Option<usize>) -> (Vec<Pixel>, usize, bool) {

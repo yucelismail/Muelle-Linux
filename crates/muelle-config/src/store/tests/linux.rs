@@ -248,6 +248,29 @@ fn the_folder_of_the_settings_is_private() -> io::Result<()> {
     Ok(())
 }
 
+#[test]
+fn the_files_are_private_in_a_folder_that_is_not() -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let path = scratch("open");
+    let folder = path.parent().map(Path::to_owned).unwrap_or_default();
+    fs::create_dir_all(&folder)?;
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o755))?;
+    let lock = path.with_extension("json.lock");
+    let mode = |path: &Path| Ok::<_, io::Error>(fs::metadata(path)?.permissions().mode() & 0o777);
+    // New ones, and those that an older version has left.
+    for _ in 0..2 {
+        assert!(update_intact(&path, |_| Some(Config::default())).is_ok());
+        assert_eq!((mode(&path)?, mode(&lock)?), (0o600, 0o600));
+        let left = beside(&path, ".tmp");
+        fs::write(&left, "")?;
+        for path in [&path, &lock, &left] {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o664))?;
+        }
+    }
+    Ok(())
+}
+
 /// Some keep their settings elsewhere, with a link to them in `~/.config`.
 #[test]
 fn a_link_to_the_settings_stays_one() -> Result<(), Box<dyn Error>> {

@@ -215,6 +215,33 @@ fn create_folder(folder: &Path) -> io::Result<()> {
         .create(folder)
 }
 
+/// For the files next to the settings, one of which becomes them. On Unix only
+/// the user can read them, also in a folder that others can: who can open the
+/// lock can hold it.
+fn private_file() -> fs::OpenOptions {
+    let mut options = File::options();
+    options.write(true).create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+
+        options.mode(0o600);
+    }
+    options
+}
+
+/// The same for one that was there before. If that fails, it is as it was.
+fn make_private(file: &File) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
+    }
+    #[cfg(not(unix))]
+    let _ = file;
+}
+
 fn lock_for_write(path: &Path) -> Result<File, ConfigError> {
     let io_error = |source| ConfigError::Io {
         path: path.to_owned(),
@@ -225,13 +252,12 @@ fn lock_for_write(path: &Path) -> Result<File, ConfigError> {
     }
     // Lock a separate file so the atomic rename cannot replace the lock.
     // Closing the handle releases it, including when a process exits.
-    let lock = File::options()
+    let lock = private_file()
         .read(true)
-        .write(true)
-        .create(true)
         .truncate(false)
         .open(path.with_extension("json.lock"))
         .map_err(io_error)?;
+    make_private(&lock);
     let start = Instant::now();
     loop {
         match lock.try_lock() {
@@ -259,7 +285,11 @@ fn write_config(path: &Path, config: &Config) -> Result<(), ConfigError> {
     let text = serde_json::to_string_pretty(config)?;
     // Reach the disk before the rename publishes it: after a power cut, a
     // renamed file whose data was still cached can come back empty or zeroed.
-    let mut file = File::create(&temporary).map_err(io_error)?;
+    let mut file = private_file()
+        .truncate(true)
+        .open(&temporary)
+        .map_err(io_error)?;
+    make_private(&file);
     file.write_all(text.as_bytes())
         .and_then(|()| file.sync_all())
         .map_err(io_error)?;
