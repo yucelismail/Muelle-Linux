@@ -247,3 +247,65 @@ fn the_folder_of_the_settings_is_private() -> io::Result<()> {
     assert_eq!(mode, Some(0o700));
     Ok(())
 }
+
+/// Some keep their settings elsewhere, with a link to them in `~/.config`.
+#[test]
+fn a_link_to_the_settings_stays_one() -> Result<(), Box<dyn Error>> {
+    use std::os::unix::fs::symlink;
+
+    let path = scratch("linked");
+    let folder = path.parent().ok_or("parent")?;
+    fs::create_dir_all(folder.join("kept"))?;
+    // Two links, the first relative and the second absolute, to a file that is
+    // not there yet.
+    let real = folder.join("kept/muelle.json");
+    symlink("kept/link.json", &path)?;
+    symlink(&real, folder.join("kept/link.json"))?;
+    let is_link = || fs::symlink_metadata(&path).is_ok_and(|data| data.is_symlink());
+
+    let pinned = |id: &str| Config {
+        pinned: vec![id.into()],
+        ..Config::default()
+    };
+    let saved = || fs::read_to_string(&real).unwrap_or_default();
+    save(&path, &pinned("one.desktop"))?;
+    assert!(is_link() && saved().contains("one.desktop"));
+    update(&path, |_| Ok(pinned("two.desktop")))?;
+    assert!(is_link() && saved().contains("two.desktop"));
+    update_intact(&path, |_| Some(pinned("three.desktop")))?;
+    assert!(is_link() && saved().contains("three.desktop"));
+
+    // What cannot be read is kept beside the file, and the link still leads
+    // to the settings.
+    fs::write(&real, "{")?;
+    update(&path, |saved| Ok(saved.unwrap_or_default()))?;
+    assert!(is_link() && load(&path)?.is_some());
+    assert_eq!(
+        fs::read_to_string(real.with_extension("json.corrupt"))?,
+        "{"
+    );
+
+    // The names of other files there are not taken.
+    let other = folder.join("kept/muelle.linux");
+    fs::remove_file(&path)?;
+    symlink(&other, &path)?;
+    fs::write(&other, "[")?;
+    update(&path, |saved| Ok(saved.unwrap_or_default()))?;
+    assert_eq!(
+        fs::read_to_string(folder.join("kept/muelle.linux.corrupt"))?,
+        "["
+    );
+    assert_eq!(
+        fs::read_to_string(real.with_extension("json.corrupt"))?,
+        "{"
+    );
+
+    // Links in a circle are an error, and stay.
+    fs::remove_file(&path)?;
+    symlink("config.json", &path)?;
+    assert!(save(&path, &Config::default()).is_err() && is_link());
+    assert!(update(&path, |_| Ok(Config::default())).is_err() && is_link());
+    assert!(update_intact(&path, |_| Some(Config::default())).is_err() && is_link());
+    fs::remove_dir_all(folder)?;
+    Ok(())
+}
