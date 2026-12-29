@@ -22,7 +22,8 @@ use std::{
 
 use futures_lite::future::block_on;
 use muelle_desktop::{
-    Bus, Environment, How, Kind, Launch, Launcher, Outcome, Problem, Settings, Theme, serve,
+    Bus, Environment, How, Kind, Launch, Launcher, MagicLamp, Outcome, Problem, Settings, Theme,
+    serve,
 };
 use zbus::{
     Connection,
@@ -1098,5 +1099,84 @@ fn a_program_outlives_the_dock_and_gets_nothing_of_its_own() -> TestResult {
     assert!(!text.contains("of-the-dock"), "{text}");
     assert_eq!(text.lines().filter(|line| *line == "/dev/null").count(), 3);
     fs::remove_dir_all(&folder)?;
+    Ok(())
+}
+
+/// Tells what it was asked, and does not answer one of the requests.
+struct Kwin {
+    asked: mpsc::Sender<(&'static str, String)>,
+    hangs_at: &'static str,
+}
+
+impl Kwin {
+    async fn answer(&self, method: &'static str, effect: String, answer: bool) -> bool {
+        let _ = self.asked.send((method, effect));
+        if method == self.hangs_at {
+            std::future::pending::<()>().await;
+        }
+        answer
+    }
+}
+
+#[interface(name = "org.kde.kwin.Effects")]
+impl Kwin {
+    #[zbus(name = "isEffectLoaded")]
+    async fn is_loaded(&self, name: String) -> bool {
+        let squash = name == "squash";
+        self.answer("isEffectLoaded", name, squash).await
+    }
+
+    #[zbus(name = "loadEffect")]
+    async fn load(&self, name: String) -> bool {
+        self.answer("loadEffect", name, true).await
+    }
+
+    #[zbus(name = "unloadEffect")]
+    async fn unload(&self, name: String) {
+        self.answer("unloadEffect", name, true).await;
+    }
+}
+
+/// What KWin is asked by a dock that ends while KWin does not answer this.
+fn asked_when_it_hangs_at(method: &'static str) -> Result<Vec<String>, Error> {
+    let bus = TestBus::start(&format!("lamp-{method}"))?;
+    let (asked, requests) = mpsc::channel();
+    let kwin = Kwin {
+        asked,
+        hangs_at: method,
+    };
+    let _kwin = block_on(
+        Builder::address(bus.address.as_str())?
+            .serve_at("/Effects", kwin)?
+            .name("org.kde.KWin")?
+            .build(),
+    )?;
+    let (launcher, _lines) = launcher(Some(&bus))?;
+    let lamp = MagicLamp::begin(&launcher);
+    let mut all = Vec::new();
+    let mut take = |wait| -> Result<bool, Error> {
+        let (name, effect) = requests.recv_timeout(wait)?;
+        all.push(format!("{name} {effect}"));
+        Ok(name == method)
+    };
+    while !take(LONG)? {}
+    let start = Instant::now();
+    lamp.end();
+    assert!(start.elapsed() < LONG / 4);
+    while take(SHORT).is_ok() {}
+    Ok(all)
+}
+
+#[test]
+fn a_dock_that_ends_early_leaves_kwin_as_it_was() -> TestResult {
+    let looks = ["isEffectLoaded magiclamp", "isEffectLoaded squash"];
+    let back = ["loadEffect squash", "unloadEffect magiclamp"];
+    let changes = ["loadEffect magiclamp", "unloadEffect squash"];
+    // Nothing has changed yet, and nothing does any more.
+    assert_eq!(asked_when_it_hangs_at("isEffectLoaded")?, looks[..1]);
+    let asked = asked_when_it_hangs_at("loadEffect")?;
+    assert_eq!(asked, [&looks[..], &changes[..1], &back[..]].concat());
+    let asked = asked_when_it_hangs_at("unloadEffect")?;
+    assert_eq!(asked, [&looks[..], &changes[..], &back[..]].concat());
     Ok(())
 }

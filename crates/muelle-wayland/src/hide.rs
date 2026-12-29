@@ -14,6 +14,9 @@ const DWELL: Duration = Duration::from_millis(180);
 /// How long the dock stays once nothing keeps it (`HIDE_DELAY_MS` of
 /// `apps/dock/src/app.rs`).
 const DELAY: Duration = Duration::from_millis(300);
+/// How long a new dock stays away at most while nobody can say whether a window
+/// is where it is.
+const DOUBT: Duration = Duration::from_millis(500);
 
 /// A pointer at the edge under which the dock is hidden.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -34,6 +37,10 @@ pub(crate) struct Hide {
     smart: bool,
     /// A window is where the dock is.
     covered: bool,
+    /// Whether that has never been known.
+    unsure: bool,
+    /// Until when the dock waits for it, once it is on the screen.
+    doubts: Option<Instant>,
     /// From 0, where the dock is there, to 1.
     slide: Spring,
     /// The pointers at the edge while it is away.
@@ -47,15 +54,17 @@ pub(crate) struct Hide {
 }
 
 impl Hide {
-    /// Without `how` the dock is always there. One that always hides starts
-    /// hidden.
+    /// Without `how` the dock is always there. Any other starts hidden: one
+    /// that goes for windows would else be seen for a moment on top of them.
     pub fn new(how: Option<Hiding>) -> Self {
         let smart = how.is_some_and(|how| how.smart);
-        let at = if how.is_some() && !smart { 1.0 } else { 0.0 };
+        let at = if how.is_some() { 1.0 } else { 0.0 };
         Self {
             hides: how.is_some(),
             smart,
             covered: false,
+            unsure: smart,
+            doubts: None,
             slide: Spring::at(at, how.map_or(1.0, |how| how.speed)),
             resting: Vec::new(),
             leaves: None,
@@ -68,8 +77,17 @@ impl Hide {
         self.smart
     }
 
-    pub const fn is_covered(&self) -> bool {
-        self.covered
+    /// It is to hide in another way from now on. `decide` then lets it come if
+    /// it no longer does.
+    pub fn change(&mut self, how: Option<Hiding>) {
+        self.hides = how.is_some();
+        self.smart = how.is_some_and(|how| how.smart);
+        self.unsure &= self.smart;
+        self.covered &= self.smart;
+        self.leaves = None;
+        if let Some(how) = how {
+            self.slide.omega = how.speed;
+        }
     }
 
     /// Whether a window is where the dock is. It then goes at once, unless
@@ -79,6 +97,16 @@ impl Hide {
             self.leaves = Some(self.after_peek(now, Duration::ZERO));
         }
         self.covered = covered;
+        self.unsure = false;
+    }
+
+    /// Nobody can say whether a window is there. A dock that is on the screen
+    /// waits for that, but not for long.
+    pub fn doubt(&mut self, now: Instant) {
+        if self.unsure {
+            let ends = *self.doubts.get_or_insert(now + DOUBT);
+            self.unsure = now < ends;
+        }
     }
 
     /// Without the way there: nobody has seen the dock yet.
@@ -87,7 +115,7 @@ impl Hide {
     }
 
     const fn is_wanted(&self) -> bool {
-        !self.hides || (self.smart && !self.covered)
+        !self.hides || (self.smart && !self.covered && !self.unsure)
     }
 
     /// It is wholly there.
@@ -214,12 +242,12 @@ impl Hide {
     /// `filled`: a window fills the screen, over which the dock does not come.
     /// Returns the pointer for which it comes out now.
     pub fn decide(&mut self, now: Instant, kept: bool, filled: bool) -> Option<Rest> {
-        if !self.hides {
-            return None;
-        }
         if self.is_wanted() && self.goes() {
             // It comes to a pointer that may not move again.
             return self.come();
+        }
+        if !self.hides {
+            return None;
         }
         if !self.goes() {
             self.watch(now, kept);
@@ -243,7 +271,9 @@ impl Hide {
     /// When `decide` is to be asked again if nothing happens until then.
     pub fn next(&self) -> Option<Instant> {
         if self.goes() {
-            self.resting.iter().filter_map(|rest| rest.due).min()
+            let doubts = self.doubts.filter(|_| self.unsure);
+            let due = self.resting.iter().filter_map(|rest| rest.due);
+            due.chain(doubts).min()
         } else {
             self.leaves
         }
@@ -497,7 +527,9 @@ mod tests {
             speed: 36.0,
             smart: true,
         }));
+        hide.cover(now, false);
         hide.decide(now, false, false);
+        settle(&mut hide);
         hide.decide(after(now, 9000), false, false);
         assert!(hide.is_out() && hide.next().is_none());
         // At once.
@@ -574,6 +606,66 @@ mod tests {
         assert_eq!(stays.next(), None);
     }
 
+    const SMART: Option<Hiding> = Some(Hiding {
+        speed: 36.0,
+        smart: true,
+    });
+
+    #[test]
+    fn a_smart_one_stays_away_until_it_is_known_what_is_there() {
+        let now = Instant::now();
+        let mut hide = Hide::new(SMART);
+        assert_eq!(hide.decide(now, false, false), None);
+        assert!(hide.is_away() && hide.next().is_none());
+        hide.cover(now, false);
+        hide.decide(now, false, false);
+        assert!(!hide.goes());
+        // Under a window it never comes.
+        let mut hide = Hide::new(SMART);
+        hide.doubt(now);
+        hide.cover(now, true);
+        hide.decide(after(now, 900), false, false);
+        assert!(hide.is_away() && hide.next().is_none());
+    }
+
+    #[test]
+    fn a_smart_one_does_not_wait_forever() {
+        let now = Instant::now();
+        let mut hide = Hide::new(SMART);
+        hide.doubt(now);
+        hide.decide(now, false, false);
+        assert!(hide.is_away());
+        assert_eq!(hide.next(), Some(after(now, 500)));
+        hide.doubt(after(now, 499));
+        hide.decide(after(now, 499), false, false);
+        assert!(hide.is_away());
+        hide.doubt(after(now, 500));
+        hide.decide(after(now, 500), false, false);
+        assert!(!hide.goes());
+        // Later doubts leave it as it is.
+        hide.cover(after(now, 600), true);
+        hide.decide(after(now, 600), false, false);
+        settle(&mut hide);
+        hide.doubt(after(now, 9000));
+        hide.decide(after(now, 9000), false, false);
+        assert!(hide.is_away());
+    }
+
+    #[test]
+    fn one_that_no_longer_hides_comes_back_for_good() {
+        let now = Instant::now();
+        let mut hide = Hide::new(SMART);
+        hide.cover(now, true);
+        hide.decide(now, false, false);
+        assert!(hide.is_away());
+        hide.change(None);
+        hide.decide(now, false, false);
+        settle(&mut hide);
+        assert!(hide.is_out());
+        hide.decide(after(now, 9000), false, false);
+        assert!(hide.is_out() && hide.next().is_none());
+    }
+
     #[test]
     fn it_comes_to_a_pointer_that_waits_at_the_edge() {
         let now = Instant::now();
@@ -599,6 +691,8 @@ mod tests {
             speed: 36.0,
             smart: true,
         }));
+        hide.cover(now, false);
+        hide.decide(now, true, false);
         hide.cover(now, true);
         hide.decide(now, true, false);
         assert!(!hide.goes() && hide.next().is_none());

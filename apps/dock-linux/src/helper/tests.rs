@@ -57,6 +57,15 @@ fn one_that_does_not_end_is_ended() {
 }
 
 #[test]
+fn nothing_is_started_once_it_is_to_stop() {
+    let stop = AtomicBool::new(true);
+    // One that is not there would be another failure.
+    let missing = Command::new("/nonexistent/program");
+    let result = collect(missing, 4, SOON, &stop);
+    assert!(matches!(result, Err(Failure::Stopped)));
+}
+
+#[test]
 fn a_request_to_stop_is_seen_while_waiting() {
     let stop = AtomicBool::new(false);
     thread::scope(|scope| {

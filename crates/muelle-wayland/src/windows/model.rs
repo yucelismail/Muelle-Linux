@@ -282,6 +282,10 @@ impl Model {
         }
     }
 
+    pub const fn is_listed(&self) -> bool {
+        self.listed
+    }
+
     pub fn set_order(&mut self, mut order: Vec<WindowId>) {
         let mut seen = HashSet::new();
         order.retain(|&id| self.entries.contains_key(&id) && seen.insert(id));
@@ -331,7 +335,7 @@ impl Model {
             return Front::Other;
         }
         match entry.place {
-            Place::Frame(spot) if spot.width > 0 && spot.height > 0 => Front::App(Some(spot)),
+            Place::Frame(spot) if spot.is_known() => Front::App(Some(spot)),
             Place::On(_) => Front::App(None),
             // Still to be told.
             Place::Frame(_) | Place::Unknown => Front::Other,
@@ -364,7 +368,10 @@ impl Model {
                 let changed = std::mem::take(&mut entry.changed);
                 match (entry.told, shows) {
                     (false, true) => self.news.opened.push(id),
-                    (true, false) => self.news.closed.push(id),
+                    (true, false) => {
+                        self.news.closed.push(id);
+                        self.told_order.retain(|other| *other != id);
+                    }
                     (true, true) if changed => self.news.changed.push(id),
                     _ => {}
                 }
@@ -670,6 +677,18 @@ mod tests {
         model.set_order(vec![a, b, a]);
         assert_eq!(model.take_news(nowhere), None);
         assert_eq!(model.order().collect::<Vec<_>>(), [a]);
+    }
+
+    #[test]
+    fn a_window_that_leaves_the_taskbar_is_no_other_order() {
+        let mut model = listed();
+        let (a, b) = (open(&mut model, "a"), open(&mut model, "b"));
+        model.raise(a);
+        model.raise(b);
+        model.take_news(nowhere);
+        model.set_state(a, State::default(), true);
+        let news = model.take_news(nowhere).expect("it is gone");
+        assert_eq!((news.closed, news.reordered), (vec![a], false));
     }
 
     #[test]

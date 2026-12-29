@@ -154,6 +154,8 @@ pub fn collect(
             Ok(left.min(GLANCE))
         }
     };
+    // Not even begun for a dock that ends.
+    glance()?;
     command.stdout(Stdio::piped()).stderr(Stdio::null());
     let mut running = Running(command.spawn()?);
     let mut output = running.0.stdout.take().ok_or(Failure::Output)?;

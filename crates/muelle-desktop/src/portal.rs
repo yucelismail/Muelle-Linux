@@ -183,6 +183,13 @@ async fn read_and_wait(
     let mut last = None;
     let mut read: Option<Instant> = None;
     let mut failure = None;
+    news.drain().await?;
+    if !news.stale {
+        // It ended just now, and may never come back. Whoever waits for the
+        // first answer is not to wait for that.
+        on_theme(None);
+        log("cannot read the desktop's theme: the portal has ended");
+    }
     loop {
         news.gather().await?;
         if let Some(rest) = read.and_then(|read| PACE.checked_sub(read.elapsed())) {
@@ -303,13 +310,18 @@ impl News {
         }
     }
 
-    /// Takes the messages that have already arrived, without waiting. After
-    /// that something is to be read, now or later.
+    /// Takes the messages that have already arrived, without waiting.
+    async fn drain(&mut self) -> zbus::Result<()> {
+        while let Some(result) = poll_once(self.next()).await {
+            result?;
+        }
+        Ok(())
+    }
+
+    /// The same, and after that something is to be read, now or later.
     async fn gather(&mut self) -> zbus::Result<()> {
         loop {
-            while let Some(result) = poll_once(self.next()).await {
-                result?;
-            }
+            self.drain().await?;
             if self.stale {
                 return Ok(());
             }

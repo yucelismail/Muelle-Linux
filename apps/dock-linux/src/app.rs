@@ -231,6 +231,9 @@ fn show(event_loop: &mut EventLoop<'static, Shell>, signals: Signals) -> Result<
         if shell.has_menus() {
             store.borrow_mut().set_rows(menu::names(&strings));
         }
+        // Not before: the first scan writes the settings, and a dock that
+        // cannot be shown is to leave nothing behind.
+        worker.worker.borrow_mut().scan();
         shell.run(event_loop)
     });
     #[cfg(feature = "dbus")]
@@ -655,8 +658,9 @@ fn apps(config: &Config, dirs: &BaseDirs) -> Apps {
     apps
 }
 
-/// Has all installed apps read, now and whenever they change. Until they are
-/// there, the docks show only what is pinned and what was used last.
+/// Takes the installed apps once they are read, and has them read again
+/// whenever they change. Until then the docks show only what is pinned and what
+/// was used last.
 fn follow_apps(
     event_loop: &EventLoop<'static, Shell>,
     worked: PingSource,
@@ -688,7 +692,6 @@ fn follow_apps(
             })
             .map_err(|error| anyhow!("cannot watch the folders of the apps: {error}"))?;
     }
-    live.worker.borrow_mut().scan();
     Ok(())
 }
 

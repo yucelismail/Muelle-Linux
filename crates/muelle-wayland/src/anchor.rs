@@ -96,6 +96,10 @@ impl Anchor {
     /// another panel changes.
     pub fn configured(&mut self, size: (u32, u32)) -> bool {
         let size = answer(size, self.size);
+        if size != self.size {
+            // Its corner is not where `follow` had it.
+            self.offset = None;
+        }
         self.answered.replace(size) != Some(size)
     }
 

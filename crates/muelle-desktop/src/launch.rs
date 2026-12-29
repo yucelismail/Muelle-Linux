@@ -185,6 +185,9 @@ pub struct Launcher {
 pub(crate) struct Effect {
     pub old: &'static str,
     pub new: &'static str,
+    /// Ends when that is no longer wanted. `None` for one that is wanted in
+    /// any case.
+    pub wanted: Option<Receiver<()>>,
     done: mpsc::Sender<bool>,
 }
 
@@ -206,10 +209,16 @@ impl Launcher {
         &self,
         old: &'static str,
         new: &'static str,
+        wanted: Option<Receiver<()>>,
     ) -> mpsc::Receiver<bool> {
         let (done, answer) = mpsc::channel();
         // One that is not taken is dropped, which ends the waiting.
-        let _ = self.effects.try_send(Effect { old, new, done });
+        let _ = self.effects.try_send(Effect {
+            old,
+            new,
+            wanted,
+            done,
+        });
         answer
     }
 }

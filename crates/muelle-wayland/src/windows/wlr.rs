@@ -69,6 +69,8 @@ impl Dispatch2<ZwlrForeignToplevelManagerV1, Shell> for GlobalData {
                 }
                 windows.model.clear();
                 windows.backend = None;
+                // Without windows no dock hides for them.
+                shell.rearrange();
                 shell.log("windows: the compositor tells no more");
             }
             _ => {}
