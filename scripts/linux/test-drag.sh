@@ -261,6 +261,46 @@ with_group() { # apps of the group
 }
 folded() { grep -c 'menu folded up' "$LOG" || true; }
 
+# Locks the screen as swaylock does, but without a picture, and unlocks it.
+# The pointer leaves what it is on, whatever button is down.
+lock_and_unlock() {
+  isolated python3 - "$DISPLAY_SOCKET" <<'PY'
+import socket, struct, sys, time
+server = socket.socket(socket.AF_UNIX)
+server.connect(sys.argv[1])
+server.settimeout(5)
+def send(id, opcode, body=b""):
+    server.sendall(struct.pack("<II", id, (8 + len(body)) << 16 | opcode) + body)
+def events():
+    data = b""
+    while True:
+        while len(data) >= 8 and len(data) >= struct.unpack_from("<I", data, 4)[0] >> 16:
+            id, word = struct.unpack_from("<II", data)
+            yield id, word & 0xffff, data[8:word >> 16]
+            data = data[word >> 16:]
+        more = server.recv(65536)
+        if not more:
+            sys.exit("the compositor has hung up")
+        data += more
+name = b"ext_session_lock_manager_v1\0"
+send(1, 1, struct.pack("<I", 2))  # the registry
+for id, event, body in events():
+    if id == 2 and event == 0 and body[8:8 + len(name)] == name:
+        # The manager is 3, and its lock 4.
+        send(2, 0, body[:4] + struct.pack("<I", len(name)) + name + struct.pack("<II", 1, 3))
+        send(3, 1, struct.pack("<I", 4))
+    elif id == 4:
+        if event != 0:
+            sys.exit("the screen cannot be locked")
+        break
+    elif id == 1 and event == 0:
+        sys.exit("error: %r" % body)
+time.sleep(0.3)
+send(4, 2)
+time.sleep(0.1)
+PY
+}
+
 groups() {
   begin "$1: a group folds up from the last app to the first"
   with_group '"red.desktop", "blue.desktop"'
@@ -342,6 +382,12 @@ groups() {
     pointer key 1
     drop
     expect Escape ended
+  fi
+  if [[ $KIND == sway ]]; then
+    take 2 $((W / 2)) $((H - 400))
+    lock_and_unlock
+    expect "the pointer has left" ended
+    drop
   fi
   sleep 0.4
   expect "yellow red+blue" pinned
@@ -472,6 +518,30 @@ in_between() {
   pointer release
   expect 1 grep -c 'menu closed' "$LOG"
 
+  stop_dock
+
+  begin "$1: what moves after a drag takes its time"
+  local with=("${DOCK_ENV[@]}")
+  DOCK_ENV+=(WAYLAND_DEBUG=1)
+  start
+  pointer move "$(x_of 0)" $Y
+  sleep 1
+  pointer press
+  # Let go while the others still make room.
+  pointer move "$(x_of 1)" $Y
+  pointer move $((W / 2 + 30)) $Y
+  sleep 0.04
+  pointer release
+  sleep 1
+  before=$(drawings)
+  pointer move 5 5
+  sleep 1
+  before=$(($(drawings) - before))
+  ((before > 5)) || fail "the dock has shrunk in $before frames"
+  stop_dock
+  DOCK_ENV=("${with[@]}")
+
+  start '"magnification": false'
   begin "$1: a frame is around the one that it would join"
   # The icon has 48 and is 5 from the frame, whose line has 2. What is dragged
   # covers its other side.

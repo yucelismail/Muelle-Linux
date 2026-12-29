@@ -202,6 +202,7 @@ impl AppMenu {
             rows: places,
             shadow: SHADOW,
             columns: None,
+            loose: false,
             gap: GAP,
             center: None,
         };

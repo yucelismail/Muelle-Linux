@@ -220,6 +220,25 @@ PY
   away_from_the_dock
   echo 0.2 >"$WORK/delay"
 
+  begin "its label goes up with it, and comes down again"
+  over red
+  # The places that the label is given across the edge: the highest, the last.
+  label_rows() {
+    tail -c "+$MARK" "$WORK/dock.log" | sed -nE 's/.*wl_subsurface[@#][0-9]+\.set_position\([^,]+, (-?[0-9]+)\).*/\1/p' |
+      awk 'NR == 1 || $1 < top {top = $1} {last = $1} END {print top + 0, last + 0}'
+  }
+  mark
+  echo 1 >"$WORK/delay"
+  press
+  expect red names
+  sleep 1
+  read -r top bottom < <(label_rows)
+  # Half an icon, and never so exactly at the top of the hop that a frame falls.
+  ((bottom - top >= 21 && bottom - top <= 25)) || fail "between $top and $bottom"
+  nothing_open
+  away_from_the_dock
+  echo 0.2 >"$WORK/delay"
+
   begin "it rises by half an icon, only the one, and is back where it was"
   still
   picture rest

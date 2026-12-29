@@ -146,6 +146,11 @@ impl Shell {
                 Some(Button::Left) => self.close_menu("the button is down again"),
                 _ => {}
             },
+            // Without a release, such as when the screen is locked.
+            PointerEventKind::Leave { .. } => {
+                self.release_all(number);
+                self.pointer_left(number);
+            }
             _ => {}
         }
     }

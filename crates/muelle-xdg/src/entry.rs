@@ -330,6 +330,10 @@ fn groups(bytes: &[u8]) -> HashMap<&str, Group<'_>> {
     let mut current = None;
     for line in bytes.split(|byte| *byte == b'\n') {
         let Ok(line) = std::str::from_utf8(line).map(str::trim) else {
+            // What follows a header is not the group's before it.
+            if line.trim_ascii_start().starts_with(b"[") {
+                current = None;
+            }
             continue;
         };
         if line.starts_with('#') {

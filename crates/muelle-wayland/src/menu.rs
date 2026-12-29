@@ -82,8 +82,10 @@ pub struct MenuLayout {
     /// From top to bottom, each from its first line to the one after its last.
     pub rows: Vec<Range<u32>>,
     /// The same from left to right, for rows that are not as wide as the menu.
-    /// What is between those is no part of it.
     pub columns: Option<Vec<Range<u32>>>,
+    /// What is between the rows is no part of it: a click there is one beside
+    /// the menu.
+    pub loose: bool,
     /// Between the icon and it.
     pub gap: u32,
     /// What is to be above the middle of the icon, from the left, unless that
@@ -559,8 +561,7 @@ impl Menu {
             xdg.set_window_geometry(0, 0, wide, high);
         }
         if self.around != around {
-            if let Some(columns) = &self.layout.columns {
-                // A click between the rows is one beside the menu.
+            if let Some(columns) = self.layout.columns.as_ref().filter(|_| self.layout.loose) {
                 let region = Region::new(compositor).map_err(|error| error.to_string())?;
                 let end = |range: &Range<u32>| (range.end - range.start).cast_signed();
                 for (row, column) in self.layout.rows.iter().zip(columns) {
@@ -870,10 +871,10 @@ impl Shell {
             }
         }
         // Not above a dock whose place is not known.
-        if self.docks.iter().all(|dock| dock.shown_on.is_some()) {
+        if self.docks.iter().all(|dock| dock.outputs.first().is_some()) {
             let has_dock = |output: &WlOutput| {
                 let mut docks = self.docks.iter();
-                docks.any(|dock| dock.shown_on.as_ref() == Some(output))
+                docks.any(|dock| dock.outputs.first() == Some(output))
             };
             for output in self.outputs().filter(|output| !has_dock(output)) {
                 let (layers, compositor) = (&self.layer_shell, &self.compositor);
@@ -1344,6 +1345,7 @@ mod tests {
             // With a line between the second and the third.
             rows: vec![6..30, 30..54, 63..75],
             columns: None,
+            loose: false,
             gap: 8,
             center: None,
             shadow: (18, 13, 23),

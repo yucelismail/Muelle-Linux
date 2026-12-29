@@ -3,6 +3,7 @@
 #[cfg(windows)]
 use std::env;
 use std::{
+    borrow::Cow,
     fs::{self, File, TryLockError},
     io::{self, Write},
     path::{Path, PathBuf},
@@ -91,7 +92,7 @@ pub fn load(path: &Path) -> Result<Option<Config>, ConfigError> {
 /// Replaces the configuration under the same lock used by incremental edits.
 pub fn save(path: &Path, config: &Config) -> Result<(), ConfigError> {
     let _lock = lock_for_write(path)?;
-    write_config(path, config)
+    write_config(&linked(path)?, config)
 }
 
 /// Reads, changes and publishes one version while other writers wait. Readers
@@ -101,16 +102,15 @@ pub fn update(
     edit: impl FnOnce(Option<Config>) -> Result<Config, ConfigError>,
 ) -> Result<Config, ConfigError> {
     let _lock = lock_for_write(path)?;
+    let path = &*linked(path)?;
     let saved = match load(path) {
         Ok(saved) => saved,
         // An unreadable file made every later save fail, so no setting could
         // change again (issue #98). Keep it for repair; start from defaults.
         Err(ConfigError::Parse { .. }) => {
-            fs::rename(path, path.with_extension("json.corrupt")).map_err(|source| {
-                ConfigError::Io {
-                    path: path.to_owned(),
-                    source,
-                }
+            fs::rename(path, beside(path, ".corrupt")).map_err(|source| ConfigError::Io {
+                path: path.to_owned(),
+                source,
             })?;
             None
         }
@@ -129,7 +129,7 @@ pub fn update_intact(
 ) -> Result<(), ConfigError> {
     let _lock = lock_for_write(path)?;
     match edit(load(path)?) {
-        Some(config) => write_config(path, &config.sanitized()),
+        Some(config) => write_config(&linked(path)?, &config.sanitized()),
         None => Ok(()),
     }
 }
@@ -164,6 +164,38 @@ pub fn update_preferences(
             source,
         })
     })
+}
+
+/// Where the settings really are: on Unix, some keep them elsewhere, with a
+/// link to them here. A rename onto the link would replace it. To be asked
+/// under the lock, which is beside the link.
+fn linked(path: &Path) -> Result<Cow<'_, Path>, ConfigError> {
+    /// As the kernel, for links that lead to each other.
+    const MOST: usize = 40;
+    let mut real = Cow::Borrowed(path);
+    if cfg!(not(unix)) {
+        return Ok(real);
+    }
+    for _ in 0..=MOST {
+        // Also one to a file that is not there yet.
+        let Ok(target) = fs::read_link(&real) else {
+            return Ok(real);
+        };
+        // Relative to the folder of the link, unless it is absolute.
+        real = Cow::Owned(real.parent().unwrap_or(Path::new("")).join(target));
+    }
+    Err(ConfigError::Io {
+        path: path.to_owned(),
+        source: io::Error::other("too many links that lead to each other"),
+    })
+}
+
+/// A file next to this one, with more at the end of its name: what a link
+/// leads to can have any extension.
+fn beside(path: &Path, more: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(more);
+    name.into()
 }
 
 #[cfg(not(unix))]
@@ -223,7 +255,7 @@ fn write_config(path: &Path, config: &Config) -> Result<(), ConfigError> {
         path: path.to_owned(),
         source,
     };
-    let temporary = path.with_extension("json.tmp");
+    let temporary = beside(path, ".tmp");
     let text = serde_json::to_string_pretty(config)?;
     // Reach the disk before the rename publishes it: after a power cut, a
     // renamed file whose data was still cached can come back empty or zeroed.

@@ -99,7 +99,8 @@ isolate_stop() {
 isolate_init() {
   ISO_RUNTIME=$1
   mkdir -m 700 "$ISO_RUNTIME"
-  trap 'isolate_stop; "${ISO_CLEANUP:-:}"' EXIT
+  # A second signal must not end the cleanup.
+  trap 'trap "" INT TERM HUP; isolate_stop; "${ISO_CLEANUP:-:}"' EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM HUP
   # Refuse to run if the isolation does not hold.

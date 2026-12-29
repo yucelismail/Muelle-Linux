@@ -174,6 +174,15 @@ fn spaces_windows_line_ends_and_comments_do_not_matter() -> Result<(), EntryErro
 }
 
 #[test]
+fn what_follows_an_unreadable_header_belongs_to_no_group() -> Result<(), EntryError> {
+    let text = b"[Desktop Entry]\nType=Application\nName=Viewer\nExec=viewer\n[Desktop Action \xd6ffnen]\nName=Open\nExec=open\n";
+    let entry = DesktopEntry::parse(text, Path::new("/a/viewer.desktop"), &locale("C"))?;
+    assert_eq!(entry.name, "Viewer");
+    assert_eq!(entry.exec.as_deref(), Some("viewer"));
+    Ok(())
+}
+
+#[test]
 fn unreadable_lines_are_skipped_one_by_one() -> Result<(), EntryError> {
     let text = b"[Desktop Entry]\nType=Application\nName[tr]=G\xf6r\nno equals sign\nIcon[tr=broken\nIcon[]=empty\nIcon[.UTF-8]=empty\nName=Viewer\nIcon=viewer\nIcon[]=late\n";
     let entry = DesktopEntry::parse(text, Path::new("/a"), &locale("tr"))?;

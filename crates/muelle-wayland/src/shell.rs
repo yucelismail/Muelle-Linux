@@ -62,7 +62,7 @@ use crate::{
     fold::Fold,
     frames::{Frames, Motion},
     geometry::{Geometry, Hiding, Placement, SHADOW_ROOM, oriented},
-    hide::{Hide, Rest, slid, slide_pixels},
+    hide::{Hide, Rest, slid, slide_pixels, unslid},
     hover::{Hover, Pose},
     icons::{Teller, Told as IconsTold},
     label::{self, Change, Label, Labels, Shown, Tools},
@@ -126,7 +126,22 @@ pub type FollowWindows = Box<dyn FnMut(&Windows, &News) -> bool>;
 pub struct Peek {
     /// The docks that do, by the names of their outputs; none for all.
     pub outputs: Vec<String>,
+    /// If none is on one of those, all do.
+    pub or_all: bool,
     pub lasts: Duration,
+}
+
+impl Peek {
+    /// Which of the docks on these outputs do. One whose output is not known
+    /// may be the right one.
+    fn comes(&self, docks: &[Option<String>]) -> Vec<bool> {
+        let is_meant = |name: &Option<String>| {
+            let is_named = |name| self.outputs.contains(name);
+            self.outputs.is_empty() || name.as_ref().is_none_or(is_named)
+        };
+        let all = self.or_all && !docks.iter().any(is_meant);
+        docks.iter().map(|name| all || is_meant(name)).collect()
+    }
 }
 
 /// Takes what is new since the last time. Asked after each round of events.
@@ -320,6 +335,27 @@ struct Told {
     blur: Option<(Vec<Area>, u64)>,
 }
 
+/// The outputs that a surface is on, in the order in which it came there. It
+/// may reach over the end of its own into the next, and leave that again.
+pub(crate) struct Outputs<T>(Vec<T>);
+
+impl<T: Clone + PartialEq> Outputs<T> {
+    /// The one that counts.
+    pub fn first(&self) -> Option<&T> {
+        self.0.first()
+    }
+
+    fn enter(&mut self, output: &T) {
+        if !self.0.contains(output) {
+            self.0.push(output.clone());
+        }
+    }
+
+    fn leave(&mut self, output: &T) {
+        self.0.retain(|other| other != output);
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Missed {
     pointer: u32,
@@ -344,7 +380,7 @@ pub(crate) struct Dock {
     /// `None` when the compositor chose the output.
     output: Option<WlOutput>,
     /// Where the surface is.
-    pub shown_on: Option<WlOutput>,
+    pub outputs: Outputs<WlOutput>,
     /// The connector name of that output, or else of the last one.
     pub name: Option<String>,
     /// The output, with its logical size, whose edge was last measured.
@@ -399,9 +435,9 @@ pub(crate) struct Dock {
     clock: Option<Instant>,
     /// The compositor will say when the next frame may come.
     waiting: bool,
-    /// Something was bouncing when it was last drawn. One more frame then
-    /// shows it where it belongs.
-    bounced: bool,
+    /// How high the items were when it was last drawn, if any was bouncing. One
+    /// more frame then shows them where they belong.
+    lifts: Option<Vec<f32>>,
     /// There was no buffer to draw into; the next frame tries again.
     postponed: bool,
     created: Instant,
@@ -459,12 +495,21 @@ impl Dock {
         geometry.is_like(&self.geometry)
     }
 
-    /// Where the icon of this item is on the surface now, in logical pixels.
+    /// Where the icon of this item is on the surface now, in logical pixels, but
+    /// for the slide.
     pub fn icon_of(&self, key: &Key) -> Option<Area> {
         let pose = self.drawn.as_ref()?.pose;
         let icons = self.targets.as_ref()?.icons(pose);
         let mut icons = icons.into_iter();
         icons.find_map(|(own, area)| (own == key).then_some(area))
+    }
+
+    /// Where a place of the surface is on the dock once that is wholly there: on
+    /// its way it is seen elsewhere.
+    pub fn unslid(&self, at: (f64, f64)) -> Option<(f64, f64)> {
+        let drawn = self.drawn.as_ref()?;
+        let shift = f64::from(drawn.shift) / drawn.scale.factor();
+        unslid(at, self.geometry.edge(), shift, drawn.size)
     }
 
     /// The logical size of the output it is on, once known.
@@ -515,7 +560,8 @@ impl Dock {
 
     /// Whether magnification or a bounce has something to draw, and may.
     fn animates(&self, lifts: &Lifts) -> bool {
-        let bounces = || self.bounced || lifts(self.name.as_deref(), Instant::now()).is_some();
+        let bounces =
+            || self.lifts.is_some() || lifts(self.name.as_deref(), Instant::now()).is_some();
         let wants = self.moved
             || self.hover.is_moving()
             || self.hide.is_moving()
@@ -607,7 +653,11 @@ impl Dock {
         // There is no surface without a size.
         let plate = plate.filter(|&(width, height)| width > 0 && height > 0)?;
         let placed = placed(&self.geometry, drawn.size, drawn.scale, drawn.pose);
-        let &(_, icon) = placed.items.get(item)?;
+        let height = self.geometry.bounce() * drawn.scale.factor() as f32;
+        let lifts = self.lifts.as_deref().unwrap_or_default();
+        // It goes up with an icon that bounces, which would be under it.
+        let edge = self.geometry.edge();
+        let icon = *raised(edge, &placed.items, lifts, height).get(item)?;
         let room = label::Room {
             edge: self.geometry.edge(),
             surface: drawn.size,
@@ -1101,13 +1151,13 @@ impl Shell {
 
     fn peek(&mut self, peek: &Peek) {
         let now = Instant::now();
-        for index in 0..self.docks.len() {
-            let filled = self.is_filled(index);
-            let dock = &mut self.docks[index];
-            let is_named = |name| peek.outputs.contains(name);
-            if !peek.outputs.is_empty() && !dock.name.as_ref().is_none_or(is_named) {
+        let names: Vec<_> = self.docks.iter().map(|dock| dock.name.clone()).collect();
+        for (index, comes) in peek.comes(&names).into_iter().enumerate() {
+            if !comes {
                 continue;
             }
+            let filled = self.is_filled(index);
+            let dock = &mut self.docks[index];
             let rest = dock.hide.peek(now, peek.lasts, filled);
             if dock.drawn.is_none() {
                 dock.hide.skip();
@@ -1142,7 +1192,7 @@ impl Shell {
         let (output, size) = dock.measured.as_ref()?;
         let info = self.output_state.info(output)?;
         if dock.probe.is_some()
-            || dock.shown_on.as_ref() != Some(output)
+            || dock.outputs.first() != Some(output)
             || info.logical_size != Some(*size)
         {
             return None;
@@ -1218,6 +1268,7 @@ impl Shell {
             return None;
         }
         let pose = dock.drawn.as_ref()?.pose;
+        let at = dock.unslid(at)?;
         dock.targets.as_ref()?.at(pose, at).cloned()
     }
 
@@ -1231,7 +1282,7 @@ impl Shell {
 
     /// How long a frame takes on the output of this dock, in seconds.
     fn period(&self, index: usize) -> f32 {
-        let output = self.docks[index].shown_on.as_ref();
+        let output = self.docks[index].outputs.first();
         let info = output.and_then(|output| self.output_state.info(output));
         let modes = info.map(|info| info.modes).unwrap_or_default();
         let mode = modes.iter().find(|mode| mode.current);
@@ -1398,7 +1449,7 @@ impl Shell {
             fractional,
             layer,
             measured: self.with_size(output.as_ref()),
-            shown_on: output.clone(),
+            outputs: Outputs(output.iter().cloned().collect()),
             output,
             name,
             probe: None,
@@ -1428,7 +1479,7 @@ impl Shell {
             motion: Motion::new(),
             clock: None,
             waiting: false,
-            bounced: false,
+            lifts: None,
             postponed: false,
             created: Instant::now(),
             shown: false,
@@ -1452,7 +1503,7 @@ impl Shell {
             self.compositor.create_surface(&self.qh),
             Layer::Top,
             Some(PROBE_NAMESPACE),
-            dock.shown_on.as_ref(),
+            dock.outputs.first(),
         );
         span_edge(&layer, dock.placement.edge, dock.placement.hide.is_some());
         // An older one goes, and with it its answer.
@@ -1510,7 +1561,7 @@ impl Shell {
 
     fn screen_of(&self, index: usize) -> beside::Screen {
         let dock = &self.docks[index];
-        (dock.shown_on.clone(), dock.screen())
+        (dock.outputs.first().cloned(), dock.screen())
     }
 
     /// Before the dock is drawn: takes away what is no longer in its place.
@@ -1679,7 +1730,7 @@ impl Shell {
             }
             // Whether the bar may now be in another place.
             let mut placed = false;
-            let on = self.with_size(self.docks[index].shown_on.as_ref());
+            let on = self.with_size(self.docks[index].outputs.first());
             if on.is_some() && self.docks[index].measured != on {
                 // Not known before the surface was on an output that the
                 // compositor chose; the first answer was for that one.
@@ -1845,7 +1896,7 @@ impl Shell {
     fn name_docks(&mut self) {
         let mut renamed = false;
         for index in 0..self.docks.len() {
-            let name = self.output_name(self.docks[index].shown_on.as_ref());
+            let name = self.output_name(self.docks[index].outputs.first());
             let dock = &mut self.docks[index];
             if name.is_some() && name != dock.name {
                 dock.name = name;
@@ -1992,6 +2043,10 @@ impl Shell {
             }
             let moves = dock.hover.is_moving() || dock.hide.is_moving() || drags(dock);
             dock.clock = (moves && !dock.hide.is_away()).then_some(now);
+        } else {
+            // A drag can end between two frames. What moves next must not count
+            // from then.
+            dock.clock = None;
         }
         let edge = dock.geometry.edge();
         let distance = dock.fitted.scale.pixels(dock.geometry.slide_distance());
@@ -2013,7 +2068,7 @@ impl Shell {
         };
         let input = dock.input();
         let lifts = (options.lifts)(dock.name.as_deref(), Instant::now()).filter(|_| !away);
-        let is_still = lifts.is_none() && !dock.bounced;
+        let is_still = lifts.is_none() && dock.lifts.is_none();
         let slides = dock.hide.is_moving() || drags(dock);
         let at_rest =
             away || (drawn.pose == Pose::REST && !dock.grows() && lifts.is_none() && !slides);
@@ -2092,7 +2147,7 @@ impl Shell {
             free
         };
         dock.postponed = false;
-        dock.bounced = lifts.is_some();
+        dock.lifts = lifts;
         let aside = dock.drag.as_ref().map(|drag| drag.arranged(&dock.geometry));
         let arranged = aside.as_ref().unwrap_or(&dock.geometry);
         let Placed { bar, items } = placed(arranged, drawn.size, drawn.scale, drawn.pose);
@@ -2101,7 +2156,7 @@ impl Shell {
         let raised = raised(
             dock.placement.edge,
             &items,
-            lifts.as_deref().unwrap_or_default(),
+            dock.lifts.as_deref().unwrap_or_default(),
             dock.geometry.bounce() * factor,
         );
         let icon_sides = (
@@ -2567,7 +2622,7 @@ impl CompositorHandler for Shell {
         if let Some(index) = self.index_of(surface)
             && self.docks[index].output.is_none()
         {
-            self.docks[index].shown_on = Some(output.clone());
+            self.docks[index].outputs.enter(output);
         }
     }
 
@@ -2580,9 +2635,8 @@ impl CompositorHandler for Shell {
     ) {
         if let Some(index) = self.index_of(surface)
             && self.docks[index].output.is_none()
-            && self.docks[index].shown_on.as_ref() == Some(output)
         {
-            self.docks[index].shown_on = None;
+            self.docks[index].outputs.leave(output);
         }
     }
 }
@@ -2611,6 +2665,9 @@ impl OutputHandler for Shell {
         self.end_fold();
         self.docks
             .retain(|dock| dock.output.as_ref() != Some(&output));
+        for dock in &mut self.docks {
+            dock.outputs.leave(&output);
+        }
         self.icons_due = true;
         self.outputs_changed(Some(&output));
     }
@@ -2668,6 +2725,44 @@ mod tests {
         width: 924,
         height: 127,
     };
+
+    #[test]
+    fn a_surface_that_leaves_the_next_output_is_still_on_its_own() {
+        let mut outputs = Outputs(Vec::new());
+        assert_eq!(outputs.first(), None);
+        outputs.enter(&1);
+        outputs.enter(&2);
+        outputs.enter(&1);
+        assert_eq!(outputs.first(), Some(&1));
+        outputs.leave(&2);
+        assert_eq!(outputs.first(), Some(&1));
+        // Now it goes there altogether.
+        outputs.enter(&2);
+        outputs.leave(&1);
+        assert_eq!(outputs.first(), Some(&2));
+        outputs.leave(&2);
+        assert_eq!(outputs.first(), None);
+    }
+
+    #[test]
+    fn a_dock_comes_out_for_its_output_or_for_all_that_have_none() {
+        let on = |name: &str| Some(name.to_owned());
+        let comes = |outputs: &[&str], or_all, docks: &[Option<String>]| {
+            let peek = Peek {
+                outputs: outputs.iter().map(|&name| name.into()).collect(),
+                or_all,
+                lasts: Duration::ZERO,
+            };
+            peek.comes(docks)
+        };
+        let both = [on("A"), on("B")];
+        assert_eq!(comes(&["B"], true, &both), [false, true]);
+        assert_eq!(comes(&[], false, &both), [true, true]);
+        // The only dock is on the other output.
+        assert_eq!(comes(&["B"], true, &both[..1]), [true]);
+        assert_eq!(comes(&["B"], false, &both[..1]), [false]);
+        assert_eq!(comes(&["B"], false, &[None]), [true]);
+    }
 
     #[test]
     fn what_is_painted_holds_the_shadow_and_the_risen_icons() {

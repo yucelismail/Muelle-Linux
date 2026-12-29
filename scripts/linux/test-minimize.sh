@@ -297,6 +297,23 @@ place red 10 10
 sleep 0.4
 [[ $(icon red) == "$one" ]] || fail "it went to $(icon red)"
 ends
+
+begin "a hidden one comes out for a window on either output"
+start "{$PINS, \"showRecents\": false, \"autoHide\": true}"
+sleep 1
+for x in 10 $((W + 10)); do
+  place red "$x" 10
+  sleep 0.5
+  before=$(drawings)
+  script "$(window red).minimized = true;"
+  comes_out() { (($(drawings) >= before + 5)); }
+  eventually comes_out || fail "it stays away, with the window at $x"
+  # Until it has gone again.
+  sleep 2.5
+  script "$(window red).minimized = false;"
+  sleep 0.5
+done
+ends
 # Another dock stands for the panel of Plasma: longer, so that its corner is more
 # to the left. Its icons are larger too.
 panel() {
