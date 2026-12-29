@@ -20,10 +20,12 @@ use std::{
 use crate::DesktopEntry;
 
 /// Programs that start another program named in their arguments: an
-/// interpreter's script, or what `sudo` runs.
+/// interpreter's script.
 const INTERPRETERS: &[&str] = &[
-    "python", "perl", "ruby", "node", "nodejs", "java", "mono", "gjs", "electron", "sudo", "pkexec",
+    "python", "perl", "ruby", "node", "nodejs", "java", "mono", "gjs", "electron",
 ];
+/// Programs that run the command after their options as another user.
+const ADMIN: &[&str] = &["sudo", "pkexec"];
 /// Programs whose name says nothing about the application, and whose
 /// arguments are not a program either (a shell command, a file to open).
 const OTHER_LAUNCHERS: &[&str] = &[
@@ -247,14 +249,29 @@ impl AppMatcher {
         // A game or web app runs Steam or the browser; those names belong to
         // the programs' own entries.
         let runs_another = game.is_some() || web_app.is_some();
+        // A page in a window of its own: the program's own entry goes before
+        // it. But the program may also be one that is only for this page.
+        let shows_page = words.iter().any(|word| {
+            word.strip_prefix("--app=")
+                .is_some_and(|page| page.contains("://"))
+        });
+        let candidate = Candidate {
+            shown: candidate.shown && !shows_page,
+            ..candidate
+        };
         let Some((program, rest)) = program_and_rest(&words) else {
             return;
         };
+        let before = words.len() - rest.len() - 1;
+        let by_admin = words
+            .iter()
+            .take(before)
+            .any(|word| ADMIN.contains(&file_name(word)));
         let name = file_name(program);
         match launcher(name) {
             Some("flatpak") if !runs_another => {
                 if let Some(app) = flatpak_app(rest) {
-                    self.flatpak.add(app.to_owned(), candidate);
+                    self.flatpak.add(app.to_ascii_lowercase(), candidate);
                 }
             }
             Some("wine") => {
@@ -277,7 +294,7 @@ impl AppMatcher {
                 }
             }
             None if !runs_another => {
-                if program.starts_with('/') && is_common_script(program) {
+                if program.starts_with('/') && (by_admin || is_common_script(program)) {
                     self.scripts.add(program.to_owned(), candidate);
                 }
                 if !is_any_script(name) {
@@ -321,18 +338,25 @@ impl AppMatcher {
         // An ID may itself end with `.desktop`, such as `org.telegram.desktop`.
         let id = self.ids.get(app_id).or_else(|| self.ids.get(stem));
         found(id, Rule::DesktopId)
-            .or_else(|| found(self.wm_classes.get(app_id), Rule::WmClass))
+            .or_else(|| {
+                let (id, shown) = self.wm_classes.claim(app_id)?;
+                let other = (!shown).then(|| self.find_shown(&folded)).flatten();
+                other.or_else(|| found(Some(id), Rule::WmClass))
+            })
             // Before the last part of a name: another application may have
             // that one.
             .or_else(|| {
                 let whole = self.loose.claim(&loose(app_id));
                 let (id, shown) = whole.or_else(|| self.loose.claim(&folded))?;
                 // One that is in no menu leaves the name to one that is.
-                let other = (!shown).then(|| self.short_ids.claim(&folded)).flatten();
-                match other {
-                    Some((other, true)) => found(Some(other), Rule::ReverseDns),
-                    _ => found(Some(id), Rule::Loose),
-                }
+                let other = (!shown).then(|| self.find_shown(&folded)).flatten();
+                other.or_else(|| found(Some(id), Rule::Loose))
+            })
+            // Before the last part, too: it is the whole name of a Flatpak.
+            .or_else(|| {
+                let whole = self.flatpak.get(&app_id.to_ascii_lowercase());
+                let flatpak = whole.or_else(|| self.flatpak.get(&stem.to_ascii_lowercase()));
+                found(flatpak, Rule::Flatpak)
             })
             .or_else(|| {
                 let tail = reverse_dns_tail(stem).map(loose);
@@ -354,10 +378,6 @@ impl AppMatcher {
                     .or_else(|| web_app_id(stem))?;
                 found(self.web_apps.get(web_app), Rule::WebApp)
             })
-            .or_else(|| {
-                let whole = self.flatpak.get(app_id);
-                found(whole.or_else(|| self.flatpak.get(stem)), Rule::Flatpak)
-            })
             .or_else(|| found(self.snap.get(&folded), Rule::Snap))
             .or_else(|| {
                 let exe = windows_exe(app_id)?;
@@ -371,6 +391,20 @@ impl AppMatcher {
             })
     }
 
+    /// The application in the menus that has this name, as [`loose`] gives it.
+    fn find_shown(&self, name: &str) -> Option<Match<'_>> {
+        [
+            (&self.loose, Rule::Loose),
+            (&self.short_ids, Rule::ReverseDns),
+            (&self.snap, Rule::Snap),
+        ]
+        .into_iter()
+        .find_map(|(index, rule)| {
+            let (id, shown) = index.claim(name)?;
+            shown.then_some(Match { id, rule })
+        })
+    }
+
     /// The program, then the command line: any Wine `.exe` in it, and the
     /// first argument that is neither an option nor a launcher, such as an
     /// interpreter's script.
@@ -382,13 +416,10 @@ impl AppMatcher {
             .map(|name| name.strip_suffix(DELETED).unwrap_or(name))
             .filter(|name| launcher(name).is_none());
         if let Some(name) = exe {
-            // Of several programs with a common name, the one at this path.
+            // Of several programs with one name, the one at this path.
             let path = window.exe.and_then(Path::to_str).unwrap_or_default();
             let path = path.strip_suffix(DELETED).unwrap_or(path);
-            let whole = is_common_script(name)
-                .then(|| self.scripts.get(path))
-                .flatten();
-            if let Some(id) = whole.or_else(|| self.program(name)) {
+            if let Some(id) = self.scripts.get(path).or_else(|| self.program(name)) {
                 return Some(id);
             }
         }
@@ -494,16 +525,36 @@ impl Index {
     }
 }
 
-/// The program and its arguments, after `env` and its settings.
+/// The program and its arguments, after `env` and `sudo` and what is theirs.
 fn program_and_rest<'a, 'b>(words: &'b [&'a str]) -> Option<(&'a str, &'b [&'a str])> {
     let mut rest = words;
     loop {
         let (first, tail) = rest.split_first()?;
-        if file_name(first) != "env" {
-            return Some((first, tail));
-        }
-        rest = skip_env_settings(tail);
+        rest = match file_name(first) {
+            "env" => skip_env_settings(tail),
+            name if ADMIN.contains(&name) => skip_admin_options(name, tail),
+            _ => return Some((first, tail)),
+        };
     }
+}
+
+/// The options of `sudo` and `pkexec`, and `NAME=value` settings.
+fn skip_admin_options<'a, 'b>(base: &str, mut words: &'b [&'a str]) -> &'b [&'a str] {
+    while let Some((word, tail)) = words.split_first() {
+        words = match *word {
+            "--" => return tail,
+            _ if takes_value(base, word) => tail.get(1..).unwrap_or_default(),
+            _ if word.starts_with('-') || is_setting(base, word) => tail,
+            _ => break,
+        };
+    }
+    words
+}
+
+/// `NAME=value` for `sudo`, but not a path with `=` in it. `pkexec` takes none.
+fn is_setting(base: &str, word: &str) -> bool {
+    let name = word.split_once('=').map(|(name, _)| name);
+    base == "sudo" && name.is_some_and(|name| !name.contains('/'))
 }
 
 /// `env`'s options and `NAME=value` settings.
@@ -647,8 +698,16 @@ fn flatpak_app<'a>(args: &[&'a str]) -> Option<&'a str> {
 
 /// Whether the word after this option of a launcher is its value.
 fn takes_value(base: &str, option: &str) -> bool {
+    if ADMIN.contains(&base)
+        && let Some(letters) = option.strip_prefix('-')
+        && !letters.starts_with('-')
+    {
+        // Several may stand together, as in `-Eu root`. What follows such a
+        // letter in the same word is its value: `-uroot`.
+        return letters.find(['u', 'g', 'C', 'D']) == letters.len().checked_sub(1);
+    }
     let options: &[&str] = match base {
-        "sudo" | "pkexec" => &["-u", "--user", "-g", "--group", "-C", "-D", "--chdir"],
+        "sudo" | "pkexec" => &["--user", "--group", "--chdir"],
         "python" => &["-W", "-X"],
         "java" => &["-cp", "-classpath", "--class-path"],
         _ => &[],
@@ -656,15 +715,15 @@ fn takes_value(base: &str, option: &str) -> bool {
     options.contains(&option)
 }
 
-/// The program an interpreter or `sudo` runs: the first word that is not an
-/// option, a setting, an option's value or another launcher. `base` is the
+/// The program an interpreter runs: the first word that is not an option, a
+/// setting, an option's value or another launcher. `base` is the
 /// launcher, as [`launcher`] gives it.
 fn interpreted_program<'a>(base: &str, words: &[&'a str]) -> Option<&'a str> {
     let mut words = words.iter().copied();
     while let Some(word) = words.next() {
         match word {
             // Code or a module follows, not a file.
-            "-c" | "-e" | "-m" if !matches!(base, "sudo" | "pkexec") => return None,
+            "-c" | "-e" | "-m" => return None,
             "-jar" => return words.next(),
             _ if takes_value(base, word) => {
                 words.next();
@@ -706,6 +765,7 @@ fn launcher(name: &str) -> Option<&'static str> {
     let base = base.trim_end_matches(|char: char| char.is_ascii_digit());
     INTERPRETERS
         .iter()
+        .chain(ADMIN)
         .chain(OTHER_LAUNCHERS)
         .copied()
         .find(|launcher| *launcher == base || *launcher == name)

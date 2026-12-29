@@ -42,6 +42,16 @@ pub fn end(thread: JoinHandle<()>, what: &str, log: fn(&str)) {
     }
 }
 
+/// Lets the dock hear how what it starts has ended. Whoever starts the dock
+/// may have had that ignored, and a program inherits it: then an app that runs
+/// counts as failed, and so does each picture. Before anything is started.
+pub fn can_wait() {
+    // SAFETY: it only sets what is the default, and runs no code of its own.
+    unsafe {
+        libc::signal(libc::SIGCHLD, libc::SIG_DFL);
+    }
+}
+
 /// What a process may use.
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {

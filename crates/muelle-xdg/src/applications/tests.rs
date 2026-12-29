@@ -334,3 +334,23 @@ fn every_folder_of_applications_is_a_place_to_watch() -> io::Result<()> {
     assert_eq!(places(&missing, 64), [above("", "no"), above("", "second")]);
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn a_link_to_very_many_folders_takes_no_app_away() -> io::Result<()> {
+    let scratch = Scratch::new("many");
+    for index in 0..40 {
+        for below in 0..40 {
+            fs::create_dir_all(scratch.0.join(format!("disk/{index}/{below}/deep")))?;
+        }
+    }
+    scratch.app("disk/39/39/deep/far.desktop", "Far", "")?;
+    scratch.app("first/applications/z/sub/near.desktop", "Near", "")?;
+    let link = scratch.0.join("first/applications/a");
+    std::os::unix::fs::symlink(scratch.0.join("disk"), link)?;
+    assert_eq!(
+        scratch.installed(),
+        pairs(&[("z-sub-near.desktop", "Near")])
+    );
+    Ok(())
+}

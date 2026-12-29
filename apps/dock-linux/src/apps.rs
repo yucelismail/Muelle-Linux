@@ -180,6 +180,11 @@ impl Catalog {
                 attention,
             });
         }
+        // Someone has written it into the settings: nothing could be done with
+        // it there.
+        if !running {
+            return None;
+        }
         let name = match id.strip_prefix(UNMATCHED) {
             Some(app_id) => name::shown(app_id, ""),
             None if id.starts_with(NAMELESS) => String::new(),

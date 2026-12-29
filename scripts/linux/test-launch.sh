@@ -324,6 +324,26 @@ expect "red$((before + 1))" front
 expect 1 logged "an application starts without systemd"
 ends
 close_all
+expect "" names
+
+begin "started by something that ignores how its programs end"
+# The dock inherits that, and could not tell that an app has started.
+cat >"$WORK/ignoring" <<RUN
+#!/bin/bash
+exec env --ignore-signal=CHLD "$BIN"
+RUN
+chmod +x "$WORK/ignoring"
+BIN=$WORK/ignoring
+start_dock "$(pins red yellow)"
+shows "red yellow"
+sleep 0.5
+before=$(starts)
+click red
+expect "red$((before + 1))" front
+expect 1 logged "an application starts without systemd"
+expect 0 logged "cannot start an application"
+ends
+close_all
 kill "$WINDOWS"
 
 echo "$CASES cases passed ($KIND)"

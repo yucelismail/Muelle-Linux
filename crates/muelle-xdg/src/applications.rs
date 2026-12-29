@@ -9,6 +9,10 @@ use std::{
 
 use crate::{BaseDirs, DesktopEntry, Locale};
 
+/// Below one `applications`. Wine makes one for every menu of a program, but a
+/// link in there may lead to a whole disk.
+const MOST_FOLDERS: usize = 1024;
+
 /// Every installed application by desktop file ID, such as
 /// `org.gnome.Nautilus.desktop`.
 ///
@@ -132,13 +136,16 @@ fn nearest(missing: &Path) -> Option<Place> {
 }
 
 /// The `.desktop` files below `root` and their IDs: the path from `root`, with
-/// `-` between folders.
+/// `-` between folders. Those that are less deep come first, so that a link to
+/// too many takes the place of none that is nearer.
 fn desktop_files(root: &Path) -> Vec<(String, PathBuf)> {
     let mut files = Vec::new();
-    let mut pending = vec![(root.to_owned(), String::new())];
+    let mut pending = VecDeque::from([(root.to_owned(), String::new())]);
     // Folders may be links, also to one of their parents.
     let mut visited = HashSet::new();
-    while let Some((folder, prefix)) = pending.pop() {
+    while visited.len() < MOST_FOLDERS
+        && let Some((folder, prefix)) = pending.pop_front()
+    {
         let is_new = fs::canonicalize(&folder).is_ok_and(|real| visited.insert(real));
         let Some(items) = is_new.then(|| fs::read_dir(&folder).ok()).flatten() else {
             continue;
@@ -148,7 +155,7 @@ fn desktop_files(root: &Path) -> Vec<(String, PathBuf)> {
             .flatten()
             .map(|item| (item.path(), item.file_type().ok()))
             .collect();
-        paths.sort_by(|(a, _), (b, _)| b.cmp(a));
+        paths.sort_by(|(a, _), (b, _)| a.cmp(b));
         for (path, kind) in paths {
             let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
                 continue;
@@ -159,7 +166,7 @@ fn desktop_files(root: &Path) -> Vec<(String, PathBuf)> {
                 .filter(|kind| !kind.is_symlink())
                 .or_else(|| Some(fs::metadata(&path).ok()?.file_type()));
             if kind.is_some_and(|kind| kind.is_dir()) {
-                pending.push((path, format!("{id}-")));
+                pending.push_back((path, format!("{id}-")));
             } else if kind.is_some_and(|kind| kind.is_file()) && id.ends_with(".desktop") {
                 files.push((id, path));
             }

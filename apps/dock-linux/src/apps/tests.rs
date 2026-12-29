@@ -492,6 +492,25 @@ fn an_installed_app_cannot_pass_for_something_of_the_dock() {
     assert!(!apps.catalog.apps.contains_key("muelle:unmatched:A"));
 }
 
+#[test]
+fn a_window_without_an_app_has_no_place_in_the_settings() {
+    let mut config = config("A", "");
+    let made_up = ["muelle:unmatched:odd", "muelle:window:7"];
+    config.pinned.extend(made_up.map(str::to_owned));
+    config.recent.extend(made_up.map(str::to_owned));
+    let mut apps = with(config);
+    let ids = |apps: &Apps| -> Vec<String> {
+        let ids = apps.list(None).iter().filter_map(Slot::id);
+        ids.map(str::to_owned).collect()
+    };
+    assert_eq!(ids(&apps), ["A"]);
+    // While there is such a window it is shown, once.
+    apps.follow([window(1, "odd", None)].into_iter());
+    assert_eq!(ids(&apps), ["A", made_up[0]]);
+    apps.follow([].into_iter());
+    assert_eq!(ids(&apps), ["A"]);
+}
+
 /// Each with its app ID, whether it is on the desktop that is shown, and its
 /// outputs.
 fn open_at(apps: &mut Apps, windows: &[(&str, bool, &[&str])]) -> bool {

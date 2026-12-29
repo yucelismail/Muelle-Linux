@@ -150,8 +150,8 @@ pub(crate) fn command_lines(
 
 /// The first word of an `Exec` value, with the same quotes, escapes and
 /// field codes understood as the rest of it. `None` when the value has no
-/// word, or when the word holds a field code and so is not a program to look
-/// for.
+/// word, or when the word holds a field code or `=` and so is not a program
+/// that [`command_lines`] would start.
 pub(crate) fn first_word(exec: &str) -> Option<String> {
     let argument = split(exec).ok()?.into_iter().next()?;
     let mut program = String::new();
@@ -161,7 +161,7 @@ pub(crate) fn first_word(exec: &str) -> Option<String> {
             Part::Code(_) => return None,
         }
     }
-    (!program.is_empty()).then_some(program)
+    (!program.is_empty() && !program.contains('=')).then_some(program)
 }
 
 /// `files` go to the argument at `file_index`.

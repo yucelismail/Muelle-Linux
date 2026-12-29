@@ -910,7 +910,29 @@ fn second_review_cases() {
         found("wine-Programs-Pad.desktop", Rule::Process)
     );
     assert_eq!(interpreted_program("python", &["-m", "pkg"]), None);
-    assert_eq!(interpreted_program("sudo", &["-m", "app"]), Some("app"));
+    let words = [
+        "sudo", "-u", "root", "A=1", "pkexec", "env", "B=2", "app", "-x",
+    ];
+    assert_eq!(program_and_rest(&words), Some(("app", &["-x"][..])));
+    assert_eq!(
+        program_and_rest(&["sudo", "--", "a=b"]),
+        Some(("a=b", &[][..]))
+    );
+    assert_eq!(program_and_rest(&["sudo", "-u"]), None);
+    for words in [
+        ["sudo", "-Eu", "root", "app"],
+        ["sudo", "-E", "-uroot", "app"],
+    ] {
+        assert_eq!(
+            program_and_rest(&words),
+            Some(("app", &[][..])),
+            "{words:?}"
+        );
+    }
+    let odd = "/opt/a=b/app";
+    for base in ["sudo", "pkexec"] {
+        assert_eq!(program_and_rest(&[base, odd]), Some((odd, &[][..])));
+    }
     assert_eq!(
         flatpak_app(&["run", "--env", "A=1.2.3", "org.a.B"]),
         Some("org.a.B")
@@ -925,4 +947,113 @@ fn second_review_cases() {
         assert_eq!(flatpak_app(&["run", bad]), None, "{bad}");
     }
     assert_eq!(program_key("-1.0.AppImage"), "");
+}
+
+#[test]
+fn the_id_of_a_flatpak_counts_more_than_its_last_part() {
+    let native = ("steam.desktop", "Exec=/usr/bin/steam");
+    let flatpak = "Exec=/usr/bin/flatpak run com.valvesoftware.Steam %U";
+    let m = matcher(&[native, ("steam-flatpak.desktop", flatpak)]);
+    // Also with other letters, as some programs name their windows.
+    for app_id in ["com.valvesoftware.Steam", "com.valvesoftware.steam"] {
+        let expected = found("steam-flatpak.desktop", Rule::Flatpak);
+        assert_eq!(m.find(app(app_id)), expected, "{app_id}");
+    }
+    assert_eq!(
+        m.find(app("steam")),
+        found("steam.desktop", Rule::DesktopId)
+    );
+    let m = matcher(&[native]);
+    assert_eq!(
+        m.find(app("com.valvesoftware.Steam")),
+        found("steam.desktop", Rule::ReverseDns)
+    );
+}
+
+#[test]
+fn a_helper_leaves_the_name_to_the_app_in_the_menus() {
+    let helper = (
+        "editor-url-handler.desktop",
+        "Exec=a\nStartupWMClass=Editor\nNoDisplay=true",
+    );
+    for (id, keys, rule) in [
+        ("editor.desktop", "Exec=b", Rule::Loose),
+        ("org.x.Editor.desktop", "Exec=b", Rule::ReverseDns),
+        (
+            "editor_editor.desktop",
+            "Exec=b\nX-SnapInstanceName=editor",
+            Rule::Snap,
+        ),
+    ] {
+        let m = matcher(&[helper, (id, keys)]);
+        assert_eq!(m.find(app("Editor")), found(id, rule), "{id}");
+    }
+    // Alone, or with another helper, it has the name.
+    let alone = found(helper.0, Rule::WmClass);
+    assert_eq!(matcher(&[helper]).find(app("Editor")), alone);
+    let m = matcher(&[helper, ("editor.desktop", "Exec=b\nNoDisplay=true")]);
+    assert_eq!(m.find(app("Editor")), alone);
+    // One that only differs in its letters, and a Snap.
+    let m = matcher(&[
+        ("code.desktop", "Exec=a\nNoDisplay=true"),
+        ("code_code.desktop", "Exec=b\nX-SnapInstanceName=code"),
+    ]);
+    assert_eq!(m.find(app("Code")), found("code_code.desktop", Rule::Snap));
+}
+
+#[test]
+fn a_page_in_its_own_window_leaves_the_program_to_the_browser() {
+    let browser = ("chromium.desktop", "Exec=/usr/lib/chromium/chrome-bin %U");
+    let page = (
+        "page.desktop",
+        "Exec=/usr/lib/chromium/chrome-bin --app=https://example.org/",
+    );
+    let window = Window {
+        exe: Some(Path::new("/usr/lib/chromium/chrome-bin")),
+        ..Window::default()
+    };
+    let m = matcher(&[browser, page]);
+    assert_eq!(m.find(window), found("chromium.desktop", Rule::Process));
+    // A program that is only there for one page.
+    let m = matcher(&[page]);
+    assert_eq!(m.find(window), found("page.desktop", Rule::Process));
+    // Not a page: two apps of one program, and it is neither's.
+    let m = matcher(&[browser, ("other.desktop", "Exec=chrome-bin --app=settings")]);
+    assert_eq!(m.find(window), None);
+}
+
+#[test]
+fn what_an_administrator_runs_is_found_as_without() {
+    let m = matcher(&[
+        ("shell.desktop", "Exec=pkexec sh -c \"cd /x && ./foo\""),
+        ("script.desktop", "Exec=pkexec bash /usr/bin/start-script"),
+        ("tool.desktop", "Exec=sudo python3 -W ignore /x/pytool.py"),
+        ("argv.desktop", "Exec=pkexec env -a shown /usr/sbin/real"),
+        ("flat.desktop", "Exec=sudo -u me flatpak run org.a.Flat"),
+        ("one.desktop", "Exec=pkexec /opt/one/same"),
+        ("two.desktop", "Exec=pkexec /opt/two/same"),
+    ]);
+    for nobody in ["foo", "start-script", "ignore", "shown", "me", "same"] {
+        assert_eq!(m.find(app(nobody)), None, "{nobody}");
+    }
+    assert_eq!(m.find(app("pytool")), found("tool.desktop", Rule::Exec));
+    assert_eq!(m.find(app("real")), found("argv.desktop", Rule::Exec));
+    assert_eq!(
+        m.find(app("org.a.Flat")),
+        found("flat.desktop", Rule::Flatpak)
+    );
+    // Of two with one name the path tells which: `pkexec` becomes the program,
+    // and `sudo` stays before it.
+    let args = ["pkexec".to_owned(), "/opt/two/same".to_owned()];
+    for (exe, args) in [
+        ("/usr/bin/pkexec", &args[..]),
+        ("/opt/two/same", &args[1..]),
+    ] {
+        let window = Window {
+            exe: Some(Path::new(exe)),
+            args,
+            ..Window::default()
+        };
+        assert_eq!(m.find(window), found("two.desktop", Rule::Process), "{exe}");
+    }
 }

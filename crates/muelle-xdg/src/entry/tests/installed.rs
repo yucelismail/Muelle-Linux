@@ -97,6 +97,7 @@ fn the_first_word_of_exec_is_checked() -> Result<(), Box<dyn Error>> {
         (r#"Exec="my app""#, true),
         (r#"Exec="my app"#, false),
         ("Exec=%f", false),
+        ("Exec=a=b", false),
     ] {
         assert_eq!(with(lines)?.is_installed(path), expected, "{lines:?}");
     }
