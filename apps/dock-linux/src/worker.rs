@@ -5,6 +5,7 @@
 use std::{
     env,
     ffi::OsString,
+    io,
     os::fd::OwnedFd,
     path::{Path, PathBuf},
     sync::{
@@ -221,7 +222,12 @@ impl Worker {
                     if let Some(running) = self.running.take() {
                         let _ = running.thread.join();
                     }
+                    // It did not work. Once more with other work, now or later,
+                    // or a disk that is full would keep the thread busy.
+                    let again = self.keep == Keep::Always && self.lists != self.saved;
+                    self.save |= again && (self.scan || !self.asks.is_empty());
                     self.start_next();
+                    self.save |= again && self.running.is_none();
                 }
             }
         }
@@ -432,14 +438,17 @@ impl Context {
         written.is_ok() && !stopped
     }
 
-    /// Tries once more if someone else is writing or the disk is in trouble.
+    /// Tries once more if the disk is in trouble. Someone else who is writing
+    /// has been waited for already.
     fn update(
         &self,
         mut edit: impl FnMut(Option<Config>) -> Option<Config>,
     ) -> Result<(), ConfigError> {
         let path: &Path = &self.settings;
         let mut result = update_intact(path, &mut edit);
-        if let Err(ConfigError::Io { .. }) = result {
+        if let Err(ConfigError::Io { source, .. }) = &result
+            && source.kind() != io::ErrorKind::WouldBlock
+        {
             result = update_intact(path, &mut edit);
         }
         if let Err(error) = &result {

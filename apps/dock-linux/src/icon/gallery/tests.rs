@@ -223,10 +223,19 @@ fn a_file_that_failed_is_tried_again_only_when_it_has_changed() -> TestResult {
         assert!(until(&mut gallery, &[sides], Gallery::is_idle));
     }
     assert_eq!(icons.count("hicolor/48/a.png"), 1);
+    // As often as it fails, it is one file.
+    // The clock of the file system has steps.
+    thread::sleep(Duration::from_millis(20));
+    icons.write("hicolor/48/a.png", "")?;
+    gallery.need((10, 20));
+    assert!(until(&mut gallery, &[(10, 20)], Gallery::is_idle));
+    assert_eq!(icons.count("hicolor/48/a.png"), 2);
+    assert_eq!(gallery.failed.len(), 1);
     icons.write("hicolor/48/a.png", "A")?;
     gallery.need((12, 24));
     assert!(until(&mut gallery, &[(12, 24)], Gallery::is_idle));
     assert_eq!(seen(&gallery, "a", (12, 24)), Some(b'A'));
+    assert!(gallery.failed.is_empty());
     Ok(())
 }
 

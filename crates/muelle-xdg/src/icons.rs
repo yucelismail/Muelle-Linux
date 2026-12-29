@@ -132,12 +132,13 @@ impl IconLookup {
             size: size.max(1),
             scale: scale.max(1),
         };
+        let files = EXTENSIONS.map(|extension| format!("{name}.{extension}").into());
         self.themes
             .iter()
-            .find_map(|theme| theme.find(name, want, &self.room))
+            .find_map(|theme| theme.find(&files, want, &self.room))
             .or_else(|| {
                 let mut loose = self.loose.iter();
-                loose.find_map(|folder| folder.find(name, &self.room))
+                loose.find_map(|folder| folder.find(&files, &self.room))
             })
     }
 }
@@ -157,6 +158,9 @@ fn load_chain(dirs: &IconDirs, name: &str, themes: &mut Vec<Theme>, seen: &mut H
         load_chain(dirs, &parent, themes, seen);
     }
 }
+
+/// The files that an icon may have, in the order of `EXTENSIONS`.
+type Files = [OsString; EXTENSIONS.len()];
 
 /// See [`DirMeta::rank`].
 type Rank = (bool, u32, u32, bool, Reverse<u32>);
@@ -228,14 +232,14 @@ impl Theme {
     /// The best folder that has the icon; see [`DirMeta::rank`]. Folders are
     /// tried best first, so worse ones are not listed at all once the icon
     /// is found; equal ones keep the listed order.
-    fn find(&self, name: &str, want: Want, room: &AtomicUsize) -> Option<PathBuf> {
+    fn find(&self, files: &Files, want: Want, room: &AtomicUsize) -> Option<PathBuf> {
         let mut order: Vec<(Rank, &SubDir)> = self
             .dirs
             .iter()
             .map(|dir| (dir.meta.rank(want), dir))
             .collect();
         order.sort_by_key(|(rank, _)| *rank);
-        order.into_iter().find_map(|(_, dir)| dir.find(name, room))
+        order.into_iter().find_map(|(_, dir)| dir.find(files, room))
     }
 }
 
@@ -247,10 +251,10 @@ struct SubDir {
 }
 
 impl SubDir {
-    fn find(&self, name: &str, room: &AtomicUsize) -> Option<PathBuf> {
+    fn find(&self, files: &Files, room: &AtomicUsize) -> Option<PathBuf> {
         self.folders
             .iter()
-            .find_map(|folder| folder.find(name, room))
+            .find_map(|folder| folder.find(files, room))
     }
 }
 
@@ -371,7 +375,7 @@ impl Folder {
     }
 
     /// Names for which there is no `room` left count as not there.
-    fn find(&self, name: &str, room: &AtomicUsize) -> Option<PathBuf> {
+    fn find(&self, files: &Files, room: &AtomicUsize) -> Option<PathBuf> {
         let names = self.names.get_or_init(|| {
             // Taken before a name is kept, so that threads can share it.
             let fits = |name: &OsString| {
@@ -390,9 +394,8 @@ impl Folder {
             names.take_while(fits).collect()
         });
         // A folder or a broken link with an icon's name is not an icon.
-        EXTENSIONS.into_iter().find_map(|extension| {
-            let file = format!("{name}.{extension}");
-            if !names.contains(OsStr::new(&file)) {
+        files.iter().find_map(|file| {
+            if !names.contains(file) {
                 return None;
             }
             let path = self.path.join(file);

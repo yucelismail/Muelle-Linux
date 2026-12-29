@@ -48,8 +48,9 @@ impl Form {
 }
 /// Where the rim has its four values (`GlassSurface::build`).
 const RIM_PLACES: [f32; 4] = [0.0, 0.35, 0.65, 1.0];
-/// Sizes whose masks are kept. One per screen is in use; more are only there
-/// while a short bar changes its length.
+/// Shapes whose masks are kept, of those with a middle and as many of the short
+/// ones. One per screen is in use; more are only there while a short bar changes
+/// its length, which must not push out those of the other screens.
 const KEPT: usize = 6;
 
 /// The radius of the plate's corners, in the same pixels as its size.
@@ -371,8 +372,12 @@ impl Painter {
         let index = match self.masks.iter().position(|masks| masks.shape == shape) {
             Some(index) => index,
             None => {
-                if self.masks.len() == KEPT {
-                    self.masks.remove(0);
+                let short = shape.length.is_some();
+                let like = |masks: &Masks| masks.shape.length.is_some() == short;
+                if self.masks.iter().filter(|masks| like(masks)).count() == KEPT
+                    && let Some(oldest) = self.masks.iter().position(like)
+                {
+                    self.masks.remove(oldest);
                 }
                 self.masks.push(Masks::new(shape));
                 self.masks.len() - 1

@@ -2,7 +2,7 @@
 //! thread that gets new ones. The thread is only there while it has work.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     fs, io,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
@@ -38,9 +38,8 @@ pub type Sides = (usize, usize);
 pub type Request = fn(&Path, Sides, &AtomicBool) -> Result<Pair, Failure>;
 
 /// A file as it was when drawing it failed.
-#[derive(Debug, PartialEq, Eq, Hash)]
+#[derive(Debug, PartialEq, Eq)]
 struct Version {
-    path: PathBuf,
     changed: [i64; 4],
     size: u64,
 }
@@ -49,7 +48,6 @@ impl Version {
     fn of(path: &Path) -> io::Result<Self> {
         let meta = fs::metadata(path)?;
         Ok(Self {
-            path: path.to_owned(),
             changed: [
                 meta.mtime(),
                 meta.mtime_nsec(),
@@ -60,6 +58,9 @@ impl Version {
         })
     }
 }
+
+/// Each file once, as it was the last time.
+type Failed = HashMap<PathBuf, Version>;
 
 /// What has become of an icon.
 #[derive(Debug)]
@@ -109,7 +110,7 @@ impl Running {
 enum News {
     Picture(Arc<str>, Option<Picture>),
     /// The thread ends, and gives back what it was lent.
-    End(HashSet<Version>),
+    End(Failed),
 }
 
 pub struct Gallery {
@@ -126,8 +127,8 @@ pub struct Gallery {
     /// pictures may push out a size that is late.
     turn: u64,
     running: Option<Running>,
-    /// Files that are not tried again.
-    failed: HashSet<Version>,
+    /// Files that are not tried again. The thread has them while it is there.
+    failed: Failed,
     waited: bool,
     sender: Sender<News>,
     news: Receiver<News>,
@@ -154,7 +155,7 @@ impl Gallery {
             round: 0,
             turn: 0,
             running: None,
-            failed: HashSet::new(),
+            failed: Failed::new(),
             waited: false,
             sender,
             news,
@@ -397,13 +398,15 @@ impl Gallery {
             stop: Arc::clone(&stop),
             request: self.request,
             log: self.log,
-            failed: std::mem::take(&mut self.failed),
             sender: self.sender.clone(),
             ping: self.ping.clone(),
         };
         let thread = thread::Builder::new().name("muelle-icons".into());
-        match thread.spawn(move || work.run()) {
+        let (lend, lent) = channel();
+        match thread.spawn(move || work.run(lent.recv().unwrap_or_default())) {
             Ok(thread) => {
+                // Only now: without a thread they would be lost.
+                let _ = lend.send(std::mem::take(&mut self.failed));
                 self.running = Some(Running {
                     sides: set.sides,
                     stop,
@@ -431,18 +434,17 @@ struct Work {
     stop: Arc<AtomicBool>,
     request: Request,
     log: fn(&str),
-    failed: HashSet<Version>,
     sender: Sender<News>,
     ping: Ping,
 }
 
 impl Work {
     /// An error of the sender means that the dock is about to end.
-    fn run(mut self) {
+    fn run(mut self, mut failed: Failed) {
         let lookup = IconLookup::new(&self.dirs, &self.theme);
         let mut told = Instant::now();
         for icon in std::mem::take(&mut self.icons) {
-            let picture = self.picture(&lookup, &icon);
+            let picture = self.picture(&lookup, &icon, &mut failed);
             if self.stop.load(Ordering::Relaxed) {
                 break;
             }
@@ -452,11 +454,14 @@ impl Work {
                 told = Instant::now();
             }
         }
-        let _ = self.sender.send(News::End(self.failed));
+        // The thread of the docks waits for the end of this one, and the names
+        // of a large theme take a while to go.
+        drop(lookup);
+        let _ = self.sender.send(News::End(failed));
         self.ping.ping();
     }
 
-    fn picture(&mut self, lookup: &IconLookup, icon: &str) -> Option<Picture> {
+    fn picture(&self, lookup: &IconLookup, icon: &str, failed: &mut Failed) -> Option<Picture> {
         let (rest, largest) = self.sides;
         // Whole pixels: the scale is already in them.
         let Some(path) = lookup.find(icon, u32::try_from(largest).ok()?, 1) else {
@@ -465,16 +470,19 @@ impl Work {
         };
         // Before it is read, so that a change meanwhile makes it a new one.
         let version = Version::of(&path).ok()?;
-        if self.failed.contains(&version) {
+        if failed.get(&path) == Some(&version) {
             return None;
         }
         match (self.request)(&path, self.sides, &self.stop) {
-            Ok([small, large]) => Some(Picture::from_pixels((rest, small), (largest, large))),
+            Ok([small, large]) => {
+                failed.remove(&path);
+                Some(Picture::from_pixels((rest, small), (largest, large)))
+            }
             Err(Failure::Helper(helper::Failure::Stopped)) => None,
             Err(error) => {
                 (self.log)(&format!("no icon from {}: {error}", path.display()));
                 if !matches!(error, Failure::Helper(helper::Failure::Process(_))) {
-                    self.failed.insert(version);
+                    failed.insert(path, version);
                 }
                 None
             }

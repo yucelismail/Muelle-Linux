@@ -431,7 +431,7 @@ fn screens_do_not_drop_each_others_masks() {
     for length in 1..20 {
         let short = Dock::bare(DockEdge::Bottom, 1.0, length, 66);
         painter.draw(&mut short.buffer(), &short.scene(), &palette);
-        assert!(painter.masks.len() <= KEPT);
+        assert!(painter.masks.len() <= 3 + KEPT);
     }
 }
 
@@ -618,6 +618,20 @@ fn plates_look_like_their_pictures() -> TestResult {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
     Ok(())
+}
+
+#[test]
+fn a_short_bar_that_grows_leaves_the_others_their_masks() {
+    let mut painter = Painter::default();
+    let shape = |length| Masks::shape(Form::BAR, length, 66, 1.0);
+    let long = shape(2000);
+    assert_eq!(long.length, None);
+    painter.masks(long);
+    for length in 66..66 + 3 * KEPT {
+        assert_eq!(painter.masks(shape(length)).shape.length, Some(length));
+    }
+    assert_eq!(painter.masks.len(), KEPT + 1);
+    assert!(painter.masks.iter().any(|masks| masks.shape == long));
 }
 
 /// `cargo test --release -p muelle-linux -- --ignored --nocapture time`
