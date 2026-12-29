@@ -4,7 +4,7 @@
 |---|---|
 | **Document** | Plan for porting Muelle (the macOS-style dock and menu bar) to Linux |
 | **Owner** | Ismail |
-| **Plan version** | **0.3.15**, 2026-12-28 (section 0.2) |
+| **Plan version** | **0.3.16**, 2026-12-30 (section 0.2) |
 | **First written** | 2026-12-15 |
 | **Base version** | Written for Muelle 0.1.40 (Windows, commit `26c90aa`); features reviewed up to 0.1.50 and its unreleased changes on 2026-12-24 (section 9.1) |
 | **Status** | In use. Phases 0 to 2 are done, Phase 3 is in progress. What is decided is in section 0.1, what is built in section 20 |
@@ -41,7 +41,7 @@ When two parts disagree, the decision log (section 19) wins, then the phase resu
 
 | Question | Answer | Decision |
 |---|---|---|
-| Can I use it as my dock? | Not yet. It shows your pinned and open apps, with a dot for the open ones, magnifies them, and a click starts an app, brings it to the front or minimizes it. A right click opens the menu of an app, which has its windows, pins it and quits it. A click on a group shows its apps. No package and no release date. | Section 20 |
+| Can I use it as my dock? | Not yet. It shows your pinned and open apps, with a dot for the open ones, magnifies them, and a click starts an app, brings it to the front or minimizes it. A right click opens the menu of an app, which has its windows, pins it and quits it. Apps are moved, pinned and grouped by dragging, and a click on a group shows its apps. The dock can hide. No package and no release date. | Section 20 |
 | X11? | No. Wayland only for the beta. | D-01 |
 | Which desktops? | KDE Plasma 6 first. Then Hyprland, Sway, niri, COSMIC and similar. | D-02 |
 | GNOME? | After the beta, through a Shell extension. A community extension may come earlier: the maintainers accepted one that was offered in [#232](https://github.com/crafter-station/Muelle/issues/232), and its pull request has not arrived yet. | D-02, D-19 |
@@ -81,6 +81,7 @@ One pull request raises it once, by its largest change, and adds a line here:
 | 0.3.13 | 2026-12-27 | An open app is pinned by dragging it among the pinned ones, and an app dropped on another makes a group (section 20) |
 | 0.3.14 | 2026-12-27 | An app is dragged out of an open group, and a group folds up as it has unfolded (section 20) |
 | 0.3.15 | 2026-12-28 | The whole name of a window counts more than its last part (section 7.7), and no label is lost where many are drawn |
+| 0.3.16 | 2026-12-30 | What the documents said about menus, dragging, groups and displays is as it is built; the measurements before the end of Phase 3, and the review of its code (section 20) |
 | 0.3.2 | 2026-12-25 | A click starts an app; apps start as systemd services, not scopes |
 | 0.3.1 | 2026-12-24 | In KDE a window is minimized into its icon in the dock |
 | 0.3.0 | 2026-12-24 | Phase 2 done and Phase 3 in progress; a GNOME extension accepted (D-19); D-20; the files as they are now (section 8); features of Muelle up to 0.1.50 and after; version numbers for the plan |
@@ -318,7 +319,7 @@ Memory rule: load fonts through fontconfig matching for the UI family and the fa
 
 | Service | Use | Phase |
 |---|---|---|
-| `org.freedesktop.portal.Settings` | Color scheme (light or dark), contrast and icon theme, all followed; the accent color is read, but nothing uses it yet | 2 |
+| `org.freedesktop.portal.Settings` | Color scheme (light or dark), contrast and icon theme, all followed; the accent color, for the row under the pointer in a menu | 2 |
 | Own name `<app-id>` on the session bus | Single instance, `--quit` / `--restore`, "config changed" from Settings, capability query | 4 |
 | `org.kde.PlasmaShell` (scripting) | Plasma panel takeover and give-back (on by default, D-11) | 4 |
 | `org.freedesktop.login1` | Sleep and resume (`PrepareForSleep`), lock, power off, reboot, suspend | 4 / 6 |
@@ -565,7 +566,7 @@ Pins are stored as desktop-file IDs. For apps without a desktop file, they are s
 
 ## 8. Additions to the folder structure
 
-Files as of 2026-12-24. A line with "later" is a sketch of what is still to come; the code on `linux-port` is what counts.
+Files as of 2026-12-30. A line with "later" is a sketch of what is still to come; the code on `linux-port` is what counts.
 
 ```
 windock/
@@ -578,11 +579,12 @@ windock/
 │  ├─ muelle-wayland/                # Linux compositor layer
 │  │  ├─ src/ lib.rs shell.rs geometry.rs scale.rs canvas.rs ring.rs pixels.rs frames.rs blur.rs
 │  │  │       pointer.rs press.rs activation.rs hover.rs icons.rs label.rs menu.rs retry.rs
-│  │  │       windows/{mod,model,plasma,wlr}.rs
-│  │  │       later: drag and drop, windows/cosmic.rs, capture (Phase 7)
+│  │  │       hide.rs anchor.rs beside.rs catch.rs clear.rs drag.rs fold.rs shadow.rs
+│  │  │       windows/{mod,model,cover,plasma,wlr}.rs
+│  │  │       later: files dropped on the dock, windows/cosmic.rs, capture (Phase 7)
 │  │  └─ examples/                   # client, pointer and windows, for the tests
 │  ├─ muelle-desktop/                # D-Bus services
-│  │  └─ src/ lib.rs bus.rs portal.rs theme.rs launch.rs systemd.rs direct.rs environment.rs
+│  │  └─ src/ lib.rs bus.rs portal.rs theme.rs effect.rs launch.rs systemd.rs direct.rs environment.rs
 │  │          later: a file for each service of section 5.7
 │  ├─ muelle-i18n/                   # LATER (just in time): dock strings shared by both docks
 │  ├─ muelle-usage/                  # LATER: AI quota providers, extracted from apps/dock/src/usage
@@ -590,8 +592,9 @@ windock/
 ├─ apps/
 │  ├─ dock-linux/                    # muelle-linux binary
 │  │  ├─ src/ main.rs app.rs apps.rs worker.rs watch.rs proc.rs first.rs plate.rs palette.rs
+│  │  │       bounce.rs badge.rs tile.rs group.rs drag.rs frame.rs
 │  │  │       click.rs launch.rs picture.rs icon.rs + icon/ label.rs + label/ menu.rs + menu/ helper.rs memory.rs log.rs
-│  │  │       later: drag, visibility, menubar/ (Phase 6)
+│  │  │       later: menubar/ (Phase 6)
 │  │  └─ tests/ program.rs plates/    # reference pictures at 1x, 1.25x and 2x
 │  ├─ dock-gnome/                    # COMMUNITY, when its pull request arrives: GNOME Shell extension (D-19), GJS, outside the Cargo workspace
 │  └─ settings/src-tauri/src/platform/{mod.rs, windows.rs, linux.rs}   # LATER (Phase 5): split
@@ -625,6 +628,7 @@ windock/
 │  ├─ test-bounce.sh                 # how often icons bounce, and until when
 │  ├─ test-hide.sh                   # when a dock that hides comes and goes
 │  ├─ test-menu.sh                   # the menu of an app, in Sway or KWin
+│  ├─ test-drag.sh                   # moving, pinning and grouping by dragging
 │  ├─ test-minimize.sh               # where KWin minimizes the windows to
 │  ├─ test-effect.sh                 # and with which animation
 │  └─ test-apps.sh                   # apps that are installed or removed, and what is saved
@@ -650,17 +654,17 @@ Tier column: **K** = KDE, **W** = wlroots family, **C** = COSMIC, **G** = GNOME 
 | Launch apps (`ShellExecute`) | Desktop Entry `Exec` (spec-correct quoting, no shell) as a systemd transient service `app-muelle-<id>@<n>.service`; `xdg-activation` token; apps without `Exec` through D-Bus | 3 | ✓ | ✓ | ✓ | ✓ |
 | Activate, click-front-app-to-minimize, close | Toplevel requests | 3 | ✓ | ✓ | ✓ | 10 |
 | Attention bounce | KDE `demands_attention` state. **Verify** the wlr equivalent (urgency is often absent). | 3 | ✓ | ~ | ~ | 10 |
-| Pins, reorder, groups, folders | `muelle-config` + `muelle-core` roster (shared) | 3 / 5 | ✓ | ✓ | ✓ | 10 |
+| Pins, reorder, groups, folders | `muelle-config` + `muelle-core` roster (shared); all but folders work | 3 / 5 | ✓ | ✓ | ✓ | 10 |
 | Hide the system taskbar | Plasma panel: taken by default while Muelle runs, without a persistent change (D-11, section 14.1). wlroots: the user's bar (Waybar…) is left alone. GNOME: the extension hides Dash/Ubuntu Dock. | 4 | ✓ | — | ? | 10 |
-| Auto-hide | `exclusive_zone = 0` plus a 1–2 px **edge-trigger layer surface** with an input region. Pointer-enter wakes the dock, with **no polling** (the Windows version samples the cursor every 80 ms). | 4 | ✓ | ✓ | ✓ | 10 |
-| Intelligent hide (a window reaches under the dock) | KDE window geometry. wlr: degrade to "hide while a window is maximized or fullscreen on this output" (states only); Hyprland: optional geometry from its IPC socket. | 4 | ✓ | ~ | ~ | 10 |
+| Auto-hide | The hidden dock keeps its surface, empty, and takes the pointer only in a strip at the edge. Pointer-enter wakes it, with **no polling** (the Windows version samples the cursor every 80 ms). Built (section 20, e). | 3 | ✓ | ✓ | ✓ | 10 |
+| Intelligent hide (a window reaches under the dock) | KDE window geometry. wlr tells no places: there any app in front hides the dock. Built (section 20, e). Hyprland: optional geometry from its IPC socket. | 3 | ✓ | ~ | ~ | 10 |
 | Fullscreen apps hide the dock | Usually free: the compositor stacks fullscreen windows above the `top` layer. Verify per compositor. | 4 | ✓ | ✓ | ✓ | 10 |
-| Multi-monitor, per-display apps, mirrors | One surface per `wl_output`; hotplug through registry events (both work since Phase 2); the apps of each display are left | 2 / 4 | ✓ | ✓ | ✓ | 10 |
+| Multi-monitor, per-display apps, mirrors | One surface per `wl_output`; hotplug through registry events (both work since Phase 2); the apps of each display with `dockApps` (since Phase 3); mirrors are left | 2 / 3 / 4 | ✓ | ✓ | ✓ | 10 |
 | Single instance, `--quit`, `--restore`, config reload | D-Bus well-known name and methods | 4 | ✓ | ✓ | ✓ | ✓ |
 | Start at login | systemd user unit (`graphical-session.target`); XDG autostart fallback | 4 | ✓ | ✓ | ✓ | ✓ |
 | Crash/hang recovery (guard) | systemd `Restart=on-failure` + `ExecStopPost`; fallback guard | 4 | ✓ | ✓ | ✓ | ✓ |
 | Sleep/resume, display changes | logind `PrepareForSleep`; output events | 4 | ✓ | ✓ | ✓ | ✓ |
-| Context menu, Quit, Options | Own drawn menus as layer-shell `xdg_popup` | 5 | ✓ | ✓ | ✓ | 10 |
+| Context menu, Quit, Options | Own drawn menus as layer-shell `xdg_popup`; those of apps and groups work, that of the dock is left | 3 / 5 | ✓ | ✓ | ✓ | 10 |
 | Jump lists | Desktop Entry `Actions` + recent files of that app (`recently-used.xbel`; on KDE, KActivities statistics: **verify**) | 5 / 9 | ✓ | ✓ | ✓ | ✓ |
 | Drop files onto apps | `wl_data_device` `text/uri-list` → launch with files | 5 | ✓ | ✓ | ✓ | 10 |
 | Recycle Bin | freedesktop Trash spec (`~/.local/share/Trash` + per-mount `.Trash-$uid`), inotify for full/empty state, empty and restore | 5 | ✓ | ✓ | ✓ | ✓ |
@@ -798,11 +802,11 @@ Measure on at least one Intel/AMD iGPU laptop on battery and one discrete NVIDIA
 
 Relative sizes are rough, for one developer: **S** ≈ up to 1 week, **M** ≈ 1–3 weeks, **L** ≈ 3–6 weeks. They are not deadlines; adjust freely.
 
-| Phase | State on 2026-12-24 |
+| Phase | State on 2026-12-30 |
 |---|---|
 | 0 Groundwork, 1 Foundations | Done |
 | 2 The dock surface | Done, except for the comparison with pictures of the Windows dock |
-| 3 Live apps | In progress. Done: the window list, open apps with their dots, noticing apps that are installed or removed, saving, a click on an open app (activate, minimize), in KDE where a window minimizes to, starting apps, the bounce and attention. Next: close, and changing pins and groups in the dock |
+| 3 Live apps | Built, and its code reviewed as a whole: the window list, open apps with their dots, noticing apps that are installed or removed, saving, clicks, starting apps, the bounce and attention, menus, dragging and groups; from Phase 4 also the dock that hides and the apps of each display. Left: a full working day on KDE, and the size of the program (section 20) |
 | 4 and 5, then the beta | Planned |
 | 6 to 11 | Planned, after the beta |
 | GNOME extension | A community extension was accepted in #232; its pull request has not arrived yet (D-19) |
@@ -876,8 +880,8 @@ Spikes in `spikes/linux/`, each a small binary with a short written result:
 
 #### Phase 4 — Desktop integration and safety (M–L)
 
-**Goal:** Muelle can stay running all day, safely. Already there: a dock on every display, hotplug, and an orderly end on SIGTERM.
-- Visibility: always, automatic (edge trigger), and intelligent (KDE geometry, degraded on wlr); fullscreen; multi-monitor and hotplug; the "All displays" mirrors.
+**Goal:** Muelle can stay running all day, safely. Already there: a dock on every display, hotplug, an orderly end on SIGTERM, and since Phase 3 the dock that hides, always or only for a window.
+- Visibility: fullscreen; multi-monitor and hotplug; the "All displays" mirrors.
 - Single instance and D-Bus interface: `Quit`, `Restore`, `ReloadConfig`, `Capabilities`; CLI flags `--quit`, `--restore`.
 - Lifecycle:
   - the systemd user unit, with XDG autostart as fallback;
@@ -1302,7 +1306,7 @@ Context: icon files come from any installed program. resvg has no limit of time 
 Decision: (1) SVG and PNG files are drawn by the dock's own program, started again with an argument that is not documented: 512 MiB of address space and 2 s of CPU time (or less, where the dock itself has less), 3 s in all, an empty environment, ended with the dock. Only pixels of exactly the expected size are taken. (2) resvg without text, fonts and compressed files; nothing outside of the file is read. (3) An app that is not installed (`TryExec` and `Exec` are both checked) has no place in the dock; the settings keep it. (4) No cache on disk for now: 12 icons are there after 0.1 s without one. It comes if 12 icons take more than 500 ms or 40 more than 1 s on a computer that is not slowed down, or if the gray boxes disturb in a real session. (5) At rest, with 12 icons at 4K/2x, private memory without the program's own file stays within 3.0 MiB, and all of it within 7 MiB.
 Alternatives: a thread in the dock (less code, but a file can end the dock); a second program for the drawing (less of the program mapped, but two files that must match); the limit of 6 MiB for everything that was planned first (the pages of the program file, about 3.5 MiB, move by half a MiB from start to start, whatever the code does).
 Result (2026-12-23): the gray boxes did not disturb in a real Plasma session, so there is still no cache. At 4K/2x the dock has 2.77 MiB without the program's own file and 6.06 MiB in all without a session bus, as the limits were set, and 2.89 and 7.21 MiB with bus and portal (§20).
-Consequences: 26 new packages, for the Linux dock only, and 1.7 MiB more program. Each icon costs a process of about 4 ms per size in use. Icons and apps that are installed later are seen at the next start, or for icons with the next theme.
+Consequences: 26 new packages, for the Linux dock only, and 1.7 MiB more program. Each icon costs a process of about 4 ms per size in use. Apps that are installed later are seen at once (since Phase 3). An icon that comes later for an app that is in the dock already is seen at the next start, or with the next theme.
 Status: accepted
 
 ### D-07, D-08, D-09 — Settings, packages and the service (2026-12-23, maintainers)
@@ -1321,9 +1325,9 @@ Status: accepted
 
 ### D-20 — Names are drawn by a process of their own, and fontconfig is opened there (2026-12-23, Linux port)
 Context: a label needs fonts, which are files from outside, for any language. cosmic-text ends the program when it has no font, and what fontconfig and the fonts take (about 1 MiB and more for each font) would stay in the dock.
-Decision: (1) The dock's own program, started again as for the icons (D-18), draws the names of all pinned apps at once: once for each scale, after the icons, and again for those that do not fit into 1 MiB. It gives back how much of each pixel the letters cover, and the pixels of emoji; the plate, the arrow and the color of the text come later, so a change of the theme draws no text. 512 MiB of address space, 10 s of CPU time and 15 s in all, because fontconfig may have to make its cache first. Only what fontconfig and the language need of the environment is handed on. (2) `libfontconfig.so.1` is opened with `dlopen`, in that process only: nothing to install for building, no cost for the dock, and without it the dock is there without labels. (3) Emoji are found in the text first and get the font for emoji, because other fonts have some of them in black and white. Then the user's `sans-serif`, and one more font for each writing system it does not have, 8 at most for a name. (4) A label is 320 px wide at most, as much as Windows keeps free beside a dock on a side, and ends in "…". (5) After a crash up to 8 names are tried one by one; after any other failure there are no labels until the next start.
+Decision: (1) The dock's own program, started again as for the icons (D-18), draws the names of all pinned apps at once: once for each scale, after the icons, and again for those that do not fit into 1 MiB. It gives back how much of each pixel the letters cover, and the pixels of emoji; the plate, the arrow and the color of the text come later, so a change of the theme draws no text. 512 MiB of address space, 10 s of CPU time and 15 s in all, because fontconfig may have to make its cache first. Only what fontconfig and the language need of the environment is handed on. (2) `libfontconfig.so.1` is opened with `dlopen`, in that process only: nothing to install for building, no cost for the dock, and without it the dock is there without labels. (3) Emoji are found in the text first and get the font for emoji, because other fonts have some of them in black and white. Then the user's `sans-serif`, and one more font for each writing system it does not have, 8 at most for a name. (4) A label is 320 px wide at most, as much as Windows keeps free beside a dock on a side, and ends in "…". (5) After a crash up to 8 names are tried one by one. Only without fontconfig or any font are there no labels until the next start; after another failure the names are asked for again, a few at a time (since 2026-12-29).
 Alternatives: cosmic-text in the dock (a font can end it, and its memory stays); linking fontconfig (a package to build with, and it is loaded at every start); the `fontconfig` feature of cosmic-text (it loads every installed font); one process for each name (12 times the start of fontconfig).
-Consequences: no new package in `Cargo.lock`, and 1.9 MiB more program. Apps, fonts and settings of fonts that change later are seen at the next start.
+Consequences: no new package in `Cargo.lock`, and 1.9 MiB more program. Fonts and settings of fonts that change later are seen at the next start.
 Status: accepted
 
 ---
@@ -1869,10 +1873,10 @@ Not tried: Hyprland and a real Plasma session.
 
 The dock notices apps that are installed or removed, saves what it changes, and pins something on the first start. What takes long is done by one thread (`apps/dock-linux/src/worker.rs`), which is only there while it has work: reading the desktop entries and `/proc`, and writing the settings.
 
-- **Installed and removed apps:** inotify on every `applications` folder and those below it, 64 at most. For a folder that is not there, the nearest one above it is watched for its name only. The dock reads all entries again 300 ms after the last change. The worker sets the watches before it reads, so that nothing falls between the two.
+- **Installed and removed apps:** inotify on every `applications` folder and those below it, 64 at most, also behind links. At most 1024 folders are read for each. For a folder that is not there, the nearest one above it is watched for its name only. The dock reads all entries again 300 ms after the last change. The worker sets the watches before it reads, so that nothing falls between the two.
 - **An app that is gone is hidden, not forgotten:** an update takes its entry away for a moment. A last used app leaves the settings only when another one needs its place.
 - **Whose window:** if the app ID says nothing, the worker reads the program and up to 8 KiB of the command line of the window's process. Only KWin tells the process, and that of another user is not read. Until the answer the window is shown as one of no app. Nothing of it is logged.
-- **Saved:** `pinned`, `groups` and `recent`, when they change, into the file as it is then; other settings are not touched. If it fails it is tried once more, and again with the next change and at the end of the dock, which waits 2 s for the thread at most. A new settings folder is private to the user (0700).
+- **Saved:** `pinned`, `groups` and `recent`, when they change, into the file as it is then; other settings are not touched. If the disk fails it is tried once more, another writer is waited for up to a second, and what is not saved then is tried again with the next work of the thread and at the end of the dock, which waits 2 s for the thread at most. A new settings folder is private to the user (0700), and so is the file (0600). A file that is a link stays one.
 - **A file that cannot be read** stays as it is (`muelle_config::update_intact`). Windows sets one with broken JSON aside. If that was so at the start or during the first start, nothing is saved until the dock starts again: its empty lists would replace those of the repaired file.
 - **First start,** only without a settings file: the browser, the file manager and the terminal that the lists of the user, the distribution or the desktop name first (`mimeapps.list`, `xdg-terminals.list`), else one by its category. If it finds none of them, or cannot write the file, nothing is saved until the next start.
 
@@ -1880,7 +1884,7 @@ The dock notices apps that are installed or removed, saves what it changes, and 
 
 Measured with `measure.sh`, 6 icons and 30 windows, before and after: 4.78 and 4.70 MiB of private memory (1.31 and 1.28 without the program's own file), no CPU time and no wake-ups in 20 s of rest, 35 and 34 ms to the first frame, 2 threads. The program grows from 6.53 to 6.63 MiB, and two more files are open. In `test-apps.sh` the event loop is busy for 0.38 ms at most in a round without drawing, new lists of apps included.
 
-Open: a settings file that is a symbolic link is replaced by a file, as `muelle-config` does everywhere. An `applications` folder that is a link and is pointed elsewhere, as on NixOS, is not noticed, nor is a link to a folder that comes or goes in one. An icon that a package brings more than 300 ms after its entry is only seen at the next start if the app is already in the dock.
+Open: a link in an `applications` folder that leads nowhere is not followed up when its folder appears later. An `applications` folder that is itself a link and is pointed elsewhere, as on NixOS, is not noticed. An icon that a package brings more than 300 ms after its entry is only seen at the next start if the app is already in the dock.
 
 #### Which windows a dock leaves out (2026-12-24)
 
@@ -1912,7 +1916,7 @@ A click on an app with open windows does what it does on Windows with `click_sho
 | One is active, others are open | The one at the very back comes to the front, so that they take turns |
 
 - **Which windows count:** those for which the app has its dot in this dock. A click never touches a window that the settings leave out.
-- **A click** is the left button, pressed and released on the same app, whatever has moved in between. What is under the pointer is looked up in the last picture, and the windows are those of the newest list. A group does nothing yet.
+- **A click** is the left button, pressed and released on the same app, whatever has moved in between. What is under the pointer is looked up in the last picture, and the windows are those of the newest list. A group unfolds (see "The menu of an app").
 - **A double click** is one click: for 300 ms after a click was followed, another one on the same app is ignored. No timer runs for this.
 - **A window and its dialogs** are one, as far as they are of the same app. A dialog that wants to be in no list still counts as its window being active, whatever program it belongs to.
 - **Sway and Hyprland** do not tell on which workspace a window is, and activating a window goes there. So only the window that was used last comes to the front, not all of them.
@@ -1930,7 +1934,7 @@ KWin animates a window into the icon that a panel names for it (`set_minimized_g
 
 - **Several docks:** KWin 6.6.7 does not look at outputs. Of all surfaces with a place for a window it takes the one whose upper left corner is nearest to that of the window. Seen in virtual KWin with two outputs side by side: a window at the right of the first one got the dock of the second, and with docks on the left edge this begins in the middle of the screen. So only the dock on the window's output names a place. If there is none, all docks that show the window do, and KWin chooses.
 - **When:** after news of windows other than titles, after a dock is drawn anew, with each frame of magnification, and once a change of its size is over. Only what differs from what KWin knows is sent, so a new title or a slide sends nothing. While a dock is hidden it names the resting places. A dock that is changing its size or output keeps the places it has named for the windows it still shows, and names the new ones when it is done. The place is taken back when the window is no longer shown in that dock.
-- **Groups** name no place yet.
+- **Groups** name the place of their icon for the windows of their apps.
 
 **Beside Plasma's own panel (2026-12-25).** In a real Plasma session windows on the left went into the panel: it names places too, and its corner is the corner of the screen, while the dock begins in the middle of the edge. A dock at the bottom or on the right therefore has a second surface, `muelle-anchor`, that begins at the left end of the output and names the same places (`crates/muelle-wayland/src/anchor.rs`). At the bottom it begins at least as high as the dock's surface, because no place can be named above its corner. It has no buffer, so it is not seen, takes no input and costs no memory for pixels. KWin places panels in the order in which they came, those across the whole width first; the anchor is on the same side as the dock and right after it, so that it is always against the dock. For that it reserves one pixel, which a margin of -1 takes back. When the output or the dock changes, the same surface gets another size: a new one would come after panels that are younger than the dock.
 
@@ -2037,6 +2041,36 @@ An app or a group is picked up with the left button and gets another place in th
 `scripts/linux/test-drag.sh` passes in Sway 1.11 and 1.9 (68 cases, at scales 1 and 1.25, half of them with the icon on a layer of its own; in CI) and in virtual KWin 6.6.7 (10 cases each at 1 and 1.25). Before there were groups, tried by hand in a Hyprland inside of a virtual KWin at 1 and 1.25, on three edges, with and without a window, and with a panel that came before or after the dock: the icon is under the pointer and moves with every frame of 60 Hz. The program has 7.75 MB.
 
 Moving, pinning and making groups have been tried in a real Plasma session at scale 1. Dragging an app out of a group, and a group that folds up, have been tried there by hand; all the cases for them have only been run in virtual KWin, with one output and on the second of two. In a Hyprland inside of a virtual KWin an app has been dragged out of a group to four places; other drags with groups have not been tried there. Not tried at all: a display of more than 60 Hz.
+
+#### Measured before the end of the phase (2026-12-29)
+
+Headless Sway 1.11, release, 12 real icons, against the end of Phase 2 measured on the same day in the same way. Before the last fixes of the review below.
+
+| | End of Phase 2 | Now | Limit |
+|---|---|---|---|
+| Program | 6.59 MB | 7.75 MB | 8 MB |
+| Private memory (without the file), 3840x2160 at 2, no windows | 7.09 (2.88) MiB | 7.95 (2.65) MiB | 16 MB |
+| The same with 30 windows of 18 apps | | 7.94 MiB | 16 MB |
+| CPU time and wake-ups at rest, also with 30 windows | 0 | 0 | 0 |
+| First frame, 1920x1080 | 55 to 57 ms | 45 to 46 ms | 250 ms |
+| First frame, 3840x2160, 30 windows | | 68 ms, at most 75 | 250 ms |
+| Magnification, p99 of a frame, 1920x1080 | 1.66 ms | 1.67 to 1.77 ms | 4 ms |
+| The same, 3840x2160 at 144 Hz | 4.19 to 4.30 ms | 4.21 to 4.23 ms | 6.9 ms |
+| Threads, open files | 4, 16 | 4, 19 | 6, 64 |
+
+- **To be decided before the phase is closed:** the program is 18 % larger than at the end of Phase 2, and all private memory 12 %, more than the 10 % of section 10.2. The memory without the program's own file is less than before. With the fixes of the review the program has 7.80 MB.
+- **Titles:** 30 windows with 10 new titles a second cost 27 ms of CPU time in 30 s. Why that is more than before is not known; the older program was not measured in the same way.
+- **Not measured:** calls of more than 1 ms on the dock's thread during a day (an exit criterion), and all of this in a real Plasma session.
+
+#### The review of the whole code (2026-12-27 to 2026-12-30)
+
+All code of the Linux dock and its crates was read once more, part by part. No serious defect was found. 84 smaller ones are fixed, about half of them with a test of their own, and three are left on purpose. What a user can notice:
+
+- **Groups:** one with 60 apps unfolds in half a second instead of 1.7; its menu leaves room for the dock.
+- **Whose window:** Flatpaks, Wine, Java, Python, `sudo` and shortcuts to web pages find their app more often. These have unit tests with made-up entries, and were not tried with real ones.
+- **Settings:** a change that could not be saved is not forgotten, and the file is private to the user.
+- **Hiding:** a dock with `smartHide` no longer shows for a moment on top of a window when it starts.
+- **End:** KWin's animation is put back also when the dock ends while it is being changed.
 
 ## 21. Glossary
 
