@@ -80,8 +80,9 @@ pub struct Area {
 pub enum Item {
     /// Filled as it is.
     Separator(Rect),
-    /// The place of a running app's icon: gets a dot at the screen's edge.
-    Running(Rect),
+    /// The place of a running app's icon: gets so many dots in a row at the
+    /// screen's edge.
+    Running(Rect, u8),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -665,10 +666,17 @@ impl<'a> Plate<'a> {
                 let cover = overlap(x, line.x, line.width) * overlap(y, line.y, line.height);
                 color = over(dimmed(self.separator, cover), color);
             }
-            Some((Item::Running(_), dot)) => {
-                let radius = dot.width / 2.0;
-                let from = |at: usize, start: f32| at as f32 - start + 0.5 - radius;
-                let distance = from(x, dot.x).hypot(from(y, dot.y)) - radius;
+            Some((Item::Running(..), row)) => {
+                let radius = row.width.min(row.height) / 2.0;
+                // From the middle of the dot that is the nearest.
+                let from = |at: usize, start: f32, length: f32| {
+                    let from = at as f32 - start + 0.5 - radius;
+                    let step = radius.mul_add(2.0, self.dot_gap());
+                    let last = ((length - 2.0 * radius) / step).round().max(0.0);
+                    (from / step).round().clamp(0.0, last).mul_add(-step, from)
+                };
+                let (x, y) = (from(x, row.x, row.width), from(y, row.y, row.height));
+                let distance = x.hypot(y) - radius;
                 color = over(dimmed(self.dot, covered(distance)), color);
             }
             None => {}
@@ -689,18 +697,29 @@ impl<'a> Plate<'a> {
         [first + (second - first) * (at - from) / (to - from); 4]
     }
 
+    /// Between two dots of an icon.
+    fn dot_gap(&self) -> f32 {
+        (3.0 * self.scene.scale).round()
+    }
+
     /// What is drawn of an item, all of it on the plate.
     fn drawn_area(&self, item: Item) -> Rect {
         let plate = self.scene.plate;
         let area = match item {
             Item::Separator(area) => area,
-            Item::Running(icon) => {
+            Item::Running(icon, dots) => {
                 // `indicator_size` and `indicator_edge_margin` of `scene.rs`.
-                let size = (4.0 * self.scene.scale).round();
+                let size = (4.0 * self.scene.scale).round().max(1.0);
                 let margin = (2.0 * self.scene.scale).round();
                 // On whole pixels at rest, as everything else, and in motion
                 // as far from the middle as there, or it would jump.
-                let aside = (self.scene.icon % 2) as f32 / 2.0 + (size / 2.0).floor();
+                // Never wider than the icon, or in a crowded dock they would
+                // be on those of the next one.
+                let room = icon.width.max(icon.height) + self.dot_gap();
+                let room = (room / (size + self.dot_gap())).floor();
+                let dots = f32::from(dots).min(room).max(1.0);
+                let row = dots.mul_add(size, (dots - 1.0) * self.dot_gap());
+                let aside = (self.scene.icon % 2) as f32 / 2.0 + (row / 2.0).floor();
                 let centered = |start: f32, length: f32| start + length / 2.0 - aside;
                 let far = |start: usize, length: usize| (start + length) as f32 - margin - size;
                 let (x, y) = match self.scene.edge {
@@ -708,11 +727,16 @@ impl<'a> Plate<'a> {
                     DockEdge::Left => (plate.x as f32 + margin, centered(icon.y, icon.height)),
                     DockEdge::Right => (far(plate.x, plate.width), centered(icon.y, icon.height)),
                 };
+                let (width, height) = if self.scene.edge.is_vertical() {
+                    (size, row)
+                } else {
+                    (row, size)
+                };
                 Rect {
                     x,
                     y,
-                    width: size,
-                    height: size,
+                    width,
+                    height,
                 }
             }
         };

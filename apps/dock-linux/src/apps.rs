@@ -39,6 +39,9 @@ pub fn without_own(mut entries: BTreeMap<String, DesktopEntry>) -> BTreeMap<Stri
     entries
 }
 
+/// More windows than this have no dots of their own.
+pub const MAX_DOTS: u8 = 3;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Slot {
     /// With the ID it has among the pinned items; none for the dock's own.
@@ -58,7 +61,9 @@ pub enum Slot {
         icon: Option<Arc<str>>,
         /// What the label says; empty for none.
         name: Arc<str>,
-        running: bool,
+        /// One for each open window, but no more than `MAX_DOTS`: what makes
+        /// no difference to a dock is not to have it drawn.
+        dots: u8,
         /// One of its windows asks for it.
         attention: bool,
     },
@@ -169,14 +174,15 @@ impl Catalog {
     }
 
     /// `None` for an app that has no place in the dock.
-    fn slot(&self, id: &str, running: bool, attention: bool) -> Option<Slot> {
+    fn slot(&self, id: &str, dots: u8, attention: bool) -> Option<Slot> {
+        let running = dots > 0;
         if let Some(app) = self.apps.get(id) {
             // Its window is there, whatever became of the program.
             return (app.installed || running).then(|| Slot::App {
                 id: id.into(),
                 icon: app.icon.clone(),
                 name: Arc::clone(&app.name),
-                running,
+                dots,
                 attention,
             });
         }
@@ -194,7 +200,7 @@ impl Catalog {
             id: id.into(),
             icon: Some(PROGRAM_ICON.into()),
             name: name.into(),
-            running,
+            dots,
             attention,
         })
     }
@@ -254,6 +260,8 @@ impl Origin {
 #[derive(Clone, Copy, Debug)]
 pub struct Open<'a> {
     pub number: u64,
+    /// The window whose dialog this one is.
+    pub parent: Option<u64>,
     pub app_id: &'a str,
     pub pid: Option<u32>,
     /// On the virtual desktop that is shown, as far as that is known.
@@ -267,6 +275,9 @@ pub struct Open<'a> {
 /// An open window whose app has been found.
 struct Owned {
     number: u64,
+    /// The window of the app whose dialog this one is, or a dialog of its
+    /// dialog; else itself.
+    root: u64,
     app: String,
     /// As far as the settings leave out other desktops.
     here: bool,
@@ -333,6 +344,7 @@ pub struct Apps {
     asks: Vec<(u64, u32)>,
     show_recents: bool,
     separate_pinned: bool,
+    show_indicators: bool,
     /// Also the windows on virtual desktops that are not shown.
     other_desktops: bool,
     /// Each dock has only the windows on its output.
@@ -360,6 +372,7 @@ impl Apps {
             asks: Vec::new(),
             show_recents: config.show_recents,
             separate_pinned: config.separate_pinned,
+            show_indicators: config.show_indicators,
             other_desktops: config.show_other_workspaces,
             by_output: config.dock_apps == DockApps::Display,
             windows: Vec::new(),
@@ -447,7 +460,9 @@ impl Apps {
         };
         let mut before = std::mem::take(&mut self.origins);
         let mut owners = Vec::new();
+        let mut parents = HashMap::new();
         for open in windows {
+            parents.extend(open.parent.map(|parent| (open.number, parent)));
             let Open {
                 number,
                 app_id,
@@ -480,6 +495,7 @@ impl Apps {
             }
             owners.push(Owned {
                 number,
+                root: number,
                 app: found.map_or_else(
                     || Catalog::made_up(number, app_id),
                     |found| found.id.to_owned(),
@@ -490,6 +506,7 @@ impl Apps {
                 minimized: open.minimized,
             });
         }
+        find_roots(&mut owners, &parents);
         self.make_room(&owners);
         self.call(&owners);
         let catalog = &self.catalog;
@@ -923,8 +940,15 @@ impl Apps {
             // What makes no difference to a dock is not to have it drawn.
             outputs.retain(|_, list| Some(&*list) != others.as_ref());
         }
+        // How many windows there are elsewhere is nothing that a dock shows.
+        let mut whole = self.listed(windows.iter());
+        for slot in &mut whole {
+            if let Slot::App { dots, .. } = slot {
+                *dots = (*dots).min(1);
+            }
+        }
         Shown {
-            whole: self.listed(windows.iter()),
+            whole,
             anywhere: self.listed(here()),
             outputs,
             others,
@@ -935,10 +959,16 @@ impl Apps {
     /// what is pinned, what else is open, what was open last. Only these
     /// windows count, as in `filter_entries` of `apps/dock/src/app/display_apps.rs`.
     fn listed<'a>(&self, windows: impl Iterator<Item = &'a Owned>) -> Vec<Slot> {
-        // Whether one of the windows asks for attention.
-        let mut open: HashMap<&str, bool> = HashMap::new();
+        // The windows without their dialogs, as far as they have dots, and
+        // whether one asks for attention.
+        let most = if self.show_indicators { MAX_DOTS } else { 1 };
+        let mut open: HashMap<&str, (Vec<u64>, bool)> = HashMap::new();
         for window in windows {
-            *open.entry(&window.app).or_default() |= window.attention;
+            let (roots, attention) = open.entry(&window.app).or_default();
+            if roots.len() < usize::from(most) && !roots.contains(&window.root) {
+                roots.push(window.root);
+            }
+            *attention |= window.attention;
         }
         let mut list = Vec::new();
         let pinned = self.roster.pinned().len();
@@ -961,18 +991,18 @@ impl Apps {
                     id: Some(group.id.as_str().into()),
                     icons,
                     running: apps().next().is_some(),
-                    attention: apps().any(|&asks| asks),
+                    attention: apps().any(|&(_, asks)| asks),
                 })
             } else {
                 let window = open.get(app.id.as_str());
-                let running = window.is_some();
+                let dots = window.map_or(0, |(roots, _)| {
+                    u8::try_from(roots.len()).unwrap_or(MAX_DOTS)
+                });
+                let attention = window.is_some_and(|&(_, asks)| asks);
                 // One that is not pinned is only there for its windows.
-                let has_place = running || index < pinned;
+                let has_place = dots > 0 || index < pinned;
                 has_place
-                    .then(|| {
-                        let attention = window.is_some_and(|&asks| asks);
-                        self.catalog.slot(&app.id, running, attention)
-                    })
+                    .then(|| self.catalog.slot(&app.id, dots, attention))
                     .flatten()
             };
             list.extend(slot);
@@ -980,7 +1010,7 @@ impl Apps {
         if self.show_recents {
             list.push(Slot::Separator(None));
             let recent = self.roster.recent().iter();
-            list.extend(recent.filter_map(|id| self.catalog.slot(id, false, false)));
+            list.extend(recent.filter_map(|id| self.catalog.slot(id, 0, false)));
         }
         // What is not shown may leave a separator with nothing to separate.
         let mut after_separator = true;
@@ -1002,6 +1032,32 @@ impl Apps {
             });
         }
         list
+    }
+}
+
+/// `parents` are those of the windows that have one.
+fn find_roots(windows: &mut [Owned], parents: &HashMap<u64, u64>) {
+    if parents.is_empty() {
+        return;
+    }
+    let apps: HashMap<u64, String> = windows
+        .iter()
+        .map(|window| (window.number, window.app.clone()))
+        .collect();
+    for window in windows {
+        let mut line = vec![window.number];
+        window.root = loop {
+            let last = line[line.len() - 1];
+            let parent = parents.get(&last).copied();
+            let Some(parent) = parent.filter(|parent| apps.get(parent) == Some(&window.app)) else {
+                break last;
+            };
+            // Programs may name parents in a circle.
+            if let Some(start) = line.iter().position(|&number| number == parent) {
+                break line[start..].iter().copied().min().unwrap_or(last);
+            }
+            line.push(parent);
+        };
     }
 }
 

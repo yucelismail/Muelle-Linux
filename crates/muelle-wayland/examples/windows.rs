@@ -183,7 +183,7 @@ mod linux {
             every_output: false,
             placement: Box::new(|_| Placement {
                 edge: DockEdge::Bottom,
-                items: vec![Item::Icon { running: false }],
+                items: vec![Item::Icon { dots: 0 }],
                 keys: vec![None],
                 metrics: Metrics::DEFAULT,
                 max_scale: 1.0,

@@ -371,6 +371,7 @@ impl Live {
     fn follow(self: &Rc<Self>, windows: &Windows) -> bool {
         let open = windows.iter().map(|(id, window)| Open {
             number: id.number(),
+            parent: windows.parent(id).map(WindowId::number),
             app_id: &window.app_id,
             pid: window.pid,
             here: windows.is_here(window),
@@ -1098,8 +1099,8 @@ fn drawing(appearance: Appearance, desktop: Rc<Desktop>, live: Rc<Live>) -> Draw
             .filter(|(index, _)| canvas.absent != Some(*index))
             .filter_map(|(_, &(item, place))| match item {
                 Item::Separator => Some(plate::Item::Separator(place)),
-                Item::Icon { running: true } => Some(plate::Item::Running(place)),
-                Item::Icon { running: false } => None,
+                Item::Icon { dots: 0 } => None,
+                Item::Icon { dots } => Some(plate::Item::Running(place, dots)),
             })
             .collect();
         let scene = Scene {
@@ -1372,11 +1373,14 @@ fn describe(theme: &muelle_desktop::Theme) -> String {
 /// Phase 4 (plan-linux.md §11), and until then the dock is always there.
 fn placement(config: &Config, slots: &[Slot], output: Option<&str>) -> Placement {
     let (gap, padding) = config.dock_density.spacing();
+    let icon = |dots| Item::Icon {
+        dots: if config.show_indicators { dots } else { 0 },
+    };
     let items = slots.iter().map(|slot| match slot {
         Slot::Separator(_) => Item::Separator,
-        Slot::Box { running, .. } | Slot::App { running, .. } => Item::Icon {
-            running: *running && config.show_indicators,
-        },
+        // For a group one dot says that something in it is open.
+        Slot::Box { running, .. } => icon(u8::from(*running)),
+        Slot::App { dots, .. } => icon(*dots),
     });
     let keys = slots.iter().map(|slot| match slot {
         // A group has a menu; a left click opens it later (plan-linux.md §11).
@@ -1579,7 +1583,7 @@ mod tests {
             id: "a.desktop".into(),
             icon: None,
             name: "A".into(),
-            running: true,
+            dots: 2,
             attention: false,
         };
         let slots = [app, Slot::Separator(None), group(false)];
@@ -1588,8 +1592,8 @@ mod tests {
             edge_padding: 9.0,
             ..Metrics::DEFAULT
         };
-        let icon = |running| Item::Icon { running };
-        let expected = [icon(true), Item::Separator, icon(false)];
+        let icon = |dots| Item::Icon { dots };
+        let expected = [icon(2), Item::Separator, icon(0)];
         assert_eq!(placement.items, expected);
         assert_eq!(placement.keys, [Some(Key::from("a.desktop")), None, None]);
         assert_eq!(placement.metrics, metrics);
@@ -1619,9 +1623,9 @@ mod tests {
             let placement = placement(config, &open, None);
             (placement.metrics.edge_padding, placement.items[0])
         };
-        assert_eq!(shown(&config), (9.0, Item::Icon { running: true }));
+        assert_eq!(shown(&config), (9.0, Item::Icon { dots: 1 }));
         config.show_indicators = false;
-        assert_eq!(shown(&config), (0.0, Item::Icon { running: false }));
+        assert_eq!(shown(&config), (0.0, Item::Icon { dots: 0 }));
     }
 
     #[test]

@@ -47,8 +47,8 @@ app green '#0f0' StartupWMClass=GreenClass
 app application-x-executable '#f0f'
 rm "$DATA/applications/application-x-executable.desktop"
 
-# What the dock shows, from left to right: colors, `.` after one with a dot,
-# and `|` for a separator.
+# What the dock shows, from left to right: colors, a `.` for each dot, and `|`
+# for a separator.
 dock() {
   picture screen || {
     echo "no picture"
@@ -94,9 +94,12 @@ for name, left, right in row:
     ):
         words.append("|")
     # Not as far to the side as the round corner of the bar.
-    middle, beside, below = (left + right) // 2, (3 * left + right) // 4, range(bottom + 1, bottom + int(9 * scale))
-    dot = any(max(abs(a - b) for a, b in zip(pixel(middle, y), pixel(beside, y))) > 60 for y in below)
-    words.append(name + "." * dot)
+    beside, below = (3 * left + right) // 4, range(bottom + 1, bottom + int(9 * scale))
+    def lit(x):
+        return any(max(abs(a - b) for a, b in zip(pixel(x, y), pixel(beside, y))) > 60 for y in below)
+    # From left to right, one after the other.
+    dots = [lit(x) for x in range(beside, right - (right - left) // 4 + 1)]
+    words.append(name + "." * sum(now and not before for before, now in zip(dots, dots[1:])))
     end = right
 print(*words)
 PY

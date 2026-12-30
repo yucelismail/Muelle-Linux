@@ -17,7 +17,10 @@ use crate::{
 /// What is on the bar at one place.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Item {
-    Icon { running: bool },
+    /// With so many dots, one for each open window as far as there is room.
+    Icon {
+        dots: u8,
+    },
     Separator,
 }
 
@@ -204,7 +207,7 @@ mod tests {
     use crate::Placement;
 
     fn dock(edge: DockEdge, scale: u32) -> (Area, Vec<(Item, Rect)>) {
-        let icon = Item::Icon { running: true };
+        let icon = Item::Icon { dots: 1 };
         let placement = Placement {
             edge,
             items: vec![icon, Item::Separator, icon],
@@ -267,7 +270,7 @@ mod tests {
         for (edge, left) in [(DockEdge::Left, 8 + 9), (DockEdge::Right, 44 + 6)] {
             let placement = Placement {
                 edge,
-                items: vec![Item::Separator, Item::Icon { running: true }],
+                items: vec![Item::Separator, Item::Icon { dots: 1 }],
                 keys: Vec::new(),
                 metrics: Metrics {
                     padding: 6.0,
@@ -303,7 +306,7 @@ mod tests {
     fn twelve(edge: DockEdge, span: u32, scale: Scale) -> Geometry {
         let placement = Placement {
             edge,
-            items: vec![Item::Icon { running: false }; 12],
+            items: vec![Item::Icon { dots: 0 }; 12],
             keys: Vec::new(),
             metrics: Metrics::DEFAULT,
             max_scale: 77.0 / 48.0,
@@ -360,7 +363,7 @@ mod tests {
                 let scale = Scale::from_120ths(scale).unwrap_or(Scale::ONE);
                 let placement = Placement {
                     edge,
-                    items: vec![Item::Icon { running: false }; 3],
+                    items: vec![Item::Icon { dots: 0 }; 3],
                     keys: Vec::new(),
                     metrics: Metrics::DEFAULT,
                     max_scale,
