@@ -318,6 +318,24 @@ if [[ $KIND == kwin ]]; then
   pointer move 640 200
   gone() { [[ $(input) =~ \ 6$ ]]; }
   eventually gone || fail "it does not go"
+  begin "the pointer at the edge of the screen, behind the panel, brings it too"
+  pointer move 640 $((H - 1))
+  eventually comes || fail "it does not come from behind the panel"
+  begin "it waits for the pointer to cross the panel, and stays under it"
+  pointer move 640 $((H - 82 - 30))
+  sleep 2
+  comes || fail "it went from under the pointer"
+  pointer move 640 200
+  eventually gone || fail "it does not go"
+  begin "it goes again if the pointer stays behind the panel"
+  sleep 0.5
+  pointer move 640 $((H - 1))
+  eventually comes || fail "it does not come a second time"
+  sleep 2.5
+  gone || fail "it stays: $(input)"
+  sleep 1
+  gone || fail "it comes again and again"
+  pointer move 640 200
   begin "the panel goes: noticed the next time the dock hides"
   no_panel
   pointer move 640 $((H - 1))

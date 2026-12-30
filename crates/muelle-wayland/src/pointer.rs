@@ -198,6 +198,27 @@ impl Shell {
         }
     }
 
+    /// At the edge of the screen, where a panel is between that and the dock.
+    fn on_trigger(&mut self, event: &PointerEvent, number: u32) {
+        match event.kind {
+            PointerEventKind::Enter { .. } => {
+                self.behind_panel(&event.surface, number, true, event.position);
+            }
+            PointerEventKind::Motion { .. } => {
+                self.behind_panel(&event.surface, number, false, event.position);
+            }
+            PointerEventKind::Leave { .. } => {
+                self.not_behind_panel(&event.surface, number, None);
+                self.pointer_left(number);
+            }
+            PointerEventKind::Press { button, .. } => {
+                self.not_behind_panel(&event.surface, number, Some(button));
+            }
+            PointerEventKind::Release { button, .. } => self.button_up(number, button),
+            PointerEventKind::Axis { .. } => {}
+        }
+    }
+
     /// The pointer of this seat is gone.
     fn close_menu_of(&mut self, seat: &WlSeat) {
         if self.menu.as_ref().is_some_and(|menu| &menu.seat == seat) {
@@ -245,6 +266,10 @@ impl PointerHandler for Shell {
             }
             if self.catches(&event.surface) {
                 self.off_menu(event, number);
+                continue;
+            }
+            if self.is_trigger(&event.surface) {
+                self.on_trigger(event, number);
                 continue;
             }
             match event.kind {
