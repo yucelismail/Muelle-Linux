@@ -145,6 +145,7 @@ fn show(event_loop: &mut EventLoop<'static, Shell>, signals: Signals) -> Result<
         bounces,
         peeks: RefCell::default(),
         landing: landing(&config),
+        together: config.click_shows_windows,
         starter,
     });
     show_icons(event_loop, pinged, Rc::clone(&live))?;
@@ -282,6 +283,8 @@ struct Live {
     peeks: RefCell<Vec<Peek>>,
     /// How long they do for a window that is minimized.
     landing: Duration,
+    /// A click minimizes all windows of an app: `click_shows_windows`.
+    together: bool,
     starter: Starter,
 }
 
@@ -517,7 +520,7 @@ impl Live {
             minimize: abilities.minimize,
             desktops: abilities.desktops,
         };
-        match click::action(&list.collect::<Vec<_>>(), able) {
+        match click::action(&list.collect::<Vec<_>>(), able, self.together) {
             Action::Activate(which) => {
                 for index in which {
                     windows.activate(open[index].0, &click.seat);
@@ -1494,6 +1497,7 @@ mod tests {
             bounces: Rc::default(),
             peeks: RefCell::default(),
             landing: Duration::ZERO,
+            together: true,
             starter: Starter::default(),
             worker: RefCell::new(Worker::new(
                 BaseDirs::new(|_| None, None),

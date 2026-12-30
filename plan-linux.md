@@ -4,7 +4,7 @@
 |---|---|
 | **Document** | Plan for porting Muelle (the macOS-style dock and menu bar) to Linux |
 | **Owner** | Ismail |
-| **Plan version** | **0.3.21**, 2026-12-30 (section 0.2) |
+| **Plan version** | **0.3.22**, 2026-12-30 (section 0.2) |
 | **First written** | 2026-12-15 |
 | **Base version** | Written for Muelle 0.1.40 (Windows, commit `26c90aa`); features reviewed up to 0.1.50 and its unreleased changes on 2026-12-24 (section 9.1) |
 | **Status** | In use. Phases 0 to 2 are done, Phase 3 is in progress. What is decided is in section 0.1, what is built in section 20 |
@@ -87,6 +87,7 @@ One pull request raises it once, by its largest change, and adds a line here:
 | 0.3.19 | 2026-12-30 | An app has a dot for each of its windows, up to three; Windows has one for all |
 | 0.3.20 | 2026-12-30 | The one dock is on the main screen of the desktop, or on the one of the settings (`dockMonitor`) |
 | 0.3.21 | 2026-12-30 | The dots of open apps have the accent color of the desktop, where Windows has them gray |
+| 0.3.22 | 2026-12-30 | In KDE a click on the app in front minimizes all its windows on this desktop, and the next one brings them back (`clickShowsWindows`) |
 | 0.3.2 | 2026-12-25 | A click starts an app; apps start as systemd services, not scopes |
 | 0.3.1 | 2026-12-24 | In KDE a window is minimized into its icon in the dock |
 | 0.3.0 | 2026-12-24 | Phase 2 done and Phase 3 in progress; a GNOME extension accepted (D-19); D-20; the files as they are now (section 8); features of Muelle up to 0.1.50 and after; version numbers for the plan |
@@ -1915,7 +1916,7 @@ Not tried: Hyprland and a real Plasma session with several desktops or displays.
 
 #### What a click does (2026-12-24)
 
-A click on an app with open windows does what it does on Windows with `click_shows_windows` off. The decision is one function without a compositor (`apps/dock-linux/src/click.rs`).
+A click on an app with open windows does what it does on Windows. With `click_shows_windows` on, as it is by default, that is what Windows does where its picker of windows cannot open, because the picker needs previews, which come later. The decision is one function without a compositor (`apps/dock-linux/src/click.rs`).
 
 | Windows of the app that count | Click |
 |---|---|
@@ -1923,16 +1924,18 @@ A click on an app with open windows does what it does on Windows with `click_sho
 | All minimized | They come back |
 | None of the open ones is active | The open ones come to the front; minimized ones stay so |
 | One is active, and it is the only open one | It is minimized. Nothing in Sway and Hyprland, which cannot |
-| One is active, others are open | The one at the very back comes to the front, so that they take turns |
+| One is active, others are open; `click_shows_windows` is on, in KWin | All open ones on this desktop are minimized, with their dialogs. The next click brings them back |
+| The same with the setting off, or in Sway and Hyprland | The one at the very back comes to the front, so that they take turns |
 
 - **Which windows count:** those for which the app has its dot in this dock. A click never touches a window that the settings leave out.
 - **A click** is the left button, pressed and released on the same app, whatever has moved in between. What is under the pointer is looked up in the last picture, and the windows are those of the newest list. A group unfolds (see "The menu of an app").
 - **A double click** is one click: for 300 ms after a click was followed, another one on the same app is ignored. No timer runs for this.
 - **A window and its dialogs** are one, as far as they are of the same app. A dialog that wants to be in no list still counts as its window being active, whatever program it belongs to.
 - **Sway and Hyprland** do not tell on which workspace a window is, and activating a window goes there. So only the window that was used last comes to the front, not all of them.
-- **KWin with `show_other_workspaces`:** the windows on this desktop come to the front; if there is none, the one that was used last, wherever it is.
+- **KWin with `show_other_workspaces`:** the windows on this desktop come to the front; if there is none, the one that was used last, wherever it is. With `click_shows_windows` on, a click never minimizes a window on another desktop, and one that is open there does not keep those minimized here from coming back.
+- **Minimized before:** the click that brings the windows back does not know which of them the user had minimized one by one. They come back too, as on Windows.
 
-`scripts/linux/test-click.sh` passes in headless Sway 1.11 (19 cases, at scales 1, 1.25 and 2, with two outputs) and in virtual KWin 6.6.7 (17 cases, at each of these scales); what does not depend on the compositor is tried in both. KWin takes the pointer through `org_kde_kwin_fake_input` there. After the clicks the dock takes no CPU time and does not wake up.
+`scripts/linux/test-click.sh` passes in headless Sway 1.11 (19 cases, at scales 1, 1.25 and 2, with two outputs) and in virtual KWin 6.6.7 (22 cases, at each of these scales); what does not depend on the compositor is tried in both. KWin takes the pointer through `org_kde_kwin_fake_input` there. After the clicks the dock takes no CPU time and does not wake up.
 
 Measured with `measure.sh`, 6 icons and 30 windows, no bus, 20 s of rest: 5.33 MiB of private memory (0.89 without the program's own file), 14 ms to the first frame, no CPU time and no wake-ups. The program grows from 6.65 to 6.70 MiB.
 
