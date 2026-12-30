@@ -126,7 +126,7 @@ expect "${BAR}x${BAR}+$(((W - BAR) / 2))+$((H - BAR - GAP))" bar "$OTHER"
 stop_dock
 
 begin "the output of the settings: there, and back there when it returns"
-ipc output "$HOST" enable >/dev/null
+return_output "$HOST"
 eventually two_outputs || fail "no second output"
 for name in "$HOST" "$OTHER"; do
   start_dock "{\"dockMonitor\": \"$name\"}"
@@ -137,7 +137,7 @@ done
 expect none bar "$HOST"
 remove_output "$OTHER"
 expect "${BAR}x${BAR}+$(((W - BAR) / 2))+$((H - BAR - GAP))" bar "$HOST"
-ipc output "$OTHER" enable >/dev/null
+return_output "$OTHER"
 expect "${BAR}x${BAR}+$(((W - BAR) / 2))+$((H - BAR - GAP))" bar "$OTHER"
 expect none bar "$HOST"
 

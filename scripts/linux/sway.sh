@@ -22,6 +22,22 @@ remove_output() { # name
   ipc output "$1" disable >/dev/null
 }
 
+# Brings back an output that remove_output took. A headless output of Sway 1.9
+# draws no frame after that, with or without a dock, until its mode changes a
+# moment later. So this changes it until there is a picture.
+return_output() { # name
+  ipc output "$1" enable >/dev/null
+  # shellcheck disable=SC2329 # called by eventually
+  draws() {
+    isolated env WAYLAND_DISPLAY="$DISPLAY_SOCKET" timeout 1 grim -t ppm -o "$1" /dev/null 2>/dev/null && return
+    ipc output "$1" mode 1280x722 >/dev/null
+    sleep 0.2
+    ipc output "$1" mode 1280x720 >/dev/null
+    return 1
+  }
+  eventually draws "$1" || fail "no picture of $1"
+}
+
 # For what is told of a failure: without its compositor any test fails.
 check_sway() {
   [[ -z ${SWAY:-} ]] || kill -0 "$SWAY" 2>/dev/null || echo "Sway itself has ended" >&2
