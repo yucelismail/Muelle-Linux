@@ -185,6 +185,7 @@ fn show(event_loop: &mut EventLoop<'static, Shell>, signals: Signals) -> Result<
     let hidden = Rc::clone(&live);
     let options = Options {
         every_output: config.dock_all_displays,
+        output: config.dock_monitor.clone(),
         placement: {
             let live = Rc::clone(&live);
             Box::new(move |output| placement(&config, live.apps.borrow().list(output), output))

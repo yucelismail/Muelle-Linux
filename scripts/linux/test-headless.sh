@@ -123,6 +123,24 @@ remove_output "$HOST"
 expect 2 shown
 expect "${BAR}x${BAR}+$(((W - BAR) / 2))+$((H - BAR - GAP))" bar "$OTHER"
 
+stop_dock
+
+begin "the output of the settings: there, and back there when it returns"
+ipc output "$HOST" enable >/dev/null
+eventually two_outputs || fail "no second output"
+for name in "$HOST" "$OTHER"; do
+  start_dock "{\"dockMonitor\": \"$name\"}"
+  expect "${BAR}x${BAR}+$(((W - BAR) / 2))+$((H - BAR - GAP))" bar "$name"
+  expect 1 shown
+  [[ $name == "$OTHER" ]] || stop_dock
+done
+expect none bar "$HOST"
+remove_output "$OTHER"
+expect "${BAR}x${BAR}+$(((W - BAR) / 2))+$((H - BAR - GAP))" bar "$HOST"
+ipc output "$OTHER" enable >/dev/null
+expect "${BAR}x${BAR}+$(((W - BAR) / 2))+$((H - BAR - GAP))" bar "$OTHER"
+expect none bar "$HOST"
+
 begin "the compositor ends: exit code 0"
 kill "$SWAY"
 # Its end is no failure.
