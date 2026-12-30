@@ -950,8 +950,8 @@ impl Menus for AppMenus {
             let cards = self.live.cards(windows, key, output);
             let mut store = self.live.store.borrow_mut();
             let scale = self.scale;
-            let kept = view.follow(cards, |title| store.text(title, scale).is_some());
-            if kept == Kept::Redrawn {
+            let kept = view.follow(cards, |title| store.knows(title, scale));
+            if kept != Kept::Same {
                 store.set_titles(scale, view.titles());
                 store.start_next();
             }

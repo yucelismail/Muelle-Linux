@@ -1163,6 +1163,7 @@ impl Shell {
     pub(crate) fn pointer_left(&mut self, pointer: u32) {
         self.frames.begin();
         self.drag_lost(pointer, "the pointer has left");
+        self.menu_has(pointer, false);
         if let Some(menu) = self.menu.as_mut().filter(|menu| !menu.hover) {
             menu.keep(pointer, None);
         }
@@ -1944,6 +1945,8 @@ impl Shell {
         self.choose();
         self.settle_drags();
         for click in std::mem::take(&mut self.clicks) {
+            // It may have come for another pointer since the press.
+            self.rest_is_over(&click.surface, Some(&click.key));
             if self.menu.is_some()
                 && !self.menu_lets(&click.surface, Some(&click.key), Some(click.button))
             {

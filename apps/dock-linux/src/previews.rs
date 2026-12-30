@@ -180,19 +180,30 @@ impl View {
         })
     }
 
-    /// Takes the windows as they are now. A new title waits until there is a
-    /// picture of the one before: some programs change it many times a second.
-    pub fn follow(&mut self, cards: Vec<Card>, is_there: impl Fn(&str) -> bool) -> Kept {
+    /// Takes the windows as they are now. A new title waits until the one before
+    /// is drawn, or cannot be: some programs change it many times a second.
+    pub fn follow(&mut self, cards: Vec<Card>, is_done: impl Fn(&str) -> bool) -> Kept {
+        let before = self.cards.len();
+        let is_open = |shown: &Shown| cards.iter().any(|card| card.number == shown.card.number);
+        self.cards.retain(is_open);
         let numbers = self.cards.iter().map(|shown| shown.card.number);
-        if !numbers.eq(cards.iter().map(|card| card.number)) {
+        if cards.is_empty() || !numbers.eq(cards.iter().map(|card| card.number)) {
             return Kept::Gone;
         }
         let mut kept = Kept::Same;
+        if self.cards.len() < before {
+            self.columns = self.columns.min(self.cards.len());
+            let rows = self.cards.len().div_ceil(self.columns);
+            // The compositor may have left it less room.
+            kept = Kept::Smaller(self.fit(self.height.min(along(rows, HEIGHT))));
+        }
         for (shown, card) in self.cards.iter_mut().zip(cards) {
-            if shown.card.title != card.title && is_there(&shown.card.title) {
+            if shown.card.title != card.title && is_done(&shown.card.title) {
                 let before = std::mem::replace(&mut shown.card, card);
                 shown.before = Some(before.title);
-                kept = Kept::Redrawn;
+                if kept == Kept::Same {
+                    kept = Kept::Redrawn;
+                }
             }
         }
         kept
@@ -368,7 +379,24 @@ mod tests {
         assert_eq!(view.follow(other, |_| true), Kept::Redrawn);
         let titles: Vec<_> = view.titles();
         assert_eq!(titles, ["window 1".into(), "new".into(), "window 2".into()]);
-        assert_eq!(view.follow(cards(1), |_| true), Kept::Gone);
         assert_eq!(view.follow(cards(3), |_| true), Kept::Gone);
+    }
+
+    #[test]
+    fn it_gets_smaller_when_a_window_closes() {
+        let mut view = view(7, DockEdge::Bottom, SCREEN);
+        let mut left = cards(7);
+        left.remove(1);
+        left.pop();
+        let kept = view.follow(left.clone(), |_| true);
+        assert_eq!(kept, Kept::Smaller(view.layout()));
+        assert_eq!(view.layout().size, (1116, 42));
+        // The next one is in its place.
+        assert_eq!(view.hit(1, false), Some(Hit::Activate(3)));
+        left.truncate(1);
+        let kept = view.follow(left, |_| true);
+        assert_eq!(kept, Kept::Smaller(view.layout()));
+        assert_eq!(view.layout().size, (228, 42));
+        assert_eq!(view.follow(Vec::new(), |_| true), Kept::Gone);
     }
 }

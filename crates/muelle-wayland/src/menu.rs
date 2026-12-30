@@ -102,6 +102,16 @@ impl MenuLayout {
         (width + 2 * sides, height + above + below)
     }
 
+    /// In whole pixels, so that the compositor need not resample it.
+    fn in_pixels(mut self, scale: Scale) -> Self {
+        let whole = |length: u32| length.max(1).next_multiple_of(scale.step());
+        self.size = (whole(self.size.0), whole(self.size.1));
+        let (sides, above, below) = self.shadow;
+        let room = |length: u32| length.next_multiple_of(scale.step());
+        self.shadow = (room(sides), room(above), room(below));
+        self
+    }
+
     /// The row at this place of a menu that has this size now.
     fn row_at(&self, size: (u32, u32), (x, y): (f64, f64)) -> Option<usize> {
         // Hyprland also tells of places outside.
@@ -185,9 +195,12 @@ pub struct Taken {
 }
 
 /// What has become of an open menu.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Kept {
     Same,
+    /// It has fewer rows, and is no larger than before. It stays where it is,
+    /// under the pointer.
+    Smaller(MenuLayout),
     /// It looks different, with all rows where they were.
     Redrawn,
     /// It has other rows.
@@ -296,7 +309,13 @@ pub(crate) enum Opens {
     /// See `preview.rs`.
     Resting,
     /// In place of one that was there for the same and has other rows now.
-    Again,
+    Again {
+        /// Where that was: the icon may be smaller now that the pointer is on
+        /// the popup, which is to stay under it.
+        anchor: (i32, i32, i32, i32),
+        /// `Menu::left`.
+        left: Option<Instant>,
+    },
 }
 
 /// What is in the menu's buffer.
@@ -347,11 +366,13 @@ pub(crate) struct Menu {
     pub seat: WlSeat,
     /// Nobody has asked for it: `preview.rs` has it come and go.
     pub hover: bool,
-    /// The pointer that is on it, and since when none is there or on its icon.
+    /// The pointers that are on it, and since when none is there or on its icon.
     /// The latter only with `hover`.
-    pub inside: Option<u32>,
+    pub inside: Vec<u32>,
     pub left: Option<Instant>,
     pub spot: Spot,
+    /// What it is beside: x, y, width and height on the dock's surface.
+    anchor: (i32, i32, i32, i32),
     pub layout: MenuLayout,
     /// Its corner on the dock's surface.
     position: Option<(i32, i32)>,
@@ -793,7 +814,11 @@ impl Shell {
             return;
         };
         let icon = up_to_bar(edge, icon, drawing.bar);
-        let (x, y, width, height) = anchor_rect(icon, scale, drawn.size);
+        let (anchor, left) = match opens {
+            Opens::Again { anchor, left } => (anchor, left),
+            _ => (anchor_rect(icon, scale, drawn.size), None),
+        };
+        let (x, y, width, height) = anchor;
         let screen = dock.screen().unwrap_or((i32::MAX, i32::MAX));
         let room = match edge {
             DockEdge::Bottom => (screen.0, screen.1 - (drawn.size.1.cast_signed() - y)),
@@ -808,20 +833,15 @@ impl Shell {
         };
         let menus = &mut self.options.menus;
         let layout = if hover {
-            let again = opens == Opens::Again;
+            let again = opens != Opens::Resting;
             menus.preview(&self.windows, click, &place_of, again)
         } else {
             menus.open(&self.windows, click, &place_of)
         };
-        let Some(mut layout) = layout else {
+        let Some(layout) = layout else {
             return;
         };
-        // Whole pixels, so that the compositor need not resample it.
-        let whole = |length: u32| length.max(1).next_multiple_of(scale.step());
-        layout.size = (whole(layout.size.0), whole(layout.size.1));
-        let (sides, above, below) = layout.shadow;
-        let room = |length: u32| length.next_multiple_of(scale.step());
-        layout.shadow = (room(sides), room(above), room(below));
+        let layout = layout.in_pixels(scale);
         let size = layout.size;
         let build = || -> Result<(Popup, SlotPool), String> {
             let positioner = XdgPositioner::new(xdg).map_err(|error| error.to_string())?;
@@ -907,9 +927,10 @@ impl Shell {
             output: click.output.clone(),
             seat: click.seat.clone(),
             hover,
-            inside: None,
-            left: None,
+            inside: Vec::new(),
+            left,
             spot,
+            anchor,
             layout,
             position: None,
             size: None,
@@ -1025,7 +1046,7 @@ impl Shell {
         };
         self.chosen = None;
         self.log(&format!("{} closed: {why}", menu.called()));
-        if menu.hover && !menu.shown {
+        if menu.hover && (dismissed || !menu.shown) {
             self.never_shown((menu.dock.clone(), Key::clone(&menu.key)));
         }
         let (pointers, surface) = (std::mem::take(&mut menu.pointers), menu.dock.clone());
@@ -1074,10 +1095,9 @@ impl Shell {
     /// A pointer is on the menu, or no longer.
     pub(crate) fn menu_has(&mut self, pointer: u32, is_there: bool) {
         if let Some(menu) = &mut self.menu {
+            menu.inside.retain(|&other| other != pointer);
             if is_there {
-                menu.inside = Some(pointer);
-            } else if menu.inside == Some(pointer) {
-                menu.inside = None;
+                menu.inside.push(pointer);
             }
         }
     }
@@ -1315,6 +1335,19 @@ impl Shell {
             match menus.keeps(&self.windows, &menu.key, output) {
                 Kept::Same => {}
                 Kept::Redrawn => menu.drawn = None,
+                Kept::Smaller(layout) => {
+                    menu.layout = layout.in_pixels(menu.spot.scale);
+                    menu.size = menu.size.map(|_| menu.layout.size);
+                    let at = menu.pointed.filter(|_| !menu.inside.is_empty());
+                    menu.highlighted = at.and_then(|at| menu.row_at(at));
+                    menu.pressed = None;
+                    menu.around = None;
+                    menu.drawn = None;
+                    // Its number may now be that of another row.
+                    self.chosen = None;
+                    let ((width, height), called) = (menu.layout.size, menu.called());
+                    self.log(&format!("{called} smaller; {width}x{height}"));
+                }
                 Kept::Gone if menu.hover => {
                     let click = Click {
                         key: Key::clone(&menu.key),
@@ -1325,7 +1358,8 @@ impl Shell {
                         serial: 0,
                         pressed: 0,
                     };
-                    self.open_popup(&click, Opens::Again);
+                    let (anchor, left) = (menu.anchor, menu.left);
+                    self.open_popup(&click, Opens::Again { anchor, left });
                 }
                 Kept::Gone => self.close_menu("its rows have changed"),
             }

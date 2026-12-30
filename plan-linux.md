@@ -2049,6 +2049,7 @@ When the pointer rests on an app for 420 ms, its windows are shown beside the ic
 - **A click on the icon** does what it does without the cards, and closes them. They do not come back before the pointer has been elsewhere.
 - **Which windows:** those that the dots stand for, but all of them, in the order in which the dock heard of them. Sway does not tell which window is a dialog, so there one has a card, as it has a dot.
 - **Many windows:** five beside each other, or below each other beside a dock on a side, and then further rows. Windows has pages instead. What has no room on the screen is left out.
+- **When a window closes** the popup gets smaller in its place, so that the next card comes under the pointer. It is not opened anew for that: Sway tells a new popup of the pointer only once that moves. In Hyprland, which has not been tried, a click may be lost if the pointer has not moved since it came to the popup: its place is not known until then.
 - **At rest** there is no timer and no frame, whether it is open or not. While it is open, a new title is drawn only once the one before is.
 
 `scripts/linux/test-preview.sh` passes in headless Sway 1.11 (18 cases) and in virtual KWin 6.6.7 (19 cases).

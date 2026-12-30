@@ -81,7 +81,7 @@ shown() { count "preview shown"; }
 closed() { count "preview closed"; }
 why() { grep "preview closed" "$LOG" | tail -n 1 | sed 's/.*preview closed: //'; }
 # Width and height of the last one.
-size() { grep "preview shown" "$LOG" | tail -n 1 | sed -E 's/.*shown; ([0-9]+)x([0-9]+),.*/\1 \2/'; }
+size() { grep -E "preview (shown|smaller)" "$LOG" | tail -n 1 | sed -E 's/.*; ([0-9]+)x([0-9]+).*/\1 \2/'; }
 is_shown() { (($(shown) > $(closed))); }
 
 # Red is the first icon and yellow the second.
@@ -309,10 +309,12 @@ if wanted choose; then
   card 1 201 15
   left
   expect "$(printf '%s\n' "${chosen[0]}" r3 yellow | sort | xargs)" names
-  expect $((before + 2)) shown
+  smaller() { count "preview smaller"; }
+  expect 1 smaller
   locate 2 1
-  # The pointer may be on none of them, but it is still there.
-  sleep 0.2
+  # Still under the pointer, which has not moved, and now on the next card.
+  sleep 0.8
+  is_shown || fail "it is gone: $(why)"
   card 1 60 15
   sleep 0.8
   is_shown || fail "it is gone: $(why)"
@@ -322,8 +324,9 @@ if wanted choose; then
   pointer middle-release
   expect "$(printf '%s\n' "${chosen[0]}" yellow | sort | xargs)" names
   # The last one also stays.
-  expect $((before + 3)) shown
+  expect 2 smaller
   locate 1 1
+  expect $((before + 1)) shown
   card 0 201 15
   left
   expect yellow names
@@ -389,7 +392,7 @@ if wanted hide; then
   start
   rest_on_red 2 1
   tell "close r2"
-  expect 2 shown
+  expect 1 count "preview smaller"
   locate 1 1
   tell "close red"
   gone() { ! is_shown; }

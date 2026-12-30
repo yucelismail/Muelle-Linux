@@ -40,54 +40,61 @@ impl Resting {
 }
 
 impl Shell {
-    /// The icon under a pointer, and that pointer.
-    fn icon_pointed(&self) -> Option<(usize, u32, Key)> {
-        self.docks.iter().enumerate().find_map(|(index, dock)| {
+    /// The icons under the pointers, each with its dock and that pointer.
+    fn icons_pointed(&self) -> Vec<(usize, u32, Icon)> {
+        let docks = self.docks.iter().enumerate();
+        let pointed = docks.filter_map(|(index, dock)| {
             let (pointer, along) = dock.hover.by()?;
             let item = dock.geometry.icon_at(dock.drawn.as_ref()?.pose, along)?;
             let key = dock.placement.keys.get(item)?.clone()?;
-            Some((index, pointer, key))
-        })
+            Some((index, pointer, (dock.layer.wl_surface().clone(), key)))
+        });
+        pointed.collect()
+    }
+
+    /// Whether the popup could open beside an icon of this dock now.
+    fn may_show(&self, index: usize, key: &Key) -> bool {
+        let dock = &self.docks[index];
+        let scale = dock.drawn.as_ref().map(|drawn| drawn.scale);
+        // Another menu has been asked for.
+        self.menu.as_ref().is_none_or(|menu| menu.hover)
+            && self.fold.is_none()
+            && self.docks.iter().all(|dock| dock.drag.is_none())
+            && dock.hide.is_out()
+            && !dock.hide.is_pressed()
+            // Else a moment later.
+            && dock.is_current()
+            && dock.spot_of(key).map(|spot| spot.scale) == scale
     }
 
     /// Follows the pointer: opens the popup, and closes it.
     pub(crate) fn follow_rest(&mut self) {
         let now = Instant::now();
-        let pointed = self.icon_pointed();
-        let icon = pointed.as_ref().map(|(index, _, key)| {
-            let surface = self.docks[*index].layer.wl_surface();
-            (surface.clone(), Key::clone(key))
-        });
-        if self.resting.quiet != icon {
+        let pointed = self.icons_pointed();
+        let is_pointed = |icon: &Icon| pointed.iter().any(|(_, _, other)| other == icon);
+        if !self.resting.quiet.as_ref().is_some_and(is_pointed) {
             self.resting.quiet = None;
         }
-        let mut shows_it = false;
+        let mut open = None;
         if let Some(menu) = self.menu.as_mut().filter(|menu| menu.hover) {
-            let own = |(surface, key): &Icon| surface == &menu.dock && key == &menu.key;
-            shows_it = icon.as_ref().is_some_and(own);
-            if shows_it || menu.inside.is_some() {
+            let own = (menu.dock.clone(), Key::clone(&menu.key));
+            if is_pointed(&own) || !menu.inside.is_empty() {
                 menu.left = None;
             } else if now >= *menu.left.get_or_insert(now) + LINGER {
                 self.close_menu("the pointer has left");
             }
+            open = Some(own).filter(is_pointed);
         }
-        let may_open = |index: usize| {
-            let dock = &self.docks[index];
-            // Another menu has been asked for.
-            self.menu.as_ref().is_none_or(|menu| menu.hover)
-                && self.fold.is_none()
-                && dock.hide.is_out()
-                && !dock.hide.is_pressed()
-                && dock.drag.is_none()
-        };
-        let wanted = pointed.zip(icon).filter(|((index, _, key), icon)| {
+        let mut pointed = pointed.into_iter();
+        // One pointer after the other.
+        let wanted = pointed.find(|(index, _, icon)| {
             let output = self.docks[*index].name.as_deref();
-            !shows_it
+            open.is_none()
                 && self.resting.quiet.as_ref() != Some(icon)
-                && may_open(*index)
-                && self.options.menus.previews(key, output)
+                && self.may_show(*index, &icon.1)
+                && self.options.menus.previews(&icon.1, output)
         });
-        let Some(((index, pointer, key), icon)) = wanted else {
+        let Some((index, pointer, icon)) = wanted else {
             self.resting.on = None;
             return;
         };
@@ -102,7 +109,7 @@ impl Shell {
         self.resting.on = None;
         if let Some(seat) = self.pointers.seat_of(pointer) {
             let click = Click {
-                key,
+                key: Key::clone(&icon.1),
                 button: Button::Left,
                 output: self.docks[index].name.clone(),
                 seat,
