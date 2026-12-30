@@ -1,4 +1,6 @@
 //! Promoted Windows notification icons. No taskbar reveal, injection or polling.
+//! Their pictures come live from the apps (`muelle_shell::tray_feed`), or else
+//! from the registry, where Windows saves one now and then.
 //! Windows remains the visibility authority. UIA and registry access run off UI.
 #[cfg(test)]
 #[path = "tray/fixture.rs"]
@@ -13,7 +15,10 @@ pub fn registry_path() -> windows::core::PCWSTR {
     registry::PATH
 }
 
-use muelle_shell::icons::IconImage;
+use muelle_shell::{
+    icons::IconImage,
+    tray_feed::{Feed, Identity},
+};
 use std::{
     collections::HashMap,
     sync::{
@@ -54,6 +59,8 @@ impl PartialEq for Snapshot {
 }
 
 enum Command {
+    /// An app gave its icon another picture.
+    Frames,
     Refresh,
     Invoke(u64, bool),
 }
@@ -61,8 +68,16 @@ enum Command {
 struct Signal {
     sender: SyncSender<Command>,
     pending: Arc<AtomicBool>,
+    frames: Arc<AtomicBool>,
 }
 impl Signal {
+    fn frame(&self) {
+        if !self.frames.swap(true, Ordering::AcqRel)
+            && self.sender.try_send(Command::Frames).is_err()
+        {
+            self.frames.store(false, Ordering::Release);
+        }
+    }
     fn refresh(&self) {
         if !self.pending.swap(true, Ordering::AcqRel)
             && self.sender.try_send(Command::Refresh).is_err()
@@ -89,10 +104,12 @@ impl Watch {
         let signal = Signal {
             sender,
             pending: Arc::new(AtomicBool::new(false)),
+            frames: Arc::new(AtomicBool::new(false)),
         };
         let events = signal.clone();
         let requeue = signal.clone();
         let pending = signal.pending.clone();
+        let frames = signal.frames.clone();
         std::thread::Builder::new()
             .name("tray-icons".into())
             .spawn(move || {
@@ -104,6 +121,33 @@ impl Watch {
                 if let Ok(mut client) = native::Client::new(events) {
                     let mut live_buttons: HashMap<u64, native::Button> = HashMap::new();
                     let mut last_scan = Instant::now() - Duration::from_secs(1);
+                    let mut last_frame = last_scan;
+                    let mut feed: Option<Feed> = None;
+                    let mut identities: Vec<(u64, Identity)> = Vec::new();
+                    let publish = |icons: Vec<Icon>| {
+                        let next = Snapshot(Arc::new(icons));
+                        let Ok(mut state) = output.lock() else {
+                            return;
+                        };
+                        if *state == next {
+                            return;
+                        }
+                        *state = next;
+                        drop(state);
+                        let hwnd = window.load(Ordering::Acquire);
+                        if hwnd != 0 {
+                            // SAFETY: Target is cleared before Watch drops. Posting
+                            // only; never wait on the UI thread from a provider.
+                            unsafe {
+                                let _ = PostMessageW(
+                                    Some(HWND(hwnd as _)),
+                                    message,
+                                    WPARAM(0),
+                                    LPARAM(0),
+                                );
+                            }
+                        }
+                    };
                     let mut retry = None;
                     while !stop.load(Ordering::Acquire) {
                         let mut command = match retry {
@@ -122,9 +166,13 @@ impl Watch {
                         }
                         // Coalesce provider bursts without delaying user actions.
                         let mut deferred_refresh = false;
-                        if matches!(command, Command::Refresh) {
-                            let wait =
-                                Duration::from_millis(250).saturating_sub(last_scan.elapsed());
+                        if !matches!(command, Command::Invoke(_, _)) {
+                            let last = if matches!(command, Command::Frames) {
+                                last_frame
+                            } else {
+                                last_scan
+                            };
+                            let wait = Duration::from_millis(250).saturating_sub(last.elapsed());
                             let until = Instant::now() + wait;
                             while Instant::now() < until {
                                 match receiver
@@ -135,14 +183,40 @@ impl Watch {
                                         deferred_refresh = true;
                                         break;
                                     }
-                                    Ok(Command::Refresh) => {}
+                                    // It looks at the pictures too.
+                                    Ok(Command::Refresh) => command = Command::Refresh,
+                                    Ok(Command::Frames) => {}
                                     Err(_) => break,
                                 }
                             }
-                            pending.store(false, Ordering::Release);
+                            if !matches!(command, Command::Frames) {
+                                pending.store(false, Ordering::Release);
+                            }
+                            frames.store(false, Ordering::Release);
                         }
                         if stop.load(Ordering::Acquire) {
                             break;
+                        }
+                        // An animated icon must not cost a scan of the tray
+                        // for each of its pictures.
+                        if matches!(command, Command::Frames) {
+                            last_frame = Instant::now();
+                            let mut icons = output
+                                .lock()
+                                .map(|s| s.icons().to_vec())
+                                .unwrap_or_default();
+                            for icon in &mut icons {
+                                if let Some(image) = live_picture(&feed, &identities, icon.id) {
+                                    icon.image = image;
+                                }
+                            }
+                            publish(icons);
+                            continue;
+                        }
+                        // The first time, and after Explorer restarts.
+                        if !feed.as_ref().is_some_and(Feed::stands) {
+                            let news = requeue.clone();
+                            feed = Feed::start(move || news.frame());
                         }
                         // Fast path: invoke the live bound button immediately without
                         // paying for a full registry + EnumWindows + UIA rescan while
@@ -177,12 +251,16 @@ impl Watch {
                         let old = output.lock().map(|s| s.clone()).unwrap_or_default();
                         let locations: Vec<_> = records
                             .iter()
-                            .filter_map(|r| registry::location(r, &owners).map(|rect| (r.id, rect)))
+                            .filter_map(|r| {
+                                registry::location(r, &owners).map(|(rect, key)| (r.id, rect, key))
+                            })
                             .collect();
+                        identities = locations.iter().map(|&(id, _, key)| (id, key)).collect();
                         let mut next_buttons = HashMap::new();
                         let mut icons = Vec::new();
                         for record in records {
-                            let Some((_, rect)) = locations.iter().find(|(id, _)| *id == record.id)
+                            let Some((_, rect, _)) =
+                                locations.iter().find(|(id, _, _)| *id == record.id)
                             else {
                                 continue;
                             };
@@ -198,7 +276,7 @@ impl Watch {
                             // guess which app to activate when identities disagree.
                             if locations
                                 .iter()
-                                .filter(|(_, r)| native::contains(button.rect, *r))
+                                .filter(|(_, r, _)| native::contains(button.rect, *r))
                                 .count()
                                 != 1
                             {
@@ -214,21 +292,27 @@ impl Watch {
                                     error.code()
                                 ));
                             }
-                            let Some(png) = registry::snapshot(record.id) else {
-                                continue;
+                            let live = live_picture(&feed, &identities, record.id);
+                            // Windows may not have saved one of a new icon yet.
+                            let png = match registry::snapshot(record.id) {
+                                Some(png) => png,
+                                None if live.is_some() => Vec::new(),
+                                None => continue,
                             };
                             let previous = old
                                 .icons()
                                 .iter()
                                 .find(|i| i.id == record.id && i.png.as_ref() == png);
-                            let image = previous.map(|i| i.image.clone()).or_else(|| {
-                                // Windows can keep a blank picture of an
-                                // icon: the app's own stands in (#340).
-                                decode(&png)
-                                    .filter(is_visible)
-                                    .or_else(|| app_icon(record.executable.as_deref()?))
-                                    .map(Arc::new)
-                            });
+                            let image =
+                                live.or_else(|| previous.map(|i| i.image.clone()))
+                                    .or_else(|| {
+                                        // Windows can keep a blank picture of an
+                                        // icon: the app's own stands in (#340).
+                                        decode(&png)
+                                            .filter(is_visible)
+                                            .or_else(|| app_icon(record.executable.as_deref()?))
+                                            .map(Arc::new)
+                                    });
                             let Some(image) = image else {
                                 continue;
                             };
@@ -245,28 +329,7 @@ impl Watch {
                         live_buttons = next_buttons;
                         icons.sort_by_key(|(left, _)| *left);
                         let icons: Vec<_> = icons.into_iter().map(|(_, i)| i).collect();
-                        let changed = icons.len() != old.icons().len()
-                            || icons.iter().zip(old.icons()).any(|(a, b)| {
-                                a.id != b.id || a.name != b.name || !Arc::ptr_eq(&a.image, &b.image)
-                            });
-                        if changed {
-                            if let Ok(mut state) = output.lock() {
-                                *state = Snapshot(Arc::new(icons));
-                            }
-                            let hwnd = window.load(Ordering::Acquire);
-                            if hwnd != 0 {
-                                // SAFETY: Target is cleared before Watch drops. Posting
-                                // only; never wait on the UI thread from a provider.
-                                unsafe {
-                                    let _ = PostMessageW(
-                                        Some(HWND(hwnd as _)),
-                                        message,
-                                        WPARAM(0),
-                                        LPARAM(0),
-                                    );
-                                }
-                            }
-                        }
+                        publish(icons);
                         last_scan = Instant::now();
                         // Refresh signals are interchangeable; leave action commands
                         // ordered rather than draining and losing a click.
@@ -310,6 +373,16 @@ impl Drop for Watch {
         let _ = self.signal.sender.try_send(Command::Refresh);
         // No join on UI: bounded UIA transactions and COM teardown stay on worker.
     }
+}
+
+/// The picture the app itself last gave the icon `id`, if it was seen.
+fn live_picture(
+    feed: &Option<Feed>,
+    identities: &[(u64, Identity)],
+    id: u64,
+) -> Option<Arc<IconImage>> {
+    let (_, identity) = identities.iter().find(|(known, _)| *known == id)?;
+    feed.as_ref()?.picture(identity)
 }
 
 fn is_visible(image: &IconImage) -> bool {

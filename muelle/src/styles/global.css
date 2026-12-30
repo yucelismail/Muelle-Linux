@@ -1,4 +1,6 @@
 @import "tailwindcss";
+@import "./buttons.css";
+@import "./surfaces.css";
 
 @theme inline {
   --font-sans: var(--font-jakarta), system-ui, sans-serif;
@@ -22,13 +24,7 @@
 }
 
 :root {
-  --gradient-primary: linear-gradient(
-    105deg,
-    #f9ecfc 0%,
-    #f3d7ee 35%,
-    #fad26c 70%,
-    #f357de 100%
-  );
+  --gradient-primary: linear-gradient(105deg, #f9ecfc 0%, #f3d7ee 35%, #fad26c 70%, #f357de 100%);
 }
 
 @utility bg-primary-gradient {
@@ -111,22 +107,15 @@
 
 /* The frost the app draws on the Dock's glass, from its top left corner. The
    docks set their own `background`, so this has to weigh more than they do. */
-:root body
-  :is(
-    .dock,
-    .cards-glass,
-    .anatomy-glass,
-    .preview-dock,
-    .flip-dock,
-    .moments-dock,
-    .fv-glass
-  ) {
+:root
+  body
+  :is(.dock, .cards-glass, .anatomy-glass, .preview-dock, .flip-dock, .moments-dock, .fv-glass) {
   background-image: url("../assets/decorators/frost.webp");
   background-repeat: no-repeat;
   background-position: 0 0;
   background-size: auto 95%;
 }
 
-button{
+button {
   cursor: pointer;
 }

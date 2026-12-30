@@ -272,6 +272,17 @@ pub const PROFILES: &[Profile] = &[
         model: Model::CompxSplit,
         slots: 1,
     },
+    // KLIM Blaze Pro 2.4 GHz receiver (Compx OEM, issue #437). Interface 1:
+    // same split collections as Dareu A950, with battery byte 6 reported in
+    // steps of 10 (0..=10 -> 0..=100%).
+    Profile {
+        vendor: 0x260d,
+        product: 0x1026,
+        page: 0xff02,
+        usage: 2,
+        model: Model::CompxSplit,
+        slots: 1,
+    },
     // Razer DeathAdder V3 HyperSpeed wireless receiver. 90-byte feature report
     // (91 bytes with report ID 0x00), transaction ID 0x1F (issue #263).
     Profile {
@@ -642,12 +653,19 @@ pub fn compx_split_matches(command: u8, reply: &[u8]) -> bool {
         && reply[COMPX_LEN - 1] == compx_checksum(&reply[..COMPX_LEN - 1])
 }
 
-/// Split-collection Compx receivers (such as Dareu A950, 260D:1074) send
-/// 17-byte feature commands on FF02:0002 and return report 0x09 replies on
-/// FF01:0000. Command 0x03 keeps byte 6 at 0 even while awake, so battery
-/// (0x04) is queried directly: status 0x01 is an empty ack (asleep/unlinked),
-/// status 0x00 carries the percentage in byte 6.
-pub fn compx_split(wire: &mut impl Wire) -> Result<Option<Reading>> {
+fn compx_split_scale(product: u16) -> u8 {
+    match product {
+        0x1026 => 10, // KLIM Blaze Pro reports battery level in tens (0..=10).
+        _ => 1,
+    }
+}
+
+/// Split-collection Compx receivers (such as Dareu A950 260D:1074 and KLIM
+/// Blaze Pro 260D:1026) send 17-byte feature commands on FF02:0002 and return
+/// report 0x09 replies on FF01:0000. Command 0x03 keeps byte 6 at 0 even while
+/// awake, so battery (0x04) is queried directly: status 0x01 is an empty ack
+/// (asleep/unlinked), status 0x00 carries the battery level in byte 6.
+pub fn compx_split(wire: &mut impl Wire, product: u16) -> Result<Option<Reading>> {
     let request = compx_request(COMPX_BATTERY);
     let reply = wire
         .exchange(&request, |reply| compx_split_matches(COMPX_BATTERY, reply))
@@ -656,17 +674,19 @@ pub fn compx_split(wire: &mut impl Wire) -> Result<Option<Reading>> {
         compx_split_matches(COMPX_BATTERY, &reply),
         "invalid Compx split response"
     );
+    let scale = compx_split_scale(product);
+    let max_raw = 100 / scale;
     match reply[2] {
         0x01 => Ok(None),
         0x00 => {
             ensure!(
-                reply[5] >= 1 && reply[6] <= 100,
+                reply[5] >= 1 && reply[6] <= max_raw,
                 "invalid Compx split battery level"
             );
             Ok(Some(Reading {
                 slot: 1,
                 kind: Kind::Mouse,
-                percent: Some(reply[6]),
+                percent: Some(reply[6] * scale),
             }))
         }
         other => bail!("unknown Compx split battery status {other:02x}"),
@@ -1307,7 +1327,7 @@ mod tests {
         assert!(compx_split_matches(COMPX_BATTERY, &full));
         let mut wire = Compx(std::collections::VecDeque::from([(COMPX_BATTERY, full)]));
         assert_eq!(
-            compx_split(&mut wire)?,
+            compx_split(&mut wire, 0x1074)?,
             Some(Reading {
                 slot: 1,
                 kind: Kind::Mouse,
@@ -1321,7 +1341,7 @@ mod tests {
         sixty[16] = compx_checksum(&sixty[..16]);
         let mut wire = Compx(std::collections::VecDeque::from([(COMPX_BATTERY, sixty)]));
         assert_eq!(
-            compx_split(&mut wire)?,
+            compx_split(&mut wire, 0x1074)?,
             Some(Reading {
                 slot: 1,
                 kind: Kind::Mouse,
@@ -1336,19 +1356,71 @@ mod tests {
             COMPX_BATTERY,
             empty_ack,
         )]));
-        assert_eq!(compx_split(&mut asleep)?, None);
+        assert_eq!(compx_split(&mut asleep, 0x1074)?, None);
 
         // Corrupted checksum or out-of-range percentage fails cleanly.
         let mut bad_pct = frame("09-04-00-00-00-02-65-00-00-00-00-00-00-00-00-00-00");
         bad_pct[16] = compx_checksum(&bad_pct[..16]);
         let mut invalid = Compx(std::collections::VecDeque::from([(COMPX_BATTERY, bad_pct)]));
-        assert!(compx_split(&mut invalid).is_err());
+        assert!(compx_split(&mut invalid, 0x1074).is_err());
 
         // Report 0x08 does not match split Compx replies (expects 0x09).
         assert!(!compx_split_matches(
             COMPX_BATTERY,
             &frame("08-04-00-00-00-02-23-00-0E-93-00-00-00-00-00-00-83")
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn klim_blaze_pro_split_compx_scales_tens_and_rejects_out_of_range() -> Result<()> {
+        let cmd_path = r"\\?\hid#vid_260d&pid_1026&mi_01&col07#8&12345678&0&0006#{4d1e55b2-f16f-11cf-88cb-001111000030}";
+        let rep_path = r"\\?\hid#vid_260d&pid_1026&mi_01&col05#8&12345678&0&0004#{4d1e55b2-f16f-11cf-88cb-001111000030}";
+        let profile = profile_path(cmd_path)
+            .ok_or_else(|| anyhow::anyhow!("missing KLIM Blaze Pro profile"))?;
+        assert_eq!(profile.model, Model::CompxSplit);
+        assert_eq!(profile.min_collections(), 2);
+        assert_eq!(profile.max_collections(), 2);
+        assert_eq!(receiver_key(cmd_path), receiver_key(rep_path));
+        assert!(profile_path(&cmd_path.replace("mi_01", "mi_00")).is_none());
+        assert!(profile.accepts_collection(0xff02, 2, 0, 0, 17));
+        assert!(profile.accepts_collection(0xff01, 0, 17, 0, 0));
+        assert!(!profile.accepts_collection(0xff04, 2, 0, 0, 8));
+        assert!(!profile.accepts_collection(0xff03, 0, 8, 0, 0));
+
+        // Live protocol capture from issue #437: raw 0x07 -> 70%, 0x0A -> 100%, 0x00 -> 0%.
+        for (raw, expected) in [(0x07u8, 70u8), (0x0a, 100), (0x00, 0)] {
+            let mut reply = frame("09-04-00-00-00-02-00-00-00-00-00-00-00-00-00-00-00");
+            reply[6] = raw;
+            reply[16] = compx_checksum(&reply[..16]);
+            let mut wire = Compx(std::collections::VecDeque::from([(COMPX_BATTERY, reply)]));
+            assert_eq!(
+                compx_split(&mut wire, 0x1026)?,
+                Some(Reading {
+                    slot: 1,
+                    kind: Kind::Mouse,
+                    percent: Some(expected),
+                })
+            );
+        }
+
+        // Raw value > 10 would exceed 100% after multiplying by 10 -> rejected.
+        let mut overflow = frame("09-04-00-00-00-02-0B-00-00-00-00-00-00-00-00-00-00");
+        overflow[16] = compx_checksum(&overflow[..16]);
+        let mut wire = Compx(std::collections::VecDeque::from([(
+            COMPX_BATTERY,
+            overflow,
+        )]));
+        assert!(compx_split(&mut wire, 0x1026).is_err());
+
+        // Status 0x01 means asleep/unlinked -> None so grace window keeps last reading.
+        let mut empty_ack = frame("09-04-01-00-00-00-00-00-00-00-00-00-00-00-00-00-00");
+        empty_ack[16] = compx_checksum(&empty_ack[..16]);
+        let mut asleep = Compx(std::collections::VecDeque::from([(
+            COMPX_BATTERY,
+            empty_ack,
+        )]));
+        assert_eq!(compx_split(&mut asleep, 0x1026)?, None);
         Ok(())
     }
 

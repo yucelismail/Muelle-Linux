@@ -15,16 +15,17 @@ use windows::core::{PCWSTR, PWSTR};
 
 /// What the tip under the pointer tells.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Tip {
+pub(crate) enum Tip {
     Date,
     Battery,
     Volume,
     AppVolume(usize),
+    Tray(u64),
     Weather,
 }
 
 /// One tool over the bar's window, moved to the icon under the pointer.
-pub(super) struct StatusTip {
+pub(crate) struct StatusTip {
     window: HWND,
     owner: HWND,
     /// The icon it covers now, and what it said; `None` covers nothing.
@@ -34,7 +35,7 @@ pub(super) struct StatusTip {
 impl StatusTip {
     /// The tooltip of `owner`, the bar's window. `None` if Windows makes none:
     /// the bar then simply shows no tip.
-    pub(super) fn new(owner: HWND) -> Option<Self> {
+    pub(crate) fn new(owner: HWND) -> Option<Self> {
         // SAFETY: A tooltip control owned by our live window; Windows
         // destroys it with that window.
         let window = unsafe {
@@ -123,7 +124,7 @@ impl StatusTip {
 
     /// Covers an arbitrary window-pixel rectangle with `text`, or nothing.
     /// Only a change reaches the control.
-    pub(super) fn cover_rect(&mut self, at: Option<(Tip, RECT)>, text: impl FnOnce() -> String) {
+    pub(crate) fn cover_rect(&mut self, at: Option<(Tip, RECT)>, text: impl FnOnce() -> String) {
         let key = at.map(|(tip, rect)| (tip, (rect.left, rect.top, rect.right, rect.bottom)));
         if key == self.showing {
             return;

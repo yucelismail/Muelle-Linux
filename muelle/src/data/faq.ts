@@ -61,7 +61,10 @@ export const homeFaqs: FaqItem[] = [
   },
 ];
 
-export function buildFaqSchema(items: readonly FaqItem[], pageUrl: string): Record<string, unknown> {
+export function buildFaqSchema(
+  items: readonly FaqItem[],
+  pageUrl: string,
+): Record<string, unknown> {
   return {
     "@type": "FAQPage",
     "@id": `${pageUrl}#faq`,

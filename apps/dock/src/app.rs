@@ -178,6 +178,8 @@ const DRAG_CANCELLED: u32 = WM_APP + 5;
 /// blocked while files are copied or an app starts.
 const DROP_RUN: u32 = WM_APP + 6;
 /// Posted when apps are pinned to or unpinned from the Windows taskbar.
+const APPS_CHANGED: u32 = WM_APP + 71;
+const APPS_TIMER: usize = 73;
 const PINS_CHANGED: u32 = WM_APP + 7;
 /// They were read, in the background (see `pin_sync`).
 const PINS_READ: u32 = WM_APP + 18;
@@ -263,6 +265,11 @@ const TRIM_TIMER: usize = 4;
 const TRIM_DELAY_MS: u32 = 3000;
 const BIN_TIMER: usize = 5;
 const BIN_DELAY_MS: u32 = 300;
+/// Explorer delivers the recycle bin's changes, and forgets who asked for them
+/// when it restarts. The new one is asked once its desktop had time to start,
+/// and again at this pace until it takes the request.
+const BIN_WATCH_TIMER: usize = 37;
+const BIN_WATCH_DELAY_MS: u32 = 1000;
 const HIDE_TIMER: usize = 6;
 const HIDE_DELAY_MS: u32 = 300;
 /// Looks again at a leave reported while the pointer is over the dock (see
@@ -961,6 +968,9 @@ pub(crate) struct App {
     /// The menu bar's window was made behind the lock screen, as at sign-in:
     /// its glass stays black until it is made again on the desktop.
     bar_behind_lock_screen: bool,
+    /// On Windows 10, the menu bar has already been recreated once after
+    /// startup so `StartupRecovery` does not churn its AppBar work area.
+    bar_win10_recovered: bool,
     smart_hidden: bool,
     /// Until when a hidden dock stays out to show an app asking for
     /// attention (see `App::peek_for_attention`).
@@ -980,16 +990,18 @@ pub(crate) struct App {
     icons: Visuals,
     downloads: Option<String>,
     bin_full: bool,
-    _bin_watch: Option<BinWatch>,
+    bin_watch: Option<BinWatch>,
     /// Energy saver on or off: glass follows (see `system::transparency_enabled`).
     _saver_watch: power::SaverWatch,
     /// Hears pins and unpins on the Windows taskbar.
+    app_watches: Vec<muelle_shell::watch::RegistryWatch>,
     pin_watch: Option<muelle_shell::watch::RegistryWatch>,
     badge_watch: Option<muelle_shell::watch::RegistryWatch>,
     /// Reads the badges apps keep in Windows' notification platform (issue
     /// #74), while Windows shows taskbar badges.
     app_badges: Option<muelle_shell::app_badges::Watch>,
-    /// Whether Windows holds notifications back, while a bell is shown.
+    /// Whether Windows holds notifications back, while a bell is shown or
+    /// Claude Code's notices sound.
     quiet: Option<muelle_shell::quiet::Watch>,
     /// Each app's badge from there, by its AppUserModelID.
     badge_counts: HashMap<String, muelle_shell::app_badges::Badge>,
@@ -1145,7 +1157,7 @@ mod stage_key_tests {
             top_inset: 0,
             scale: 1.0,
             look: crate::appearance::resolve(muelle_config::Appearance::Dark, false, false),
-            holiday_theme: true,
+            holiday_theme: false,
             bin_full: false,
             auto_hide: false,
             smart_hide: false,
@@ -1217,13 +1229,17 @@ pub(crate) fn app_busy() -> bool {
 
 /// Runs `action` on the app and logs failures; a transient failure must not
 /// terminate the dock.
-pub(crate) fn with_app(what: &str, action: impl FnOnce(&mut App) -> Result<()>) {
+pub(crate) fn with_app(what: &'static str, action: impl FnOnce(&mut App) -> Result<()>) {
     with_app_then(what, |app| action(app).map(|()| None));
 }
 
 /// Like `with_app`, but `action` can request work to perform after releasing
 /// the app state (see [`Outside`]).
-pub(crate) fn with_app_then(what: &str, action: impl FnOnce(&mut App) -> Result<Option<Outside>>) {
+pub(crate) fn with_app_then(
+    what: &'static str,
+    action: impl FnOnce(&mut App) -> Result<Option<Outside>>,
+) {
+    let before = crate::hang::doing(what);
     let outside = APP.with(|cell| {
         // Modal calls run outside the borrow, so this should not happen. If it
         // does, discard the message rather than terminating the dock.
@@ -1249,4 +1265,5 @@ pub(crate) fn with_app_then(what: &str, action: impl FnOnce(&mut App) -> Result<
     if let Some(outside) = outside {
         run_outside(outside);
     }
+    crate::hang::doing(before);
 }

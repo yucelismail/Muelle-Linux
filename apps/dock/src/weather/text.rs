@@ -28,6 +28,7 @@ pub fn text(language: Language) -> &'static Text {
         Language::Ko => &KO,
         Language::Fa => &FA,
         Language::Tr => &TR,
+        Language::It => &IT,
         _ => &EN,
     }
 }
@@ -102,6 +103,30 @@ const ES: Text = Text {
     stale: "Datos anteriores",
     settings: "Ubicación y clima…",
     disable: "Desactivar clima",
+};
+const IT: Text = Text {
+    conditions: [
+        "Sereno",
+        "Parzialmente nuvoloso",
+        "Coperto",
+        "Nebbia",
+        "Pioviggine",
+        "Pioggia",
+        "Pioggia gelata",
+        "Neve",
+        "Rovesci",
+        "Temporale",
+        "Meteo non disponibile",
+    ],
+    title: "Meteo",
+    loading: "Caricamento meteo…",
+    location_needed: "Scegli la posizione",
+    unavailable: "Meteo non disponibile",
+    current_location: "Posizione attuale",
+    saved_location: "Posizione salvata",
+    stale: "Dati precedenti",
+    settings: "Posizione e meteo…",
+    disable: "Disattiva meteo",
 };
 const DE: Text = Text {
     conditions: [

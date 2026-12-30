@@ -10,8 +10,11 @@
     "build": "astro build",
     "preview": "astro preview",
     "check": "astro check",
-    "test": "node --test",
-    "format": "prettier --write .",
+    "lint": "bun lint --no-script",
+    "format": "bun fmt --no-script",
+    "format:check": "bun fmt --no-script --check",
+    "typecheck": "bun check --no-script",
+    "test": "bun test tests",
     "astro": "astro"
   },
   "dependencies": {
@@ -25,8 +28,6 @@
   },
   "devDependencies": {
     "@astrojs/check": "^0.9.12",
-    "prettier": "^3.10.1",
-    "prettier-plugin-astro": "^1.1.2",
     "typescript": "^6.0.3"
   }
 }

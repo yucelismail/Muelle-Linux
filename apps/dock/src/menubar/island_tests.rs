@@ -1694,6 +1694,7 @@ fn changing_ui_language_redraws_unchanged_menu_bar_content() -> Result<()> {
         Language::Pt,
         Language::Ru,
         Language::Tr,
+        Language::It,
         Language::Es,
     ] {
         let previous = bar.surface.Children()?.First()?.Current()?;
@@ -2920,5 +2921,119 @@ fn native_notice_opens_and_closes_on_every_visible_bar() -> Result<()> {
     bar.set_visible(false)?;
     bar.spread_notice(&gfx, Some(&notice))?;
     assert!(!up(&bar) && up(&bar.mirrors[0]));
+    Ok(())
+}
+
+#[test]
+#[ignore = "Requires Windows desktop composition"]
+fn denied_cursor_does_not_leave_the_hide_timer_spinning() -> Result<()> {
+    use windows::Win32::System::WinRT::{
+        CreateDispatcherQueueController, DQTAT_COM_STA, DQTYPE_THREAD_CURRENT,
+        DispatcherQueueOptions,
+    };
+    // SAFETY: The dispatcher and bar belong to this test thread.
+    let _queue = unsafe {
+        CreateDispatcherQueueController(DispatcherQueueOptions {
+            dwSize: size_of::<DispatcherQueueOptions>() as u32,
+            threadType: DQTYPE_THREAD_CURRENT,
+            apartmentType: DQTAT_COM_STA,
+        })?
+    };
+    let gfx = Gfx::new()?;
+    let mut bar = MenuBar::create(&gfx, true, true, MenuBarWidgets::default())?;
+    bar.hide_until = Some(Instant::now());
+    let mut reads = 0;
+    let mut errors = 0;
+    for _ in 0..26 {
+        let result = bar.finish_hide_using(&gfx, None, || {
+            reads += 1;
+            Err(windows::core::Error::from_hresult(
+                windows::Win32::Foundation::E_ACCESSDENIED,
+            ))
+        });
+        errors += usize::from(result.is_err());
+    }
+    assert_eq!((reads, errors, bar.hide_until.is_some()), (1, 0, false));
+    Ok(())
+}
+
+#[test]
+#[ignore = "Requires Windows desktop composition; verifies merged music popup includes the volume capsule"]
+fn native_merged_classic_music_popup_shows_volume_capsule_beside_notch() -> Result<()> {
+    use anyhow::Context;
+    use windows::Win32::System::WinRT::{
+        CreateDispatcherQueueController, DQTAT_COM_STA, DQTYPE_THREAD_CURRENT,
+        DispatcherQueueOptions,
+    };
+    let _queue = unsafe {
+        CreateDispatcherQueueController(DispatcherQueueOptions {
+            dwSize: size_of::<DispatcherQueueOptions>() as u32,
+            threadType: DQTYPE_THREAD_CURRENT,
+            apartmentType: DQTAT_COM_STA,
+        })?
+    };
+    let gfx = Gfx::new()?;
+    let widgets = MenuBarWidgets {
+        island_merged: true,
+        island_style: IslandStyle::Notch,
+        player_style: PlayerStyle::Classic,
+        ..MenuBarWidgets::default()
+    };
+    let mut bar = MenuBar::create(&gfx, false, true, widgets)?;
+    bar.audio = None;
+    bar.appbar = None;
+    bar.set_visible(false)?;
+    let volume = Some(muelle_shell::status::Volume {
+        percent: 60,
+        level: 2,
+        muted: false,
+    });
+    bar.status.volume = volume;
+    let mut look = bar.look.clone().context("initial look")?;
+    look.screen = RECT {
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1080,
+    };
+    look.scale = 1.0;
+    look.widgets = widgets;
+    look.status.volume = volume;
+    look.track = Some(Track::test_fixture());
+    look.panel = Some(Island::Music);
+
+    bar.build(&gfx, &look)?;
+    assert!(
+        bar.merged_clip.is_some(),
+        "notch music popup should render in merged mode"
+    );
+    let volume_hit = bar
+        .island_hits
+        .iter()
+        .find(|hit| matches!(hit.action, IslandAction::Volume(_)))
+        .context("merged classic music popup should expose the vertical volume capsule")?;
+    let mute_hit = bar
+        .island_hits
+        .iter()
+        .find(|hit| matches!(hit.action, IslandAction::Mute))
+        .context("merged classic music popup should expose the mute button")?;
+    assert!(
+        volume_hit.bounds.0 >= bar.panel_span.left && volume_hit.bounds.2 <= bar.panel_span.right,
+        "panel_span must cover the detached volume capsule so hover does not dismiss it"
+    );
+    assert!(
+        mute_hit.bounds.1 >= HEIGHT + PANEL_GAP && mute_hit.bounds.3 <= HEIGHT + 180.0,
+        "volume capsule mute button must stay within the aligned merged height"
+    );
+
+    // Card style already embeds its own horizontal volume slider.
+    look.widgets.player_style = PlayerStyle::Card;
+    bar.build(&gfx, &look)?;
+    assert!(
+        bar.island_hits
+            .iter()
+            .any(|hit| matches!(hit.action, IslandAction::Volume(t) if t.horizontal)),
+        "card player keeps its built-in horizontal volume slider"
+    );
     Ok(())
 }

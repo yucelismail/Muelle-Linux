@@ -1,13 +1,6 @@
 /** The cards the Dock can carry, as `DockWidget` in the app names them. */
 export type DockCardKind =
-  | "clock"
-  | "weather"
-  | "media"
-  | "usage"
-  | "monitor"
-  | "status"
-  | "shelf"
-  | "quote";
+  "clock" | "weather" | "media" | "usage" | "monitor" | "status" | "shelf" | "quote";
 
 export interface DockCardInfo {
   kind: DockCardKind;
@@ -37,9 +30,21 @@ export const dockCards: DockCardInfo[] = [
 
 /** Invented songs: the cover is a gradient, so no real artwork is shown. */
 export const dockTracks = [
-  { title: "Slow Harbor", artist: "The Night Ferry", cover: "linear-gradient(135deg, #f472b6, #7c3aed)" },
+  {
+    title: "Slow Harbor",
+    artist: "The Night Ferry",
+    cover: "linear-gradient(135deg, #f472b6, #7c3aed)",
+  },
   { title: "Glass Tide", artist: "Mareas", cover: "linear-gradient(135deg, #fbbf24, #ef4444)" },
-  { title: "Low Orbit", artist: "Quiet Engines", cover: "linear-gradient(135deg, #38bdf8, #1e3a8a)" },
+  {
+    title: "Low Orbit",
+    artist: "Quiet Engines",
+    cover: "linear-gradient(135deg, #38bdf8, #1e3a8a)",
+  },
 ] as const;
 
-export const dockPhrases = ["Small steps, every day.", "Ship it, then polish.", "Breathe. Then reply."] as const;
+export const dockPhrases = [
+  "Small steps, every day.",
+  "Ship it, then polish.",
+  "Breathe. Then reply.",
+] as const;

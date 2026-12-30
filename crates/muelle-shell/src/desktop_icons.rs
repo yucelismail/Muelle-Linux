@@ -12,6 +12,10 @@
 //! Explorer kept on their display (a row moved up, as Windows does with one
 //! display) are left alone, and so is a desktop that arranges itself.
 //!
+//! Nothing can note the icons before a display is plugged in or out, nor while
+//! Explorer still fills the desktop at sign-in: there, [`memory`] tells which
+//! display each icon was last left on.
+//!
 //! An Intelligent menu bar or Dock shows over the desktop but reserves nothing,
 //! so windows can use the whole screen. [`keep_clear`] has Explorer lay the
 //! icons out beside them all the same, on a desktop that arranges itself. Icons
@@ -21,10 +25,16 @@
 //! `IFolderView`), nothing runs inside Explorer, and nothing runs between
 //! changes.
 
+mod memory;
+
 use std::{
     env, fs, io,
     path::{Path, PathBuf},
-    sync::{Condvar, Mutex, mpsc},
+    sync::{
+        Condvar, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -42,9 +52,12 @@ use windows::{
         },
         UI::{
             Shell::{
-                CSIDL_DESKTOP, Common::ITEMIDLIST, FWF_AUTOARRANGE, FWF_SNAPTOGRID, IEnumIDList,
-                IFolderView2, ILGetSize, IShellBrowser, IShellWindows, SID_STopLevelBrowser,
-                SVGIO_ALLVIEW, SVSI_POSITIONITEM, SWC_DESKTOP, SWFO_NEEDDISPATCH, ShellWindows,
+                CSIDL_DESKTOP,
+                Common::{ITEMIDLIST, STRRET},
+                FWF_AUTOARRANGE, FWF_SNAPTOGRID, IEnumIDList, IFolderView2, ILGetSize,
+                IShellBrowser, IShellWindows, SHGDN_FORPARSING, SHGetDesktopFolder,
+                SID_STopLevelBrowser, SVGIO_ALLVIEW, SVSI_POSITIONITEM, SWC_DESKTOP,
+                SWFO_NEEDDISPATCH, ShellWindows, StrRetToStrW,
             },
             WindowsAndMessaging::{
                 FindWindowExW, GetShellWindow, GetSystemMetrics, SM_SHUTTINGDOWN, SMTO_ABORTIFHUNG,
@@ -53,7 +66,7 @@ use windows::{
             },
         },
     },
-    core::{Interface, w},
+    core::{Interface, PWSTR, w},
 };
 
 /// How long the work area stays unchanged before icons are put back:
@@ -70,6 +83,14 @@ const CLEAN_LOOKS: u8 = 2;
 /// How many times icons are put back after one change, so that Muelle never
 /// keeps fighting over them with Explorer or another program.
 const MAX_TRIES: u8 = 4;
+/// More looks after a display change or a sign-in, when Explorer lays the
+/// icons out again seconds later, without announcing it. Few and soon: past
+/// them, an icon on another display is one the user moved.
+const LATE_LOOKS: [Duration; 3] = [
+    Duration::from_secs(2),
+    Duration::from_secs(3),
+    Duration::from_secs(4),
+];
 /// The longest quitting waits for the icons to be put back. The installer
 /// ends a Muelle that takes 5 s to quit.
 const FINISH_LIMIT: Duration = Duration::from_secs(3);
@@ -95,15 +116,25 @@ struct Icon {
     at: POINT,
 }
 
+/// Where the icons belong.
+#[derive(Clone)]
+enum Notes {
+    /// Where they were before the first change of the burst.
+    Seen(Vec<Icon>),
+    /// Where [`memory`] has them for the displays there are at each look.
+    Remembered,
+}
+
 struct Hold {
-    /// Where the icons were before the first change of the burst.
-    before: Option<Vec<Icon>>,
+    before: Option<Notes>,
     /// When the work area counts as settled.
     until: Option<Instant>,
     /// Looks in a row that found every icon on its own display.
     clean: u8,
     /// Times icons were put back since the last change.
     tries: u8,
+    /// How many of `LATE_LOOKS` are done, or being waited for.
+    late: usize,
     /// A thread is waiting to put the icons back.
     running: bool,
 }
@@ -134,6 +165,26 @@ impl Hold {
         }
         self.clean >= CLEAN_LOOKS || self.tries >= MAX_TRIES
     }
+
+    /// Starts counting again, from a change made now.
+    fn restart(&mut self) {
+        self.clean = 0;
+        self.tries = 0;
+        self.late = 0;
+        self.until = Some(Instant::now() + SETTLE);
+    }
+
+    /// Has the icons go back to where `notes` say once all is quiet.
+    fn watch(&mut self, notes: Notes) {
+        if !self.running {
+            self.running = thread::Builder::new()
+                .name("iconos del escritorio".into())
+                .spawn(put_back_when_settled)
+                .is_ok();
+        }
+        // Without the thread, nothing would ever use them or forget them.
+        self.before = self.running.then_some(notes);
+    }
 }
 
 static STATE: Mutex<Hold> = Mutex::new(Hold {
@@ -141,6 +192,7 @@ static STATE: Mutex<Hold> = Mutex::new(Hold {
     until: None,
     clean: 0,
     tries: 0,
+    late: 0,
     running: false,
 });
 static SETTLED: Condvar = Condvar::new();
@@ -155,10 +207,16 @@ pub fn hold() {
     let Ok(mut state) = STATE.lock() else {
         return;
     };
-    state.clean = 0;
-    state.tries = 0;
-    state.until = Some(Instant::now() + SETTLE);
+    state.restart();
     if state.before.is_some() {
+        return;
+    }
+    // Explorer may have only some of the icons yet, or have moved them already.
+    if memory::MEMORY
+        .lock()
+        .is_ok_and(|mut memory| memory.take_sign_in())
+    {
+        state.watch(Notes::Remembered);
         return;
     }
     // None yet: an empty desktop, or one Explorer is still filling at sign-in.
@@ -166,12 +224,65 @@ pub fn hold() {
         return;
     };
     state.until = Some(Instant::now() + SETTLE);
-    state.running = thread::Builder::new()
-        .name("iconos del escritorio".into())
-        .spawn(put_back_when_settled)
+    state.watch(Notes::Seen(icons));
+}
+
+/// A display was plugged in or out, or changed size: Explorer has moved icons
+/// already, so they go by what is remembered.
+pub fn displays_changed() {
+    if shutting_down() || memory::MEMORY.lock().is_ok_and(|memory| memory.is_empty()) {
+        return;
+    }
+    if let Ok(mut state) = STATE.lock() {
+        state.restart();
+        state.watch(Notes::Remembered);
+    }
+}
+
+/// Brings back what the last session remembered, if this is the first start
+/// since the user signed in. Call before anything changes the work area.
+pub fn remember() {
+    if let Ok(mut memory) = memory::MEMORY.lock() {
+        memory.load();
+    }
+}
+
+/// The dock quits and the session goes on: the user may move icons with nobody
+/// noting it, so nothing is remembered past this.
+pub fn forget() {
+    if !shutting_down()
+        && let Ok(mut memory) = memory::MEMORY.lock()
+    {
+        memory.forget();
+    }
+}
+
+/// The foreground changed, to the desktop or to something else. Leaving the
+/// desktop is when the user has finished moving icons.
+pub fn foreground_changed(desktop: bool) {
+    static THERE: AtomicBool = AtomicBool::new(false);
+    static NOTING: AtomicBool = AtomicBool::new(false);
+    if desktop {
+        desktop_visited();
+    }
+    if !THERE.swap(desktop, Ordering::Relaxed) || desktop || NOTING.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    let started = thread::Builder::new()
+        .name("posición de los iconos".into())
+        .spawn(|| {
+            // A drop may still be landing.
+            thread::sleep(SETTLE);
+            NOTING.store(false, Ordering::Relaxed);
+            let _com = Mta::enter();
+            if let Some(desktop) = Desktop::open() {
+                desktop.note();
+            }
+        })
         .is_ok();
-    // Without the thread, nothing would ever use them or forget them.
-    state.before = state.running.then_some(icons);
+    if !started {
+        NOTING.store(false, Ordering::Relaxed);
+    }
 }
 
 /// Waits, briefly, for icons moved by the last work-area change to be put
@@ -181,7 +292,10 @@ pub fn finish() {
         return;
     }
     if let Ok(state) = STATE.lock() {
-        let _ = SETTLED.wait_timeout_while(state, FINISH_LIMIT, |state| state.running);
+        let _ = SETTLED.wait_timeout_while(state, FINISH_LIMIT, |state| {
+            // The late looks only watch over icons that are in place.
+            state.running && state.late == 0
+        });
     }
 }
 
@@ -238,7 +352,7 @@ pub fn work_area_changed() {
 
 /// The desktop came to the front: Explorer may have laid the icons out again
 /// since, which it does not always announce.
-pub fn desktop_visited() {
+fn desktop_visited() {
     if let Ok(mut fit) = FIT.lock()
         && !fit.strips.is_empty()
     {
@@ -649,7 +763,10 @@ fn put_back_when_settled() {
         state.until = None;
         // Not held while Explorer answers: a change must not wait for it.
         drop(state);
-        let outcome = Desktop::open().map_or(Outcome::Unknown, |desktop| desktop.put_back(&before));
+        let desktop = Desktop::open();
+        let outcome = desktop
+            .as_ref()
+            .map_or(Outcome::Unknown, |desktop| desktop.settle(&before));
         state = match STATE.lock() {
             Ok(state) => state,
             Err(_) => return,
@@ -659,7 +776,26 @@ fn put_back_when_settled() {
             continue;
         }
         if state.after(outcome) {
+            let in_place = outcome == Outcome::InPlace;
+            if in_place
+                && matches!(before, Notes::Remembered)
+                && let Some(&delay) = LATE_LOOKS.get(state.late)
+            {
+                // One more look is enough each time, unless they moved.
+                state.late += 1;
+                state.clean = CLEAN_LOOKS - 1;
+                state.until = Some(Instant::now() + delay);
+                SETTLED.notify_all();
+                continue;
+            }
             state.before = None;
+            if in_place && let Some(desktop) = desktop {
+                state.running = false;
+                drop(state);
+                SETTLED.notify_all();
+                desktop.note();
+                return;
+            }
             break;
         }
         state.until = Some(Instant::now() + SETTLE);
@@ -741,6 +877,59 @@ impl Desktop {
                 view: shell_view.cast().ok()?,
                 list: desktop_list()?,
             })
+        }
+    }
+
+    /// Notes which display each icon is on, unless they are being put back.
+    fn note(&self) {
+        let quiet = || STATE.lock().is_ok_and(|state| !state.running) && !shutting_down();
+        if !quiet() {
+            return;
+        }
+        if self.arranges_itself() {
+            forget();
+            return;
+        }
+        let screens = screens(&displays());
+        let icons = named(&self.icons());
+        // Explorer moves the icons before a display change is announced.
+        if icons.is_empty() || screens != self::screens(&displays()) || !quiet() {
+            return;
+        }
+        if let Ok(mut memory) = memory::MEMORY.lock()
+            && memory.note(screens, icons)
+        {
+            memory.save();
+        }
+    }
+
+    fn settle(&self, notes: &Notes) -> Outcome {
+        match notes {
+            Notes::Seen(before) => self.put_back(before),
+            Notes::Remembered => {
+                let displays = displays();
+                // With one display there is nowhere else to be.
+                if displays.len() < 2 {
+                    return Outcome::Arranged;
+                }
+                let wanted = memory::MEMORY
+                    .lock()
+                    .map(|memory| memory.wanted(&screens(&displays)))
+                    .unwrap_or_default();
+                let now = self.icons();
+                let before: Vec<Icon> = now
+                    .iter()
+                    .zip(named(&now))
+                    .filter_map(|(icon, (name, _))| {
+                        let (_, at) = wanted.iter().find(|(known, _)| *known == name)?;
+                        Some(Icon {
+                            id: icon.id.clone(),
+                            at: *at,
+                        })
+                    })
+                    .collect();
+                self.put_back(&before)
+            }
         }
     }
 
@@ -862,6 +1051,39 @@ fn desktop_list() -> Option<HWND> {
             })?;
         FindWindowExW(Some(host), None, w!("SysListView32"), None).ok()
     }
+}
+
+/// The icons by name. Names are worked out here, not in Explorer.
+fn named(icons: &[Icon]) -> Vec<memory::Named> {
+    // SAFETY: Each ID list lives in `icons` through its synchronous calls,
+    // and `StrRetToStrW` frees what `GetDisplayNameOf` returned.
+    unsafe {
+        let Ok(folder) = SHGetDesktopFolder() else {
+            return Vec::new();
+        };
+        icons
+            .iter()
+            .filter_map(|icon| {
+                let id = icon.id.as_ptr().cast::<ITEMIDLIST>();
+                let mut name = STRRET::default();
+                folder
+                    .GetDisplayNameOf(id, SHGDN_FORPARSING, &raw mut name)
+                    .ok()?;
+                let mut text = PWSTR::null();
+                StrRetToStrW(&raw mut name, Some(id), &raw mut text).ok()?;
+                let named = text.to_string().ok();
+                CoTaskMemFree(Some(text.0.cast()));
+                Some((named?, icon.at))
+            })
+            .collect()
+    }
+}
+
+/// The displays' rectangles, in an order that does not depend on Windows'.
+fn screens(displays: &[Display]) -> Vec<RECT> {
+    let mut screens: Vec<RECT> = displays.iter().map(|display| display.screen).collect();
+    screens.sort_unstable_by_key(|screen| (screen.left, screen.top));
+    screens
 }
 
 #[derive(Clone, Copy, Debug)]

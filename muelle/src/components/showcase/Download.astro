@@ -4,6 +4,7 @@ import appIcon from "@/assets/brand/muelle-app.webp";
 import Crab from "@/components/crab/Crab.astro";
 import Section from "@/components/layout/Section.astro";
 import Button from "@/components/ui/Button.astro";
+import CodeBlock from "@/components/ui/CodeBlock.astro";
 import DownloadCount from "@/components/ui/DownloadCount.astro";
 import Icon from "@/components/ui/Icon.astro";
 import { download } from "@/data/showcase";
@@ -37,10 +38,10 @@ const hasSeed = (await getBuildDownloadCount()) !== null;
         <DownloadCount />
         <Icon name="arrow-right" size={18} />
       </Button>
-      <a class="get-link" href={site.releases} target="_blank" rel="noopener noreferrer">
+      <Button href={site.releases} variant="secondary" external>
         {download.releases}
-        <Icon name="arrow-up-right" size={14} />
-      </a>
+        <Icon name="arrow-up-right" size={16} />
+      </Button>
     </div>
   </div>
 
@@ -62,7 +63,7 @@ const hasSeed = (await getBuildDownloadCount()) !== null;
   <details class="get-source" data-r>
     <summary>{download.source.summary}</summary>
     <p>{download.source.note}</p>
-    <pre><code>{download.source.commands.map((line) => `> ${line}`).join("\n")}</code></pre>
+    <CodeBlock lines={download.source.commands} label="PowerShell" />
   </details>
 </Section>
 

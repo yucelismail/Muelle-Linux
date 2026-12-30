@@ -24,8 +24,14 @@ interface QuotesProps {
 }
 
 /** What turning the phrases on saves: the first time, some to show and edit. */
-const turnOn = (t: Texts, config: Config, patch: Partial<Config>): Partial<Config> =>
-  config.quotes?.length ? patch : { ...patch, quotes: quotesFrom(t.quotesSample) };
+const turnOn = (
+  t: Texts,
+  config: Config,
+  patch: Partial<Config>,
+): Partial<Config> =>
+  config.quotes?.length
+    ? patch
+    : { ...patch, quotes: quotesFrom(t.quotesSample) };
 
 /** The menu bar's phrase, with the phrases themselves under it. */
 export function QuotesCard({ t, config, update }: QuotesProps) {
@@ -36,7 +42,13 @@ export function QuotesCard({ t, config, update }: QuotesProps) {
         <Toggle
           label={t.quotesShow}
           checked={on}
-          onChange={(menuBarQuote) => update(menuBarQuote ? turnOn(t, config, { menuBarQuote }) : { menuBarQuote })}
+          onChange={(menuBarQuote) =>
+            update(
+              menuBarQuote
+                ? turnOn(t, config, { menuBarQuote })
+                : { menuBarQuote },
+            )
+          }
         />
       </Row>
       <QuoteOptions t={t} config={config} update={update} on={on} />
@@ -49,11 +61,23 @@ export function DockQuoteRows({ t, config, update }: QuotesProps) {
   const on = config.dockQuote ?? false;
   return (
     <>
-      <Row icon={<DockCardIcon widget="quote" config={config} sampleQuote={quotesFrom(t.quotesSample)[0]} />} label={t.dockQuote} hint={t.dockQuoteHint}>
+      <Row
+        icon={
+          <DockCardIcon
+            widget="quote"
+            config={config}
+            sampleQuote={quotesFrom(t.quotesSample)[0]}
+          />
+        }
+        label={t.dockQuote}
+        hint={t.dockQuoteHint}
+      >
         <Toggle
           label={t.dockQuote}
           checked={on}
-          onChange={(dockQuote) => update(dockQuote ? turnOn(t, config, { dockQuote }) : { dockQuote })}
+          onChange={(dockQuote) =>
+            update(dockQuote ? turnOn(t, config, { dockQuote }) : { dockQuote })
+          }
         />
       </Row>
       <QuoteOptions t={t} config={config} update={update} on={on} />
@@ -61,12 +85,23 @@ export function DockQuoteRows({ t, config, update }: QuotesProps) {
   );
 }
 
-function QuoteOptions({ t, config, update, on }: QuotesProps & { on: boolean }) {
+function QuoteOptions({
+  t,
+  config,
+  update,
+  on,
+}: QuotesProps & { on: boolean }) {
   const quotes = config.quotes ?? [];
   return (
     <div id="quotes-settings">
       <SubRow label={t.quotesList} hint={t.quotesListHint} stacked open={on}>
-        {on ? <QuotesField label={t.quotesList} saved={quotes} onSave={(quotes) => update({ quotes })} /> : null}
+        {on ? (
+          <QuotesField
+            label={t.quotesList}
+            saved={quotes}
+            onSave={(quotes) => update({ quotes })}
+          />
+        ) : null}
       </SubRow>
       <SubRow label={t.quotesChange} open={on && quotes.length > 1}>
         <Segmented<QuoteChange>
@@ -85,7 +120,15 @@ function QuoteOptions({ t, config, update, on }: QuotesProps & { on: boolean }) 
 }
 
 /** Keeps the text as typed: a blank line being written is not taken away. */
-function QuotesField({ label, saved, onSave }: { label: string; saved: string[]; onSave: (quotes: string[]) => void }) {
+function QuotesField({
+  label,
+  saved,
+  onSave,
+}: {
+  label: string;
+  saved: string[];
+  onSave: (quotes: string[]) => void;
+}) {
   const [draft, setDraft] = useState(saved.join("\n"));
   return (
     <textarea

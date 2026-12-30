@@ -967,6 +967,29 @@ mod tests {
             )?,
             vec![dareu_reading]
         );
+        // KLIM Blaze Pro (VID 0x260D = 9741, PID 0x1026 = 4134): same split
+        // Compx pairing behavior as Dareu A950.
+        assert!(query.contains("VendorId:=9741") && query.contains("ProductId:=4134"));
+        let klim_cmd = r"\\?\hid#vid_260d&pid_1026&mi_01&col07#8&12345678&0&0006#{hid-guid}";
+        let klim_rep = r"\\?\hid#vid_260d&pid_1026&mi_01&col05#8&12345678&0&0004#{hid-guid}";
+        let mut klim_sources = Sources::default();
+        klim_sources.add(klim_cmd.into(), "klim".into());
+        assert!(klim_sources.deadline().is_none());
+        klim_sources.add(klim_rep.into(), "klim".into());
+        assert_eq!(klim_sources.entries.len(), 1);
+        assert!(klim_sources.deadline().is_some());
+        let klim_reading = Reading {
+            slot: 1,
+            kind: Kind::Mouse,
+            percent: Some(70),
+        };
+        assert_eq!(
+            decode_response(
+                &encode(Ok(vec![klim_reading.clone()]))?,
+                &[klim_cmd.into(), klim_rep.into()]
+            )?,
+            vec![klim_reading]
+        );
         Ok(())
     }
 }

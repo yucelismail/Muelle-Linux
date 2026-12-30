@@ -32,8 +32,8 @@ use windows::{
             HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
             Shell::{FOLDERID_Downloads, KF_FLAG_DEFAULT, SHGetKnownFolderPath},
             WindowsAndMessaging::{
-                FindWindowW, GetShellWindow, GetSystemMetrics, SM_SHUTTINGDOWN,
-                SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW,
+                GetShellWindow, GetSystemMetrics, SM_SHUTTINGDOWN, SPI_GETCLIENTAREAANIMATION,
+                SystemParametersInfoW,
             },
         },
     },
@@ -78,7 +78,7 @@ enum ReadyEventState {
 #[must_use]
 pub fn shell_windows_ready() -> bool {
     // SAFETY: Read-only window handle queries with a static class name.
-    unsafe { !GetShellWindow().is_invalid() && FindWindowW(w!("Shell_TrayWnd"), None).is_ok() }
+    unsafe { !GetShellWindow().is_invalid() && crate::tray_feed::taskbar().is_some() }
 }
 
 fn session_shutting_down() -> bool {
@@ -768,6 +768,7 @@ pub enum UiLanguage {
     Korean,
     Persian,
     Turkish,
+    Italian,
 }
 
 /// The Windows display language, or English when Muelle has no text in it.
@@ -798,6 +799,7 @@ fn ui_language_from_id(language: u16) -> UiLanguage {
         0x12 => UiLanguage::Korean,
         0x29 => UiLanguage::Persian,
         0x1F => UiLanguage::Turkish,
+        0x10 => UiLanguage::Italian,
         _ => UiLanguage::English,
     }
 }
@@ -1008,6 +1010,8 @@ mod language_tests {
             (0x0412, UiLanguage::Korean),
             (0x0429, UiLanguage::Persian),
             (0x041F, UiLanguage::Turkish),
+            (0x0410, UiLanguage::Italian),
+            (0x0810, UiLanguage::Italian),
             (0x0407, UiLanguage::German),
             (0x0807, UiLanguage::German),
             (0x0C07, UiLanguage::German),

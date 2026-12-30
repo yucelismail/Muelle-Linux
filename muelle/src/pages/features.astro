@@ -107,7 +107,7 @@ const sections = [
     summary: "Quit, and Windows is as it was.",
     bullets: [
       "Zero system file modifications: a lightweight guardian process restores your native Windows taskbar immediately on exit or crash.",
-      "100% MIT open source, zero telemetry, 14 interface languages, and a ~2.4 MB per-user installer requiring no administrator rights.",
+      "100% MIT open source, zero telemetry, 15 interface languages, and a ~2.4 MB per-user installer requiring no administrator rights.",
     ],
   },
 ] as const;
@@ -189,10 +189,10 @@ const schema = [
             <DownloadCount />
             <Icon name="arrow-right" size={18} />
           </Button>
-          <a class="feat-secondary" href={site.repository} target="_blank" rel="noopener noreferrer">
+          <Button href={site.repository} variant="secondary" external>
             View source on GitHub
-            <Icon name="arrow-up-right" size={14} />
-          </a>
+            <Icon name="arrow-up-right" size={16} />
+          </Button>
         </div>
       </section>
     </Container>
@@ -338,18 +338,7 @@ const schema = [
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 18px;
-  }
-
-  .feat-secondary {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    font-weight: 600;
-  }
-
-  .feat-secondary:hover {
-    color: var(--color-signal);
+    gap: 14px;
   }
 </style>
 

@@ -32,8 +32,8 @@ pub(crate) enum NoticeButton {
 
 impl MenuBar {
     /// Shows, replaces or closes the notice after the files changed, on the
-    /// primary bar and its copies.
-    pub fn claude_changed(&mut self, gfx: &Gfx) -> Result<()> {
+    /// primary bar and its copies. Returns the one now on screen.
+    pub fn claude_changed(&mut self, gfx: &Gfx) -> Result<Option<Notice>> {
         let outlet = if !self.widgets.claude_notices {
             Outlet::Nowhere
         } else if self.visible || self.mirrors.iter().any(|bar| bar.visible) {
@@ -51,7 +51,8 @@ impl MenuBar {
                 let _ = KillTimer(Some(self.hwnd), NOTICE_TIMER);
             }
         }
-        self.spread_notice(gfx, notice.as_ref())
+        self.spread_notice(gfx, notice.as_ref())?;
+        Ok(notice)
     }
 
     /// The same notice, or none, on every bar.

@@ -3,15 +3,15 @@ import { ACT_MS, drawAct, type Act } from "./mascot-acts";
 import type { Mascot } from "./mascot-api";
 import { sprite } from "./mascot-sprite";
 
-/** The room each mascot needs, in its own pixels. */
-const ROOM = 38;
+/** The room each mascot needs along the Dock, in its own pixels. */
+const ROOM = 34;
 const FRAME_MS = 1000 / 30;
 /** In pixels of the art per second, and per second again. */
-const PACE = 13;
-const GRAVITY = 260;
-const JUMP = 62;
-/** Where their feet are, from the bottom: on the Dock's glass. */
-const FLOOR = 9;
+const PACE = 14;
+const GRAVITY = 270;
+const JUMP = 64;
+const DEFAULT_HINT =
+  "Click to pet, drag across the Dock, or drop by the mailbox to send a postcard";
 const HEART = [".#.#.", "#####", "#####", ".###.", "..#.."];
 const MAILBOX = [
   "......kkkkkkkkkkkk......",
@@ -58,13 +58,16 @@ const MAILBOX_COLORS: Record<string, string> = {
   g: "#c9a06a",
 };
 
+type SkyTime = "morning" | "evening" | "night";
+
 interface Pet {
   mascot: Mascot;
-  /** Its middle, and how high its feet are. */
+  /** Its middle, and how high its feet are above the Dock's rim. */
   x: number;
   y: number;
+  vx: number;
   fall: number;
-  /** Where it lives, and where it is going from there. */
+  /** Where it lives along the Dock, and where it is walking to. */
   home: number;
   goal: number;
   mood: Face;
@@ -101,35 +104,81 @@ export function initPlayground(
     place.querySelector<T>(`[data-${name}]`) as T;
   const canvas = find<HTMLCanvasElement>("play-stage");
   const context = canvas.getContext("2d");
+  const dockEl = find("play-dock");
+  const mailDock = find("mail-dock");
   const name = find("play-name");
+  const hint = find("play-hint");
   const box = find<HTMLButtonElement>("mailbox");
+  const clockEl = find("play-clock");
+  const skyEl = find("sky");
   const still = matchMedia("(prefers-reduced-motion: reduce)");
+
   let everyone: Mascot[] = [];
   let pets: Pet[] = [];
   let scale = 4;
-  let held: { pet: Pet; fromX: number; fromY: number; moved: boolean; at: number } | null = null;
+  /** Dock walking range and floor height, measured in art pixels. */
+  let dockLeft = 16;
+  let dockRight = 220;
+  let floorOffset = 20;
+  let mailZoneLeft = 230;
+  let held: {
+    pet: Pet;
+    fromX: number;
+    fromY: number;
+    lastX: number;
+    lastY: number;
+    lastT: number;
+    vx: number;
+    vy: number;
+    moved: boolean;
+    at: number;
+  } | null = null;
   let hovered: Pet | null = null;
   let paused = false;
   let seen = false;
   let frame = 0;
   let last = 0;
 
-  const hour = new Date().getHours();
-  const time = hour >= 7 && hour < 16 ? "morning" : hour >= 16 && hour < 20 ? "evening" : "night";
-  find("sky").style.backgroundImage = `url(${place.dataset[time]})`;
+  const setSky = (time: SkyTime) => {
+    place.dataset.time = time;
+    skyEl.style.backgroundImage = `url(${place.dataset[time] ?? ""})`;
+  };
+  const syncSky = () => {
+    const hour = new Date().getHours();
+    setSky(hour >= 7 && hour < 16 ? "morning" : hour >= 16 && hour < 20 ? "evening" : "night");
+  };
+  syncSky();
+
+  const updateClock = () => {
+    const now = new Date();
+    clockEl.textContent = now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    syncSky();
+  };
+  updateClock();
+  window.setInterval(() => {
+    if (!document.hidden) updateClock();
+  }, 30_000);
+
   const mailbox = box.querySelector("canvas");
   if (mailbox) paint(mailbox, MAILBOX, MAILBOX_COLORS);
 
-  /** The mailbox keeps the right end for itself. */
-  const width = () => canvas.width - 34;
+  const setHint = (text: string, active = false) => {
+    hint.textContent = text;
+    hint.toggleAttribute("data-active", active);
+  };
+
+  const dockSpan = () => Math.max(40, dockRight - dockLeft);
+  const clampDockX = (x: number) => Math.min(dockRight - 11, Math.max(dockLeft + 11, x));
   const poseOf = (pet: Pet, step = false) => sprite(pet.mascot.design, pet.mood, step);
 
-  /** Gives each its stretch of the Dock, in the order they stand. */
+  /** Gives each pet its stretch of the real Dock rim, in left-to-right order. */
   const settle = () => {
     pets.sort((a, b) => a.x - b.x);
-    const room = width() / Math.max(1, pets.length);
+    const pad = 12;
+    const usable = Math.max(20, dockSpan() - pad * 2);
+    const room = usable / Math.max(1, pets.length);
     pets.forEach((pet, index) => {
-      pet.home = Math.round(room * (index + 0.5));
+      pet.home = Math.round(dockLeft + pad + room * (index + 0.5));
       pet.goal = pet.home;
     });
   };
@@ -137,16 +186,21 @@ export function initPlayground(
   const draw = (now: number) => {
     if (!context) return;
     context.clearRect(0, 0, canvas.width, canvas.height);
-    const floor = canvas.height - FLOOR;
-    // Who is in the air passes in front.
+    const floor = canvas.height - floorOffset;
+    // Whoever is higher in the air renders in front.
     for (const pet of [...pets].sort((a, b) => a.y - b.y)) {
       const walking = pet.y === 0 && Math.abs(pet.goal - pet.x) > 1;
       const pose = poseOf(pet, (walking || held?.pet === pet) && Math.floor(now / 160) % 2 === 0);
       const left = Math.round(pet.x - pose.width / 2);
       const near = Math.max(4, 17 - Math.round(pet.y / 5));
+      // Grounded shadow on the Dock's glass surface + tiny active Dock dot underneath.
       context.fillStyle = "rgb(8 10 14 / 0.34)";
-      context.fillRect(Math.round(pet.x) - near / 2, floor, near, 1);
-      context.fillRect(Math.round(pet.x) - near / 2 + 1, floor + 1, near - 2, 1);
+      context.fillRect(Math.round(pet.x - near / 2), floor, near, 1);
+      context.fillRect(Math.round(pet.x - near / 2) + 1, floor + 1, near - 2, 1);
+      if (pet.y < 14) {
+        context.fillStyle = `rgb(255 255 255 / ${(0.82 * (1 - pet.y / 14)).toFixed(2)})`;
+        context.fillRect(Math.round(pet.x) - 1, floor + 3, 2, 1);
+      }
       if (pet.act) {
         const { what, since } = pet.act;
         drawAct(context, pet.mascot.design, what, (now - since) / ACT_MS[what], left, floor);
@@ -182,13 +236,18 @@ export function initPlayground(
 
   const live = (pet: Pet, now: number, passed: number) => {
     if (held?.pet === pet) return;
-    if (pet.y > 0 || pet.fall > 0) {
+    if (pet.y > 0 || pet.fall > 0 || Math.abs(pet.vx) > 2) {
+      pet.x = clampDockX(pet.x + pet.vx * passed);
+      if (pet.x <= dockLeft + 11 || pet.x >= dockRight - 11) pet.vx *= -0.45;
       pet.y += pet.fall * passed;
       pet.fall -= GRAVITY * passed;
       if (pet.y > 0) return;
-      // A hard landing bounces once.
-      pet.fall = pet.fall < -95 ? -pet.fall * 0.32 : 0;
+      // Soft landing bounce and friction on the Dock's glass.
+      pet.fall = pet.fall < -85 ? -pet.fall * 0.34 : 0;
+      pet.vx *= 0.45;
+      if (Math.abs(pet.vx) < 4) pet.vx = 0;
       pet.y = 0;
+      pet.goal = clampDockX(pet.x);
       return;
     }
     const left = pet.goal - pet.x;
@@ -203,11 +262,11 @@ export function initPlayground(
     pet.mood = "neutral";
     pet.until = now + 1200 + Math.random() * 3200;
     if (chance < 0.45) {
-      const spare = Math.max(0, width() / pets.length / 2 - 12);
-      pet.goal = pet.home + Math.round((Math.random() * 2 - 1) * spare);
+      const spare = Math.max(0, dockSpan() / Math.max(1, pets.length) / 2 - 12);
+      pet.goal = clampDockX(pet.home + Math.round((Math.random() * 2 - 1) * spare));
     } else if (chance < 0.6) {
       pet.mood = "happy";
-      pet.fall = JUMP * 0.7;
+      pet.fall = JUMP * 0.72;
     } else if (chance < 0.68) {
       pet.mood = "sleep";
       pet.until = now + 6000;
@@ -226,7 +285,8 @@ export function initPlayground(
     pets.forEach((pet) => live(pet, now, Math.min(passed, 60) / 1000));
     draw(now);
   };
-  /** Runs only while it can be seen, or while someone has one in hand. */
+
+  /** Runs only while visible, or while someone holds a pet. */
   const wind = () => {
     const wanted =
       pets.length > 0 && seen && !document.hidden && (held !== null || (!paused && !still.matches));
@@ -236,27 +296,26 @@ export function initPlayground(
     } else if (!wanted && frame) {
       cancelAnimationFrame(frame);
       frame = 0;
-      // Nobody is left in the air.
       pets.forEach((pet) => {
-        pet.y = pet.fall = 0;
+        pet.y = pet.fall = pet.vx = 0;
         pet.act = null;
-        pet.x = pet.goal;
+        pet.x = clampDockX(pet.goal);
       });
       draw(performance.now());
     }
   };
 
-  const gather = () => {
-    const most = Math.max(1, Math.floor(width() / ROOM));
-    const kept = pets.slice(0, most);
+  const gather = (fresh = false) => {
+    const most = Math.max(1, Math.min(6, Math.floor((dockSpan() - 16) / ROOM)));
+    const kept = fresh ? [] : pets.slice(0, most);
     for (const mascot of everyone) {
       if (kept.length >= most) break;
       if (kept.some((pet) => pet.mascot.id === mascot.id)) continue;
       kept.push({
         mascot,
-        x: width() * Math.random(),
-        // They drop in one after the other.
-        y: still.matches ? 0 : 60 + kept.length * 22,
+        x: dockLeft + 14 + Math.random() * Math.max(10, dockSpan() - 28),
+        y: still.matches ? 0 : 48 + kept.length * 18,
+        vx: 0,
         fall: 0,
         home: 0,
         goal: 0,
@@ -276,20 +335,39 @@ export function initPlayground(
     const [across, up] = [canvas.clientWidth, canvas.clientHeight].map((side) =>
       Math.max(1, Math.round(side / scale)),
     );
-    if (across === canvas.width && up === canvas.height) return;
-    const before = canvas.width;
-    canvas.width = across;
-    canvas.height = up;
-    pets.forEach((pet) => (pet.x *= across / before));
-    if (everyone.length) gather();
+    const stageRect = canvas.getBoundingClientRect();
+    const dockRect = dockEl.getBoundingClientRect();
+    const mailRect = mailDock.getBoundingClientRect();
+    if (stageRect.width > 0 && dockRect.width > 0) {
+      // Pets stand inside the Dock's Liquid Glass strip, as living Dock items.
+      const feetFromBottomPx = stageRect.bottom - dockRect.bottom + 20;
+      floorOffset = Math.max(7, Math.round(feetFromBottomPx / scale));
+      dockLeft = Math.max(8, Math.round((dockRect.left - stageRect.left) / scale) + 6);
+      dockRight = Math.min(across - 12, Math.round((dockRect.right - stageRect.left) / scale) - 6);
+      mailZoneLeft =
+        mailRect.width > 0
+          ? Math.round((mailRect.left - stageRect.left) / scale) - 10
+          : dockRight + 6;
+    }
+    if (across !== canvas.width || up !== canvas.height) {
+      const before = Math.max(1, canvas.width);
+      canvas.width = across;
+      canvas.height = up;
+      pets.forEach((pet) => (pet.x = clampDockX(pet.x * (across / before))));
+      if (everyone.length) gather();
+    } else if (pets.length) {
+      settle();
+      pets.forEach((pet) => (pet.x = clampDockX(pet.x)));
+    }
     draw(performance.now());
     wind();
   };
-  new ResizeObserver(measure).observe(canvas);
+
+  new ResizeObserver(measure).observe(place);
   new IntersectionObserver(([entry]) => {
     seen = entry.isIntersecting;
     wind();
-  }).observe(canvas);
+  }).observe(place);
   document.addEventListener("visibilitychange", wind);
   still.addEventListener("change", wind);
 
@@ -297,14 +375,14 @@ export function initPlayground(
     const area = canvas.getBoundingClientRect();
     return {
       x: (event.clientX - area.left) / scale,
-      y: (area.bottom - event.clientY) / scale - FLOOR,
+      y: (area.bottom - event.clientY) / scale - floorOffset,
     };
   };
   const petAt = (event: PointerEvent) => {
     const { x, y } = spot(event);
     return (
       pets.findLast(
-        (pet) => Math.abs(pet.x - x) < 13 && y > pet.y - 3 && y < pet.y + poseOf(pet).height + 2,
+        (pet) => Math.abs(pet.x - x) < 13 && y > pet.y - 3 && y < pet.y + poseOf(pet).height + 3,
       ) ?? null
     );
   };
@@ -313,21 +391,38 @@ export function initPlayground(
     pet.mood = "love";
     pet.heart = now + 1400;
     pet.until = now + 1500;
-    pet.goal = pet.x;
+    pet.goal = clampDockX(pet.x);
     if (!still.matches && !paused) pet.fall = JUMP;
   };
+  const overMailbox = (x: number) => x >= mailZoneLeft;
 
   canvas.addEventListener("pointerdown", (event) => {
     const pet = petAt(event);
     if (!pet || event.button !== 0) return;
-    // A finger may be about to scroll the page: see `touch-action`.
     canvas.setPointerCapture(event.pointerId);
-    held = { pet, fromX: event.clientX, fromY: event.clientY, moved: false, at: pet.x };
+    const now = performance.now();
+    held = {
+      pet,
+      fromX: event.clientX,
+      fromY: event.clientY,
+      lastX: event.clientX,
+      lastY: event.clientY,
+      lastT: now,
+      vx: 0,
+      vy: 0,
+      moved: false,
+      at: pet.x,
+    };
     pet.act = null;
+    pet.vx = 0;
+    pet.fall = 0;
     pet.mood = "happy";
     canvas.dataset.holding = "";
+    mailDock.dataset.armed = "";
+    setHint(`Drag ${pet.mascot.design.name} to the mailbox to send a postcard`, true);
     wind();
   });
+
   canvas.addEventListener("pointermove", (event) => {
     if (!held) {
       const over = petAt(event);
@@ -344,28 +439,60 @@ export function initPlayground(
     }
     if (Math.hypot(event.clientX - held.fromX, event.clientY - held.fromY) > 6) held.moved = true;
     if (!held.moved) return;
+    const now = performance.now();
+    const dt = Math.max(0.012, (now - held.lastT) / 1000);
+    held.vx = ((event.clientX - held.lastX) / scale / dt) * 0.45;
+    held.vy = ((held.lastY - event.clientY) / scale / dt) * 0.45;
+    held.lastX = event.clientX;
+    held.lastY = event.clientY;
+    held.lastT = now;
+
     const { pet } = held;
     const { x, y } = spot(event);
-    pet.x = Math.min(canvas.width - 10, Math.max(12, x));
-    pet.y = Math.max(0, Math.min(canvas.height - FLOOR - 16, y - poseOf(pet).height / 2));
+    pet.x = Math.min(canvas.width - 10, Math.max(10, x));
+    pet.y = Math.max(0, Math.min(canvas.height - floorOffset - 18, y - poseOf(pet).height / 2));
     pet.fall = 0;
-    box.toggleAttribute("data-open", pet.x > width() - 6);
+    const ready = overMailbox(pet.x);
+    box.toggleAttribute("data-open", ready);
+    mailDock.toggleAttribute("data-open", ready);
+    setHint(
+      ready
+        ? `Release to write a postcard with ${pet.mascot.design.name}!`
+        : `Drag ${pet.mascot.design.name} to the mailbox to send a postcard`,
+      true,
+    );
   });
+
   const release = (event: PointerEvent) => {
     if (!held) return;
-    const { pet, moved, at } = held;
+    const { pet, moved, at, vx, vy } = held;
     held = null;
     delete canvas.dataset.holding;
-    const posted = event.type === "pointerup" && moved && pet.x > width() - 6;
+    delete mailDock.dataset.armed;
+    const posted = event.type === "pointerup" && moved && overMailbox(pet.x);
     box.removeAttribute("data-open");
-    pet.goal = pet.x;
-    if (!moved) greet(pet, performance.now());
-    if (posted) pet.x = at;
-    if (moved) settle();
-    if (posted) onPost(pet.mascot);
+    mailDock.removeAttribute("data-open");
+    setHint(DEFAULT_HINT, false);
+    if (!moved) {
+      greet(pet, performance.now());
+    } else if (posted) {
+      pet.x = clampDockX(at);
+      pet.y = 0;
+      pet.vx = 0;
+      pet.fall = 0;
+      settle();
+      onPost(pet.mascot);
+    } else {
+      pet.x = clampDockX(pet.x);
+      pet.vx = still.matches ? 0 : Math.max(-95, Math.min(95, vx));
+      pet.fall = still.matches ? 0 : Math.max(-40, Math.min(85, vy));
+      pet.goal = pet.x;
+      settle();
+    }
     wind();
     if (!frame) draw(performance.now());
   };
+
   canvas.addEventListener("pointerup", release);
   canvas.addEventListener("pointercancel", release);
   canvas.addEventListener("pointerleave", () => {
@@ -373,6 +500,7 @@ export function initPlayground(
     canvas.removeAttribute("data-over");
     if (!frame) draw(performance.now());
   });
+
   box.addEventListener("click", () => {
     const one = pets[Math.floor(Math.random() * pets.length)];
     if (one) onPost(one.mascot);
@@ -382,9 +510,8 @@ export function initPlayground(
   return {
     fill(mascots) {
       if (everyone.length || !mascots.length) return;
-      // Not always the same ones: the Dock is smaller than the gallery.
       everyone = [...mascots].sort(() => Math.random() - 0.5);
-      gather();
+      gather(true);
       draw(performance.now());
       wind();
     },

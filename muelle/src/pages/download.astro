@@ -3,6 +3,7 @@ import Container from "@/components/layout/Container.astro";
 import SiteFooter from "@/components/layout/SiteFooter.astro";
 import SiteHeader from "@/components/layout/SiteHeader.astro";
 import Download from "@/components/showcase/Download.astro";
+import CodeBlock from "@/components/ui/CodeBlock.astro";
 import { buildFaqSchema, smartScreenFaq, type FaqItem } from "@/data/faq";
 import { download } from "@/data/showcase";
 import { site } from "@/data/site";
@@ -145,7 +146,7 @@ const schema = [
           <div class="dl-card" id={item.id} data-r>
             <h2>{item.title}</h2>
             <p>{item.body}</p>
-            {"code" in item && <pre><code>{item.code}</code></pre>}
+            {"code" in item && <CodeBlock lines={[item.code]} label="PowerShell" />}
           </div>
         ))}
       </section>
@@ -258,17 +259,6 @@ const schema = [
     margin-top: 8px;
     color: var(--color-mute);
     line-height: 1.6;
-  }
-
-  .dl-card pre {
-    text-align: left;
-    margin-top: 14px;
-    padding: 12px 14px;
-    border-radius: 12px;
-    background: color-mix(in srgb, var(--color-fg) 6%, transparent);
-    overflow-x: auto;
-    font-family: var(--font-mono);
-    font-size: 0.85rem;
   }
 
   .dl-links {

@@ -16,11 +16,16 @@ test("a shared link says which mascot it is, and nothing it says is markup", () 
   assert.ok(!html.includes("<script>"));
   assert.match(html, /og:title" content="&#34;&#62;&#60;script&#62;\$&#38; · Muelle mascot"/);
   assert.ok(html.includes(`og:url" content="https://muelle.crafter.run/mascots?pet=${id}"`));
-  assert.ok(html.includes(`twitter:image" content="https://muelle.crafter.run/api/mascot-image?id=${id}"`));
+  assert.ok(
+    html.includes(`twitter:image" content="https://muelle.crafter.run/api/mascot-image?id=${id}"`),
+  );
   // What search engines read stays: every link is the same page to them.
   assert.ok(html.includes('rel="canonical" href="https://muelle.crafter.run/mascots"'));
   assert.ok(html.includes('og:site_name" content="Muelle"'));
-  assert.match(introduce(page, { id, name: "Shiba", author: null, postcard: true }), /Shiba brought you a postcard/);
+  assert.match(
+    introduce(page, { id, name: "Shiba", author: null, postcard: true }),
+    /Shiba brought you a postcard/,
+  );
 });
 
 test("the picture of a link is a whole PNG of its size", () => {

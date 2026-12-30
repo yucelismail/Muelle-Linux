@@ -108,7 +108,7 @@ impl MenuBar {
         };
         // SAFETY: Standard class registration and window creation on the UI
         // thread; the window is destroyed in `Drop`.
-        let hwnd = unsafe {
+        let (hwnd, backdrop_armed) = unsafe {
             let instance = GetModuleHandleW(None)?;
             // Registering an existing class fails harmlessly.
             RegisterClassW(&WNDCLASSW {
@@ -132,9 +132,11 @@ impl MenuBar {
                 Some(instance.into()),
                 None,
             )?;
-            // Without this, the system backdrop brush appears black.
-            let _ = system::enable_host_backdrop(hwnd.0 as isize);
-            hwnd
+            // Without this, the system backdrop brush appears black. Retrying
+            // on fresh HWNDs lets Windows 10 recover after an early-boot DWM
+            // failure (#438).
+            let backdrop_armed = system::enable_host_backdrop_for_recovery(hwnd.0 as isize);
+            (hwnd, backdrop_armed)
         };
         let target = unsafe {
             // SAFETY: `hwnd` is the live window created above.
@@ -159,6 +161,7 @@ impl MenuBar {
             weather: None,
             monitor_widths: (0.0, [0.0; 2]),
             hwnd,
+            backdrop_armed,
             _target: target,
             surface,
             dimmer,
@@ -595,6 +598,19 @@ impl MenuBar {
     pub fn each_bar(&mut self, mut action: impl FnMut(&mut MenuBar) -> Result<()>) -> Result<()> {
         action(self)?;
         self.mirrors.iter_mut().try_for_each(action)
+    }
+
+    /// Whether this bar and all of its display mirrors have host backdrop
+    /// armed on their composition HWNDs.
+    #[must_use]
+    pub fn backdrop_ready(&self) -> bool {
+        self.backdrop_armed && self.mirrors.iter().all(|bar| bar.backdrop_armed)
+    }
+
+    /// Whether any popup panel is currently open on this bar or its mirrors.
+    #[must_use]
+    pub fn has_open_panel(&self) -> bool {
+        self.panel.is_some() || self.mirrors.iter().any(|bar| bar.panel.is_some())
     }
 
     /// Closes the popup of this bar and of every copy, before a menu opens.

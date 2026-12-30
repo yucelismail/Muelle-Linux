@@ -34,7 +34,9 @@ export function initDockCards(root: HTMLElement) {
   const iconFor = (cards: HTMLElement[]) => {
     // A phone shows fewer apps.
     const shown = apps.filter((app) => app.offsetWidth > 0).length;
-    const icons = cards.reduce((sum, card) => sum + Number(card.dataset.span), shown) + (shown + cards.length - 1) * GAP;
+    const icons =
+      cards.reduce((sum, card) => sum + Number(card.dataset.span), shown) +
+      (shown + cards.length - 1) * GAP;
     return (stage.clientWidth - 24 - GLASS) / icons;
   };
 
@@ -50,7 +52,10 @@ export function initDockCards(root: HTMLElement) {
       const inside = dock.contains(card);
       card
         .querySelector("[data-badge]")
-        ?.setAttribute("aria-label", `${inside ? "Remove" : "Add"} ${card.dataset.label} ${inside ? "from" : "to"} the Dock`);
+        ?.setAttribute(
+          "aria-label",
+          `${inside ? "Remove" : "Add"} ${card.dataset.label} ${inside ? "from" : "to"} the Dock`,
+        );
     }
   };
 
@@ -61,11 +66,21 @@ export function initDockCards(root: HTMLElement) {
     change();
     fit(keep);
     if (!before) return;
-    Flip.from(before.items, { duration: 0.55, ease: "back.out(1.25)", scale: true, overwrite: true });
+    Flip.from(before.items, {
+      duration: 0.55,
+      ease: "back.out(1.25)",
+      scale: true,
+      overwrite: true,
+    });
     Flip.from(before.glass, { duration: 0.45, ease: "power3.out", overwrite: true });
   };
 
-  const place = (card: HTMLElement, inside: boolean, before: HTMLElement | null = null, held = false) => {
+  const place = (
+    card: HTMLElement,
+    inside: boolean,
+    before: HTMLElement | null = null,
+    held = false,
+  ) => {
     const was = dock.contains(card);
     rearrange(
       () => {
@@ -93,7 +108,10 @@ export function initDockCards(root: HTMLElement) {
 
   const drag = (card: HTMLElement, start: PointerEvent) => {
     const box = card.getBoundingClientRect();
-    const grab = { x: (start.clientX - box.left) / box.width, y: (start.clientY - box.top) / box.height };
+    const grab = {
+      x: (start.clientX - box.left) / box.width,
+      y: (start.clientY - box.top) / box.height,
+    };
     let dragging = false;
 
     const follow = (event: PointerEvent) => {
@@ -107,7 +125,8 @@ export function initDockCards(root: HTMLElement) {
 
     const move = (event: PointerEvent) => {
       if (!dragging) {
-        if (Math.hypot(event.clientX - start.clientX, event.clientY - start.clientY) < DRAG_AFTER) return;
+        if (Math.hypot(event.clientX - start.clientX, event.clientY - start.clientY) < DRAG_AFTER)
+          return;
         dragging = true;
         gsap.killTweensOf(card);
         gsap.set(card, { clearProps: "transform" });
@@ -118,7 +137,10 @@ export function initDockCards(root: HTMLElement) {
       if (inside) {
         // Offsets, not boxes: the others may still be on their way.
         const x = event.clientX - shelf.left;
-        const next = docked().find((other) => other !== card && other.offsetLeft + other.offsetWidth / 2 > x) ?? null;
+        const next =
+          docked().find(
+            (other) => other !== card && other.offsetLeft + other.offsetWidth / 2 > x,
+          ) ?? null;
         const after = card.nextElementSibling;
         if (!dock.contains(card) || after !== next) place(card, true, next, true);
       } else if (dock.contains(card)) {
@@ -135,7 +157,13 @@ export function initDockCards(root: HTMLElement) {
       suppressClick = true;
       window.setTimeout(() => (suppressClick = false));
       card.classList.remove("is-dragged");
-      gsap.to(card, { x: 0, y: 0, duration: still ? 0 : 0.4, ease: "back.out(1.4)", clearProps: "transform" });
+      gsap.to(card, {
+        x: 0,
+        y: 0,
+        duration: still ? 0 : 0.4,
+        ease: "back.out(1.4)",
+        clearProps: "transform",
+      });
     };
 
     // On the window: a card that changes lists would lose a pointer capture.
@@ -176,7 +204,8 @@ export function initDockCards(root: HTMLElement) {
       case "usage": {
         const face = card.querySelector<HTMLElement>("[data-view]");
         const views = ["1", "2", "4"];
-        if (face) face.dataset.view = views[(views.indexOf(face.dataset.view ?? "") + 1) % views.length];
+        if (face)
+          face.dataset.view = views[(views.indexOf(face.dataset.view ?? "") + 1) % views.length];
         break;
       }
       case "quote":
@@ -190,7 +219,12 @@ export function initDockCards(root: HTMLElement) {
       default:
         return;
     }
-    if (!still) gsap.fromTo(card.querySelector(".dock-card"), { scale: 0.94 }, { scale: 1, duration: 0.4, ease: "back.out(3)", clearProps: "scale" });
+    if (!still)
+      gsap.fromTo(
+        card.querySelector(".dock-card"),
+        { scale: 0.94 },
+        { scale: 1, duration: 0.4, ease: "back.out(3)", clearProps: "scale" },
+      );
   };
 
   for (const card of widgets) {
@@ -204,7 +238,8 @@ export function initDockCards(root: HTMLElement) {
       if (suppressClick) return;
       const button = (event.target as Element).closest<HTMLElement>("button");
       if (button?.dataset.badge !== undefined || !dock.contains(card)) return toggle(card);
-      if (button?.dataset.media === "play") card.querySelector(".card-media")?.toggleAttribute("data-playing");
+      if (button?.dataset.media === "play")
+        card.querySelector(".card-media")?.toggleAttribute("data-playing");
       else if (button?.dataset.media) skip(button.dataset.media === "next" ? 1 : -1);
       else act(card);
     });
@@ -220,7 +255,10 @@ export function initDockCards(root: HTMLElement) {
   const tick = () => {
     cpu = wander(cpu, 26, 6, 72);
     ram = wander(ram, 4, 58, 70);
-    for (const [name, value] of [["cpu", cpu], ["ram", ram]] as const) {
+    for (const [name, value] of [
+      ["cpu", cpu],
+      ["ram", ram],
+    ] as const) {
       const bar = stage.querySelector<HTMLElement>(`[data-load="${name}"]`);
       const text = stage.querySelector<HTMLElement>(`[data-value="${name}"]`);
       if (bar) bar.style.width = `${value}%`;

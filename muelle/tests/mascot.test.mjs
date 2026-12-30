@@ -9,27 +9,53 @@ const cat = () => JSON.parse(readFileSync(new URL("cat.json", shared), "utf8"));
 test("the gallery draws a mascot cell by cell as the Dock does", () => {
   const design = checkDesign(cat());
   assert.ok(design);
-  const drawn = FACES.flatMap((face) => [false, true].map((step) => {
-    const rows = drawGrid(design, face, step).map((row) => row.join(""));
-    return `${face}${step ? " step" : ""}\n${rows.join("\n")}\n`;
-  })).join("\n");
+  const drawn = FACES.flatMap((face) =>
+    [false, true].map((step) => {
+      const rows = drawGrid(design, face, step).map((row) => row.join(""));
+      return `${face}${step ? " step" : ""}\n${rows.join("\n")}\n`;
+    }),
+  ).join("\n");
   assert.equal(drawn, readFileSync(new URL("cat.txt", shared), "utf8").replaceAll("\r\n", "\n"));
 });
 
 test("only a design that can be drawn is accepted, without anything else in it", () => {
   const edits = {
-    "short row": (d) => { d.body[3] = "...OO"; },
-    "few rows": (d) => { d.body = d.body.slice(0, 5); },
-    "unknown color": (d) => { d.body[3] = "....?OOOOOOO"; },
-    "not a color": (d) => { d.palette.O = "url(x)"; },
-    "hole": (d) => { d.body[6] = "...OOccccc.."; },
-    "piece outside": (d) => { d.back[0].col = 24; },
-    "huge row number": (d) => { d.back[0].row = 1e9; },
-    "eyes": (d) => { d.eyes.row = 0; },
-    "mouth": (d) => { d.mouth.row = 99; },
-    "style": (d) => { d.mouth.style = "<b>"; },
-    "hand": (d) => { d.hand = "constructor"; },
-    "palette missing": (d) => { delete d.palette; },
+    "short row": (d) => {
+      d.body[3] = "...OO";
+    },
+    "few rows": (d) => {
+      d.body = d.body.slice(0, 5);
+    },
+    "unknown color": (d) => {
+      d.body[3] = "....?OOOOOOO";
+    },
+    "not a color": (d) => {
+      d.palette.O = "url(x)";
+    },
+    hole: (d) => {
+      d.body[6] = "...OOccccc..";
+    },
+    "piece outside": (d) => {
+      d.back[0].col = 24;
+    },
+    "huge row number": (d) => {
+      d.back[0].row = 1e9;
+    },
+    eyes: (d) => {
+      d.eyes.row = 0;
+    },
+    mouth: (d) => {
+      d.mouth.row = 99;
+    },
+    style: (d) => {
+      d.mouth.style = "<b>";
+    },
+    hand: (d) => {
+      d.hand = "constructor";
+    },
+    "palette missing": (d) => {
+      delete d.palette;
+    },
   };
   for (const [name, edit] of Object.entries(edits)) {
     const design = cat();
@@ -47,11 +73,14 @@ test("gills or an arm may stand apart from the face", () => {
 });
 
 test("an answer is read with talk around it, and a wrong one says what to fix", () => {
-  assert.equal(readDesign(`Here it is:\n\`\`\`json\n${JSON.stringify(cat())}\n\`\`\``).design.name, "Tabby");
+  assert.equal(
+    readDesign(`Here it is:\n\`\`\`json\n${JSON.stringify(cat())}\n\`\`\``).design.name,
+    "Tabby",
+  );
   const wrong = cat();
   wrong.body[3] = "...OO";
   assert.match(readDesign(JSON.stringify(wrong)).problem, /row 3 has 5/);
-  for (const text of ["", "sorry", "} {", "{\"name\":"]) assert.ok(readDesign(text).problem);
+  for (const text of ["", "sorry", "} {", '{"name":']) assert.ok(readDesign(text).problem);
 });
 
 test("a name cannot carry a link or markup", () => {
@@ -77,17 +106,54 @@ test("miscounted cells are put right, as the app does", () => {
     [6, "...OOccc.ccc"],
     [6, "...OOccccc.."],
   ]) {
-    const { design, mended } = read((d) => { d.body[y] = row; });
+    const { design, mended } = read((d) => {
+      d.body[y] = row;
+    });
     assert.deepEqual(design, whole, row);
     assert.equal(mended, true);
   }
-  assert.equal(read((d) => { d.back[0].col = 24; }).design.back[0].rows[4], "OO");
-  assert.deepEqual(read((d) => { d.back[0].row = 1e9; }).design.back, []);
-  assert.match(read((d) => { d.body[2] = "..OOOOOOOO.."; }).problem, /row 2 ends in "\."/);
-  assert.match(read((d) => { d.hand = "?"; }).problem, /not in the palette: \?/);
-  assert.match(read((d) => { d.palette.O = "orange"; }).problem, /O: orange/);
-  assert.match(read((d) => { d.mouth.row = 3; }).problem, /mouth\.row/);
-  assert.match(read((d) => { d.eyes = null; }).problem, /eyes\.row/);
+  assert.equal(
+    read((d) => {
+      d.back[0].col = 24;
+    }).design.back[0].rows[4],
+    "OO",
+  );
+  assert.deepEqual(
+    read((d) => {
+      d.back[0].row = 1e9;
+    }).design.back,
+    [],
+  );
+  assert.match(
+    read((d) => {
+      d.body[2] = "..OOOOOOOO..";
+    }).problem,
+    /row 2 ends in "\."/,
+  );
+  assert.match(
+    read((d) => {
+      d.hand = "?";
+    }).problem,
+    /not in the palette: \?/,
+  );
+  assert.match(
+    read((d) => {
+      d.palette.O = "orange";
+    }).problem,
+    /O: orange/,
+  );
+  assert.match(
+    read((d) => {
+      d.mouth.row = 3;
+    }).problem,
+    /mouth\.row/,
+  );
+  assert.match(
+    read((d) => {
+      d.eyes = null;
+    }).problem,
+    /eyes\.row/,
+  );
 });
 
 // What ChatGPT's copy button gives: its ears are `i`, its palette has `I`.
@@ -96,7 +162,9 @@ test("an answer copied as Markdown and short of colors is read", () => {
   const { design } = readDesign(copied);
   assert.equal(design.name, "León");
   assert.equal(design.palette.i, design.palette.I);
-  const short = readDesign(copied.replace('"L": "#fff0d6",', "").replace('"S": "#c9622b",', "")).design;
+  const short = readDesign(
+    copied.replace('"L": "#fff0d6",', "").replace('"S": "#c9622b",', ""),
+  ).design;
   assert.equal(short.palette.L, "#fff0d6");
   assert.equal(short.palette.S, "#b28c42");
   assert.match(readDesign(copied.replace('"D": "#8f3b27",', "")).problem, /not in the palette: D/);

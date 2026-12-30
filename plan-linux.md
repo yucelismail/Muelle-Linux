@@ -4,7 +4,7 @@
 |---|---|
 | **Document** | Plan for porting Muelle (the macOS-style dock and menu bar) to Linux |
 | **Owner** | Ismail |
-| **Plan version** | **0.3.16**, 2026-12-30 (section 0.2) |
+| **Plan version** | **0.3.17**, 2026-12-30 (section 0.2) |
 | **First written** | 2026-12-15 |
 | **Base version** | Written for Muelle 0.1.40 (Windows, commit `26c90aa`); features reviewed up to 0.1.50 and its unreleased changes on 2026-12-24 (section 9.1) |
 | **Status** | In use. Phases 0 to 2 are done, Phase 3 is in progress. What is decided is in section 0.1, what is built in section 20 |
@@ -82,6 +82,7 @@ One pull request raises it once, by its largest change, and adds a line here:
 | 0.3.14 | 2026-12-27 | An app is dragged out of an open group, and a group folds up as it has unfolded (section 20) |
 | 0.3.15 | 2026-12-28 | The whole name of a window counts more than its last part (section 7.7), and no label is lost where many are drawn |
 | 0.3.16 | 2026-12-30 | What the documents said about menus, dragging, groups and displays is as it is built; the measurements before the end of Phase 3, and the review of its code (section 20) |
+| 0.3.17 | 2026-12-30 | Muelle 0.1.56 is taken in; the menus of the Linux dock are also in Italian |
 | 0.3.2 | 2026-12-25 | A click starts an app; apps start as systemd services, not scopes |
 | 0.3.1 | 2026-12-24 | In KDE a window is minimized into its icon in the dock |
 | 0.3.0 | 2026-12-24 | Phase 2 done and Phase 3 in progress; a GNOME extension accepted (D-19); D-20; the files as they are now (section 8); features of Muelle up to 0.1.50 and after; version numbers for the plan |
@@ -274,7 +275,7 @@ Further rendering details:
 
 ### 5.4 Text
 
-The UI is translated into 14 languages, including Arabic and Persian (right-to-left, shaping), Simplified and Traditional Chinese, Korean, Hindi and Bengali (complex scripts). Spike (g) covered 11 of them, and the tests of the labels cover Arabic, Hindi and emoji; Persian, Turkish and Traditional Chinese are still to be checked. **In use:** `cosmic-text` (shaping with HarfBuzz-compatible rules, swash rasterization), in a process of its own that also asks fontconfig for the fonts (D-20).
+The UI is translated into 15 languages, including Arabic and Persian (right-to-left, shaping), Simplified and Traditional Chinese, Korean, Hindi and Bengali (complex scripts). Spike (g) covered 11 of them, and the tests of the labels cover Arabic, Hindi and emoji; Persian, Turkish and Traditional Chinese are still to be checked. **In use:** `cosmic-text` (shaping with HarfBuzz-compatible rules, swash rasterization), in a process of its own that also asks fontconfig for the fonts (D-20).
 
 Memory rule: load fonts through fontconfig matching for the UI family and the fallback chain. Never load every system font, which costs startup time and megabytes. Cache shaped labels, as the Windows dock caches label bitmaps.
 
@@ -420,12 +421,12 @@ windock/                               # repository root (product name: Muelle)
 │  │     ├─ weather.rs + weather/      # weather card & popup (logic largely portable, drawing not)
 │  │     ├─ accessories.rs + accessories/  # wireless accessory battery (USB HID protocols)
 │  │     ├─ tray.rs + tray/            # promoted notification-area icons
-│  │     ├─ strings.rs + strings/      # dock UI text in 14 languages                       ← portable
+│  │     ├─ strings.rs + strings/      # dock UI text in 15 languages                       ← portable
 │  │     ├─ dock_*.rs                  # Dock cards: media, AI usage, status, monitor, shelf, phrase, notices
 │  │     ├─ shelf.rs quote.rs          # file shelf and own phrases, shared by the bar and the Dock
 │  │     └─ moments.rs claude.rs clock.rs bluetooth.rs overlays.rs drop.rs shell_work.rs …
 │  └─ settings/                        # muelle-settings.exe (Tauri 2 + React 19 + Vite)
-│     ├─ src/                          # App.tsx, sections, controls, i18n/*.json (14 langs) ← portable
+│     ├─ src/                          # App.tsx, sections, controls, i18n/*.json (15 langs) ← portable
 │     ├─ tests/                        # node tests: app, i18n, mascot-motion
 │     ├─ wallpapers/                   # bundled previews + catalog
 │     └─ src-tauri/
@@ -907,7 +908,7 @@ Spikes in `spikes/linux/`, each a small binary with a short written result:
   - D-Bus reload;
   - autostart toggle;
   - diagnostics (distribution, desktop, compositor, protocol list, capabilities).
-  - All new strings in all 14 languages.
+  - All new strings in all 15 languages.
 - Packaging: `.deb` (Debian 12+/Ubuntu 24.04+), `.rpm` (Fedora 42+/openSUSE), AUR `muelle-bin` (and `-git`), AppImage (KWin does not give it the window list by itself, spike 0c, so its limits are documented). Also SHA-256 sums with a signature, AppStream metainfo and desktop files.
 - Documentation: README Linux section (install, supported desktops, known limits, how to report bugs), and a CHANGELOG entry.
 - A "Linux beta" note on the website (`muelle/`), if the maintainers agree.
@@ -1105,7 +1106,7 @@ These are the project's existing conventions (`CONTRIBUTING.md`, `plan.md` §3.1
 | Branches | Work on a branch of your fork, such as `linux/labels`, and open the PR against **`linux-port`**. The maintainers bring `main` into `linux-port` after Windows releases, and `linux-port` into `main` when a stage is ready, behind the Linux target only, so Windows never ships half-done Linux code. |
 | Changelog | Every user-visible change gets an entry in `CHANGELOG.md` → `[Unreleased]`, English and Spanish. Prefix Linux-only entries with "Linux:" / «Linux:». |
 | AI tools | Welcome, as in the rest of the project. You answer for the change: read it, test it and be able to explain it, and say what you did not test. |
-| Translations | New UI text goes into all 14 languages (`apps/settings/src/i18n/*.json` and the dock strings). |
+| Translations | New UI text goes into all 15 languages (`apps/settings/src/i18n/*.json` and the dock strings). |
 | Plan updates | Raise the version of the plan with every change to it (section 0.2). At the end of each phase, add a "Result of phase N" entry to section 20: date, what was done, measurements, deviations and decisions. This is the same habit as `plan.md` §7. |
 | Shared crates | Changes to `muelle-core`, `muelle-config`, `muelle-weather` or any extracted crate are reviewed by a Windows maintainer too. They must keep Windows behavior identical unless agreed. |
 | Issues | Start the title with "Linux:"; maintainers add the label `platform linux`. Give the distribution, desktop and version, compositor, GPU, scale and the end of the log. |
@@ -1998,7 +1999,7 @@ Not tried: a real Plasma session.
 
 #### The menu of an app (2026-12-26)
 
-A right click on an app opens its menu, on release: the titles of its windows, "Open" or "New Window", "Keep in Dock" with a check mark, "Remove from Dock" for an app that is only there because it was used last, and "Quit", which asks all windows of the app to close, also those on other desktops and outputs. Quit never forces anything. The names are those of Windows, in the 14 languages, in the language of the settings or of the session; Arabic and Persian are written from the right. A window that belongs to no installed app has only its title and "Quit".
+A right click on an app opens its menu, on release: the titles of its windows, "Open" or "New Window", "Keep in Dock" with a check mark, "Remove from Dock" for an app that is only there because it was used last, and "Quit", which asks all windows of the app to close, also those on other desktops and outputs. Quit never forces anything. The names are those of Windows, in the 15 languages, in the language of the settings or of the session; Arabic and Persian are written from the right. A window that belongs to no installed app has only its title and "Quit".
 
 - **How:** an `xdg_popup` of the dock's surface with a grab, so the compositor places it, keeps it on the screen, and closes it at a click outside (`crates/muelle-wayland/src/menu.rs`, which knows rows only by number). The grab takes the serial of the press. What the rows are, and their drawing, is in `apps/dock-linux/src/menu.rs`; the names are drawn together with those of the apps, so they are there before the first menu.
 - **Windows:** at most 12, in the order in which they opened, wherever they are; a dialog comes with its window, and one without a visible title has no row. A click brings the window to the front, also a minimized one or one on another desktop.

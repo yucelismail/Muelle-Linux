@@ -643,3 +643,43 @@ fn request_close_window_posts_sc_close_and_reaches_wm_close_via_default_proc()
     assert!(!request_close_window(0));
     Ok(())
 }
+
+#[test]
+fn settings_next_to_the_dock_is_not_a_system_host() -> std::io::Result<()> {
+    let settings = std::env::current_exe()?.with_file_name("muelle-settings.exe");
+    let id = normalize_id(&settings.to_string_lossy());
+    assert!(!is_system_ui_host(&id));
+    Ok(())
+}
+
+#[test]
+fn shell_hosts_must_belong_to_windows() {
+    let root = r"c:\windows";
+    assert!(system_ui_host_under(
+        r"C:\Windows\System32\OpenWith.exe",
+        root
+    ));
+    assert!(!system_ui_host_under(
+        r"C:\Windows.old\System32\OpenWith.exe",
+        root
+    ));
+    assert!(!system_ui_host_under(r"C:\Apps\OpenWith.exe", root));
+}
+
+#[test]
+fn helper_paths_require_the_expected_install_layout() {
+    use std::path::Path;
+    assert_eq!(
+        steam_launcher_path(Path::new(r"D:\Steam\bin\cef\cef.win64\steamwebhelper.exe")).as_deref(),
+        Some(Path::new(r"D:\Steam\steam.exe"))
+    );
+    assert!(steam_launcher_path(Path::new(r"D:\Tools\steamwebhelper.exe")).is_none());
+    assert_eq!(
+        squirrel_registration(Path::new(r"D:\Discord\app-1.0.0\Discord.exe")),
+        Some((
+            "com.squirrel.Discord.Discord".into(),
+            r"D:\Discord\Discord.exe".into()
+        ))
+    );
+    assert!(squirrel_registration(Path::new(r"D:\Discord\app-dev\Discord.exe")).is_none());
+}

@@ -263,10 +263,42 @@ impl MenuBar {
     }
 
     pub fn finish_hide(&mut self, gfx: &Gfx, completed_epoch: Option<usize>) -> Result<()> {
-        let mut point = POINT::default();
-        // SAFETY: Read-only cursor query before completing an exit transition.
-        unsafe { GetCursorPos(&mut point)? };
-        self.finish_hide_at(gfx, Instant::now(), point, completed_epoch)
+        self.finish_hide_using(gfx, completed_epoch, || {
+            let mut point = POINT::default();
+            // SAFETY: Read-only cursor query before completing an exit transition.
+            unsafe { GetCursorPos(&mut point)? };
+            Ok(point)
+        })
+    }
+
+    pub(super) fn finish_hide_using(
+        &mut self,
+        gfx: &Gfx,
+        completed_epoch: Option<usize>,
+        cursor: impl FnOnce() -> windows::core::Result<POINT>,
+    ) -> Result<()> {
+        let Some(deadline) = self.hide_until else {
+            return Ok(());
+        };
+        if completed_epoch.is_some_and(|epoch| epoch != self.animation_epoch) {
+            return Ok(());
+        }
+        let now = Instant::now();
+        match cursor() {
+            Ok(point) => self.finish_hide_at(gfx, now, point, completed_epoch),
+            // Windows can deny access to the pointer while another desktop is active.
+            // Finish the exit without inventing a pointer position or leaving a
+            // repeating WM_TIMER to log the same failure on every tick.
+            Err(error) if error.code() == windows::Win32::Foundation::E_ACCESSDENIED => {
+                if completed_epoch.is_some() || now >= deadline {
+                    self.hide_until = None;
+                    self.exit_animation = None;
+                    self.place()?;
+                }
+                Ok(())
+            }
+            Err(error) => Err(error.into()),
+        }
     }
 
     pub(super) fn finish_hide_at(
@@ -516,6 +548,7 @@ impl MenuBar {
                         {
                             Tip::Battery
                         }
+                        Action::TrayIcon(id) => Tip::Tray(*id),
                         Action::Sound if self.status.volume.is_some() => Tip::Volume,
                         Action::Weather => Tip::Weather,
                         _ => return None,
@@ -533,7 +566,19 @@ impl MenuBar {
         let volume = self.status.volume;
         let weather = self.weather.as_ref();
         if let Some(status_tip) = &mut self.status_tip {
-            status_tip.cover(at, height, || match at.map(|(tip, _)| tip) {
+            let next = at.map(|(tip, _)| tip);
+            if entered_tray(status_tip.showing(), next)
+                && let Some(tray) = &self.tray
+            {
+                tray.refresh();
+            }
+            status_tip.cover(at, height, || match next {
+                Some(Tip::Tray(id)) => self
+                    .look
+                    .as_ref()
+                    .and_then(|look| look.tray.icons().iter().find(|icon| icon.id == id))
+                    .map(|icon| icon.name.clone())
+                    .unwrap_or_default(),
                 Some(Tip::Date) => super::clock::long_date(),
                 Some(Tip::Battery) => {
                     battery.map_or_else(String::new, |b| format!("{}%", b.percent))
@@ -1053,9 +1098,29 @@ impl MenuBar {
     }
 }
 
+// Entering the tray requests a single coalesced worker pass. Crossing
+// adjacent icons or moving within one must not continuously enumerate UIA.
+fn entered_tray(previous: Option<Tip>, next: Option<Tip>) -> bool {
+    matches!(next, Some(Tip::Tray(_))) && !matches!(previous, Some(Tip::Tray(_)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tray_hover_refreshes_once_per_visit() {
+        let mut previous = None;
+        let mut refreshes = 0;
+        for i in 0..1000 {
+            let next = Some(Tip::Tray(i / 100));
+            refreshes += usize::from(entered_tray(previous, next));
+            previous = next;
+        }
+        assert_eq!(refreshes, 1);
+        assert!(!entered_tray(previous, None));
+        assert!(entered_tray(Some(Tip::Volume), Some(Tip::Tray(2))));
+    }
 
     #[test]
     fn only_repair_a_missing_strip_on_the_same_monitor() {

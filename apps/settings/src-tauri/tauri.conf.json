@@ -25,9 +25,7 @@
         "shadow": true,
         "center": true,
         "windowEffects": {
-          "effects": [
-            "acrylic"
-          ]
+          "effects": ["acrylic"]
         }
       }
     ],
@@ -37,16 +35,12 @@
   },
   "bundle": {
     "active": false,
-    "icon": [
-      "icons/icon.ico"
-    ]
+    "icon": ["icons/icon.ico"]
   },
   "plugins": {
     "deep-link": {
       "desktop": {
-        "schemes": [
-          "muelle"
-        ]
+        "schemes": ["muelle"]
       }
     },
     "updater": {

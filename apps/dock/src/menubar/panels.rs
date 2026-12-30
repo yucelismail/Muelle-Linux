@@ -355,6 +355,7 @@ impl MenuBar {
         gfx: &Gfx,
         layers: &VisualCollection,
         geometry: IslandGeometry,
+        capsule_height: f32,
     ) -> Result<()> {
         let empty_library = media::LibrarySnapshot::default();
         let empty_search = muelle_search::textfield::TextField::default();
@@ -375,7 +376,7 @@ impl MenuBar {
             library_search: &empty_search,
             library_search_focused: false,
             library_selected: None,
-            player_height: 180.0,
+            player_height: capsule_height,
             chevron_down: false,
         };
         canvas.draw_volume_capsule(gfx, layers, geometry)
@@ -1659,26 +1660,27 @@ impl PlayerCanvas<'_> {
             } else {
                 glyph::VOLUME[volume.level.min(3) as usize]
             };
+            let mute_y = px(self.player_height - 25.0);
             let label = gfx.glyph_brush(&[(symbol, 1.0)], geometry.scale, ink)?;
             add_visual(
                 c,
                 layers,
                 &label.brush.cast()?,
                 (geometry.width - label.width) / 2.0,
-                px(155.0) - label.height / 2.0,
+                mute_y - label.height / 2.0,
                 label.width,
                 label.height,
             )?;
             self.island_hits.push(geometry.hit(
                 (geometry.width - px(28.0)) / 2.0,
-                px(141.0),
+                mute_y - px(14.0),
                 px(28.0),
                 px(28.0),
                 IslandAction::Mute,
             ));
             let left = (geometry.width - px(4.0)) / 2.0;
             let top = px(34.0);
-            let height = px(96.0);
+            let height = px((self.player_height - 84.0).max(48.0));
             let percent = self.volume_target.unwrap_or(volume.percent);
             add_rounded_box(
                 c,

@@ -67,6 +67,8 @@ mod group_view;
 #[cfg(windows)]
 mod guard;
 #[cfg(windows)]
+mod hang;
+#[cfg(windows)]
 mod holiday;
 #[cfg(windows)]
 mod jump_lists;
@@ -251,8 +253,12 @@ fn run_dock(recovered: bool) -> Result<()> {
     }
     // Keep the recovery channel alive through startup errors and final cleanup.
     let _recovery_event = guard::spawn(recovered)?;
+    if let Err(error) = hang::answer() {
+        muelle_shell::log::line(&format!("sin aviso de bloqueos: {error}"));
+    }
     // Before anything reads or changes the work area.
     muelle_shell::desktop_icons::recover();
+    muelle_shell::desktop_icons::remember();
     let result = initialize_dock();
     if let Err(error) = &result {
         recovery::graphics_error(error);
@@ -266,6 +272,7 @@ fn run_dock(recovered: bool) -> Result<()> {
     // Icons the work-area changes moved to another display go back before
     // the process, and the thread putting them back, end.
     muelle_shell::desktop_icons::finish();
+    muelle_shell::desktop_icons::forget();
     muelle_shell::log::flush();
     result
 }
