@@ -48,6 +48,9 @@ pub fn action(windows: &[Window], able: Able, together: bool) -> Action {
         // Never minimized again, whatever is active.
         return to_front(windows, all.collect(), able);
     }
+    if together && able.minimize && able.desktops {
+        return all_at_once(windows, able);
+    }
     // Those with an open window.
     let mut families: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     for index in all.filter(open) {
@@ -57,27 +60,6 @@ pub fn action(windows: &[Window], able: Able, together: bool) -> Action {
             .push(index);
     }
     let is_active = |family: &[usize]| family.iter().any(|&index| windows[index].active);
-    if together && able.minimize && able.desktops {
-        let is_here = |index: &usize| windows[*index].here;
-        let here = families
-            .values()
-            .filter(|family| family.iter().any(is_here));
-        let here: Vec<_> = here.collect();
-        if here.is_empty() {
-            // The click before may have minimized them. Those that are open
-            // elsewhere do not keep them from coming back.
-            let back: Vec<_> = (0..windows.len()).filter(is_here).collect();
-            if !back.is_empty() {
-                return to_front(windows, back, able);
-            }
-        } else if here.iter().any(|family| is_active(family)) {
-            let mut all: Vec<_> = here.into_iter().flatten().copied().collect();
-            // The front one last, so that no other one of them gets the
-            // keyboard in between.
-            all.sort_unstable();
-            return Action::Minimize(all);
-        }
-    }
     if !families.values().any(|family| is_active(family)) {
         return to_front(windows, families.into_values().flatten().collect(), able);
     }
@@ -97,6 +79,33 @@ pub fn action(windows: &[Window], able: Able, together: bool) -> Action {
         None if able.minimize => Action::Minimize(families.into_values().flatten().collect()),
         None => Action::Nothing,
     }
+}
+
+/// The click with `together`, for an app with an open window somewhere. What is
+/// on another desktop is only for it if there is nothing here.
+fn all_at_once(windows: &[Window], able: Able) -> Action {
+    let having = |wanted: &dyn Fn(&Window) -> bool| -> Vec<usize> {
+        let all = windows.iter().enumerate();
+        all.filter(|(_, window)| wanted(window))
+            .map(|(index, _)| index)
+            .collect()
+    };
+    let open_here = having(&|window| window.here && !window.minimized);
+    if open_here.iter().any(|&index| windows[index].active) {
+        // The front one last, so that no other one of them gets the keyboard in
+        // between.
+        return Action::Minimize(open_here);
+    }
+    if !open_here.is_empty() {
+        return to_front(windows, open_here, able);
+    }
+    // The click before may have minimized these. Those that are open elsewhere
+    // do not keep them from coming back.
+    let here = having(&|window| window.here);
+    if !here.is_empty() {
+        return to_front(windows, here, able);
+    }
+    to_front(windows, having(&|window| !window.minimized), able)
 }
 
 /// Brings these windows to the front, the front one last.
@@ -218,16 +227,25 @@ mod tests {
         assert_eq!(together(&windows("mMm"), KWIN), activate([0, 2]));
         // None is here: the open one comes first.
         assert_eq!(together(&windows("OM"), KWIN), activate([0]));
-        // For a moment the active one may be on the desktop that was left.
-        assert_eq!(together(&windows("oA"), KWIN), activate([0]));
+        // For a moment the active one may be on the desktop that was left, or
+        // somebody else works there.
+        assert_eq!(together(&windows("ooA"), KWIN), activate([0, 1]));
+        assert_eq!(together(&windows("OoA"), KWIN), activate([1]));
+        assert_eq!(together(&windows("A"), KWIN), activate([0]));
+        assert_eq!(together(&windows("AO"), KWIN), activate([1]));
     }
 
     #[test]
     fn dialogs_are_minimized_with_their_windows() {
         let one = with_dialogs("ooa", &[(2, 0)]);
         assert_eq!(together(&one, KWIN), minimize([0, 1, 2]));
+        // Only what the next click brings back.
         let away = with_dialogs("oOa", &[(1, 0)]);
-        assert_eq!(together(&away, KWIN), minimize([0, 1, 2]));
+        assert_eq!(together(&away, KWIN), minimize([0, 2]));
+        let parent = with_dialogs("Oa", &[(1, 0)]);
+        assert_eq!(together(&parent, KWIN), minimize([1]));
+        let active = with_dialogs("oA", &[(1, 0)]);
+        assert_eq!(together(&active, KWIN), activate([0]));
         let open = with_dialogs("moa", &[(1, 0)]);
         assert_eq!(together(&open, KWIN), minimize([1, 2]));
     }
