@@ -30,6 +30,18 @@ with_all_dots=$(declare -f dock)
 eval "${with_all_dots/dock/dotted}"
 dock() { dotted | tr -s .; }
 
+# In KWin the windows of an app take turns only with this setting off. Sway
+# cannot minimize them, so there it is left on, and they do all the same.
+TOGETHER=true
+[[ $KIND == sway ]] || TOGETHER=false
+only_pins=$(declare -f pins)
+eval "${only_pins/pins/pinned}"
+pins() { # names
+  local settings
+  settings=$(pinned "$@")
+  echo "${settings%\}}, \"clickShowsWindows\": $TOGETHER}"
+}
+
 # Places on the output, in logical pixels: red and yellow are the only icons,
 # or blue comes after them and a line. These two are then 36 further to the
 # left, for which X is set.
@@ -426,6 +438,74 @@ else
   X=-36 click yellow
   expect yellow front
   expect 1 desktop_now
+  ends
+
+  # From here on with the setting as it is by default.
+  TOGETHER=true
+  script "workspace.currentDesktop = workspace.desktops[0];"
+  expect 0 desktop_now
+  closes green
+  set_window r2 desktops "[workspace.desktops[0]]"
+  set_window yellow desktops "[workspace.desktops[0]]"
+
+  begin "all windows are minimized together, and come back"
+  opens open red r3
+  start_dock "$(pinned red yellow)"
+  shows "red. yellow."
+  focus red
+  focus r2
+  focus yellow
+  click red
+  expect r2 front
+  expect "yellow r3 red r2*" state
+  for _ in 1 2; do
+    click red
+    expect "yellow*" open_ones
+    stays "$(state)"
+    click red
+    expect "yellow r3 red r2*" open_ones
+    stays "$(state)"
+  done
+
+  begin "a double click minimizes all, or brings all back, once"
+  double_click red
+  expect "yellow*" open_ones
+  stays "$(state)"
+  double_click red
+  expect "yellow r3 red r2*" open_ones
+  stays "$(state)"
+
+  begin "one that was minimized before comes back with the others"
+  set_window r3 minimized true
+  click red
+  expect "yellow*" open_ones
+  click red
+  expect 4 eval 'open_ones | wc -w'
+  closes r3
+
+  begin "dialogs are minimized with the windows"
+  focus red
+  opens dialog red d1 red
+  click red
+  expect "yellow*" open_ones
+  click red
+  expect 4 eval 'open_ones | wc -w'
+  closes d1
+  ends
+
+  begin "windows on another desktop are not minimized"
+  set_window r2 desktops "[workspace.desktops[1]]"
+  opens open red r3
+  start_dock '{"pinned": ["red.desktop", "yellow.desktop"], "showOtherWorkspaces": true, "showRecents": false}'
+  shows "red. yellow."
+  focus red
+  click red
+  here() { [[ $(open_ones | tr ' ' '\n' | sort | xargs) == "$1" ]]; }
+  eventually here "r2 yellow*" || fail "got $(state)"
+  # The open one there does not keep them from coming back.
+  click red
+  eventually here "r2 r3 red* yellow" || fail "got $(state)"
+  expect 0 desktop_now
   ends
 fi
 kill "$WINDOWS"
