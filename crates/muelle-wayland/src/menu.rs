@@ -170,6 +170,8 @@ pub struct Chosen {
     pub start: Option<WithToken>,
     /// The docks have other items now, as with `Shell::rearrange`.
     pub rearranged: bool,
+    /// The menu does not go.
+    pub stays: bool,
 }
 
 /// What a drag takes out of a menu.
@@ -197,6 +199,22 @@ pub trait Menus {
     /// The menu for this click; `None` if there is none for what it is on.
     fn open(&mut self, windows: &Windows, click: &Click, place: &MenuPlace) -> Option<MenuLayout>;
 
+    /// Whether `preview` would have something for this item. Asked after each
+    /// round of events while the pointer is on its icon.
+    fn previews(&self, key: &str, output: Option<&str>) -> bool;
+
+    /// What to show for the item that the pointer rests on; `click` only says
+    /// which it is. It is a menu like the others from then on, and the middle
+    /// button is for its rows, too. `again` if it was there just now, and has
+    /// other rows.
+    fn preview(
+        &mut self,
+        windows: &Windows,
+        click: &Click,
+        place: &MenuPlace,
+        again: bool,
+    ) -> Option<MenuLayout>;
+
     /// The menu that is open can only be this high, or again as high as it was
     /// to be. Where its rows are then.
     fn fit(&mut self, height: u32) -> Option<MenuLayout>;
@@ -206,7 +224,7 @@ pub trait Menus {
 
     /// Asked after each round of events, for the item and the output that the
     /// menu was opened for.
-    fn keeps(&mut self, key: &str, output: Option<&str>) -> Kept;
+    fn keeps(&mut self, windows: &Windows, key: &str, output: Option<&str>) -> Kept;
 
     /// Asked again after `Shell::relabel`, `Shell::redraw` and `Kept::Redrawn`.
     fn draw(&mut self, canvas: MenuCanvas<'_>) -> MenuDrawn;
@@ -271,6 +289,16 @@ fn grab_works<'a>(mut interfaces: impl Iterator<Item = &'a str>) -> bool {
     interfaces.any(|name| name == "org_kde_plasma_shell" || name.starts_with("hyprland_"))
 }
 
+/// What a menu opens for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Opens {
+    Clicked,
+    /// See `preview.rs`.
+    Resting,
+    /// In place of one that was there for the same and has other rows now.
+    Again,
+}
+
 /// What is in the menu's buffer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Picture {
@@ -317,6 +345,12 @@ pub(crate) struct Menu {
     pub key: Key,
     output: Option<String>,
     pub seat: WlSeat,
+    /// Nobody has asked for it: `preview.rs` has it come and go.
+    pub hover: bool,
+    /// The pointer that is on it, and since when none is there or on its icon.
+    /// The latter only with `hover`.
+    pub inside: Option<u32>,
+    pub left: Option<Instant>,
     pub spot: Spot,
     pub layout: MenuLayout,
     /// Its corner on the dock's surface.
@@ -334,8 +368,9 @@ pub(crate) struct Menu {
     /// The last picture was not the last one of what it shows.
     moves: bool,
     highlighted: Option<usize>,
-    /// The row on which the left button went down.
+    /// The row on which a button went down, and which one that was.
     pressed: Option<usize>,
+    pressed_by: Button,
     /// Where the pointer was last, and where it was then.
     pointed: Option<(f64, f64)>,
     pressed_at: Option<(f64, f64)>,
@@ -365,6 +400,16 @@ impl Drop for Menu {
 impl Menu {
     pub fn is_on(&self, dock: &WlSurface) -> bool {
         &self.dock == dock
+    }
+
+    /// For the log.
+    const fn called(&self) -> &'static str {
+        if self.hover { "preview" } else { "menu" }
+    }
+
+    /// Whether this button is for its rows.
+    fn takes(&self, button: Button) -> bool {
+        button == Button::Left || (self.hover && button == Button::Middle)
     }
 
     /// Keeps what the dock is not told now.
@@ -409,7 +454,8 @@ impl Menu {
     /// which only blurs behind the popup. Without a grab the compositor does
     /// not close it.
     pub fn may_be_aside(&self) -> bool {
-        !self.aside
+        !self.hover
+            && !self.aside
             && !self.waiting
             && !self.moves
             && !self.is_lent()
@@ -708,6 +754,11 @@ impl Shell {
     /// Opens the menu for a click. By the protocol only the serial of the press
     /// takes a grab.
     pub(crate) fn open_menu(&mut self, click: &Click) {
+        self.open_popup(click, Opens::Clicked);
+    }
+
+    pub(crate) fn open_popup(&mut self, click: &Click, opens: Opens) {
+        let hover = opens != Opens::Clicked;
         self.close_menu("another one opens");
         self.end_fold();
         self.end_drags("a menu opens");
@@ -756,7 +807,13 @@ impl Shell {
             scale: scale.in_120ths(),
         };
         let menus = &mut self.options.menus;
-        let Some(mut layout) = menus.open(&self.windows, click, &place_of) else {
+        let layout = if hover {
+            let again = opens == Opens::Again;
+            menus.preview(&self.windows, click, &place_of, again)
+        } else {
+            menus.open(&self.windows, click, &place_of)
+        };
+        let Some(mut layout) = layout else {
             return;
         };
         // Whole pixels, so that the compositor need not resample it.
@@ -793,7 +850,7 @@ impl Shell {
             dock.drop_beside();
         }
         self.docks[index].layer.get_popup(popup.xdg_popup());
-        let catching = xdg.catching.clone();
+        let catching = xdg.catching.clone().filter(|_| !hover);
         // Before the grab gives the menu the keys. A seat without a keyboard
         // must not be asked for one.
         let seats = &self.pointers.seats;
@@ -801,7 +858,7 @@ impl Shell {
             .info(&click.seat)
             .is_some_and(|seat| seat.has_keyboard);
         let mut keyboard = None;
-        if catching.is_none() {
+        if catching.is_none() && !hover {
             keyboard = has_keyboard.then(|| click.seat.get_keyboard(&self.qh, MenuKeys));
             popup.xdg_popup().grab(&click.seat, click.pressed);
         }
@@ -849,6 +906,9 @@ impl Shell {
             key: Key::clone(&click.key),
             output: click.output.clone(),
             seat: click.seat.clone(),
+            hover,
+            inside: None,
+            left: None,
             spot,
             layout,
             position: None,
@@ -861,6 +921,7 @@ impl Shell {
             moves: false,
             highlighted: None,
             pressed: None,
+            pressed_by: Button::Left,
             pointed: None,
             pressed_at: None,
             aside: false,
@@ -870,7 +931,8 @@ impl Shell {
             opened: Instant::now(),
             shown: false,
         });
-        self.docks[index].menu = true;
+        let dock = &mut self.docks[index];
+        (dock.menu, dock.preview) = (!hover, hover);
     }
 
     /// Has all screens tell of clicks that are for no dock.
@@ -962,7 +1024,10 @@ impl Shell {
             return;
         };
         self.chosen = None;
-        self.log(&format!("menu closed: {why}"));
+        self.log(&format!("{} closed: {why}", menu.called()));
+        if menu.hover && !menu.shown {
+            self.never_shown((menu.dock.clone(), Key::clone(&menu.key)));
+        }
         let (pointers, surface) = (std::mem::take(&mut menu.pointers), menu.dock.clone());
         if menu.is_lent() {
             self.end_member_drag(&surface, why);
@@ -990,7 +1055,8 @@ impl Shell {
         let Some(index) = self.index_of(&surface) else {
             return;
         };
-        self.docks[index].menu = false;
+        let dock = &mut self.docks[index];
+        (dock.menu, dock.preview) = (false, false);
         for (pointer, word) in pointers {
             match word {
                 Some((entered, at)) => self.pointer_at(&surface, pointer, entered, at),
@@ -1003,6 +1069,17 @@ impl Shell {
     pub(crate) fn is_menu(&self, surface: &WlSurface) -> bool {
         let menu = self.menu.as_ref();
         menu.is_some_and(|menu| menu.popup.wl_surface() == surface)
+    }
+
+    /// A pointer is on the menu, or no longer.
+    pub(crate) fn menu_has(&mut self, pointer: u32, is_there: bool) {
+        if let Some(menu) = &mut self.menu {
+            if is_there {
+                menu.inside = Some(pointer);
+            } else if menu.inside == Some(pointer) {
+                menu.inside = None;
+            }
+        }
     }
 
     pub(crate) fn menu_pointed(&mut self, at: (f64, f64)) {
@@ -1019,9 +1096,10 @@ impl Shell {
         }
     }
 
-    /// The left button went down on the menu.
-    pub(crate) fn menu_pressed(&mut self) {
-        if let Some(menu) = &mut self.menu {
+    /// A button went down on the menu.
+    pub(crate) fn menu_pressed(&mut self, button: Button) {
+        if let Some(menu) = self.menu.as_mut().filter(|menu| menu.takes(button)) {
+            menu.pressed_by = button;
             // Not the place: until the pointer moves, Hyprland's is made up.
             menu.pressed = menu.highlighted;
             menu.pressed_at = menu.pointed;
@@ -1122,8 +1200,15 @@ impl Shell {
     }
 
     /// And up again.
-    pub(crate) fn menu_released(&mut self, seat: WlSeat, at: (f64, f64), serial: u32) {
-        let Some(menu) = &mut self.menu else {
+    pub(crate) fn menu_released(
+        &mut self,
+        seat: WlSeat,
+        button: Button,
+        at: (f64, f64),
+        serial: u32,
+    ) {
+        let menu = self.menu.as_mut();
+        let Some(menu) = menu.filter(|menu| menu.pressed_by == button) else {
             return;
         };
         let row = menu
@@ -1133,7 +1218,7 @@ impl Shell {
         if let Some(row) = row {
             let click = Click {
                 key: Key::clone(&menu.key),
-                button: Button::Left,
+                button,
                 output: menu.output.clone(),
                 seat,
                 surface: menu.popup.wl_surface().clone(),
@@ -1186,7 +1271,9 @@ impl Shell {
         if let Some(then) = chosen.start {
             self.with_token(&click, then);
         }
-        self.fold_menu("a row is chosen");
+        if !chosen.stays {
+            self.fold_menu("a row is chosen");
+        }
     }
 
     /// Where the icon of this item is about to be.
@@ -1224,9 +1311,22 @@ impl Shell {
         {
             self.close_menu("another dock has changed");
         } else if let Some(menu) = self.menu.as_mut().filter(|menu| !menu.is_lent()) {
-            match self.options.menus.keeps(&menu.key, menu.output.as_deref()) {
+            let (menus, output) = (&mut self.options.menus, menu.output.as_deref());
+            match menus.keeps(&self.windows, &menu.key, output) {
                 Kept::Same => {}
                 Kept::Redrawn => menu.drawn = None,
+                Kept::Gone if menu.hover => {
+                    let click = Click {
+                        key: Key::clone(&menu.key),
+                        button: Button::Left,
+                        output: menu.output.clone(),
+                        seat: menu.seat.clone(),
+                        surface: menu.dock.clone(),
+                        serial: 0,
+                        pressed: 0,
+                    };
+                    self.open_popup(&click, Opens::Again);
+                }
                 Kept::Gone => self.close_menu("its rows have changed"),
             }
         }
@@ -1274,10 +1374,11 @@ impl Shell {
             return;
         };
         menu.waiting = false;
+        let called = menu.called();
         if !std::mem::replace(&mut menu.shown, true) {
             let (width, height) = menu.size.unwrap_or_default();
             let took = menu.opened.elapsed().as_secs_f32() * 1000.0;
-            let text = format!("menu shown; {width}x{height}, after {took:.1} ms");
+            let text = format!("{called} shown; {width}x{height}, after {took:.1} ms");
             self.log(&text);
         }
         self.end_aside();
@@ -1335,7 +1436,8 @@ impl PopupHandler for Shell {
             }
             return;
         };
-        self.dismissed = Some(Dismissed {
+        // Nobody has clicked to have the other one gone.
+        self.dismissed = (!menu.hover).then(|| Dismissed {
             at: Instant::now(),
             dock: menu.dock.clone(),
             key: Key::clone(&menu.key),

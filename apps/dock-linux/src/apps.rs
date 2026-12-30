@@ -619,6 +619,19 @@ impl Apps {
         all.filter_map(move |(owner, number)| (owner == app).then_some(number))
     }
 
+    /// The windows that its dots stand for: a dialog is not one of its own.
+    pub fn main_windows_of(&self, app: &str, output: Option<&str>) -> Vec<u64> {
+        let mut roots = Vec::new();
+        for number in self.windows_of(app, output) {
+            let window = self.windows.iter().find(|window| window.number == number);
+            let root = window.map_or(number, |window| window.root);
+            if !roots.contains(&root) {
+                roots.push(root);
+            }
+        }
+        roots
+    }
+
     /// The windows that count in the dock on this output: their apps and
     /// numbers.
     pub fn windows_in<'a>(
@@ -784,6 +797,15 @@ impl Apps {
     /// The icon of an app, wherever it is.
     pub fn icon_of(&self, app: &str) -> Option<&str> {
         self.catalog.apps.get(app)?.icon.as_deref()
+    }
+
+    /// The name in its label in the dock on this output; empty if it has none.
+    pub fn name_of(&self, app: &str, output: Option<&str>) -> Arc<str> {
+        let name = self.list(output).iter().find_map(|slot| match slot {
+            Slot::App { id, name, .. } if **id == *app => Some(Arc::clone(name)),
+            _ => None,
+        });
+        name.unwrap_or_default()
     }
 
     /// Lets go of an app that was dragged out of this group.

@@ -4,7 +4,7 @@
 |---|---|
 | **Document** | Plan for porting Muelle (the macOS-style dock and menu bar) to Linux |
 | **Owner** | Ismail |
-| **Plan version** | **0.3.22**, 2026-12-30 (section 0.2) |
+| **Plan version** | **0.3.23**, 2026-12-30 (section 0.2) |
 | **First written** | 2026-12-15 |
 | **Base version** | Written for Muelle 0.1.40 (Windows, commit `26c90aa`); features reviewed up to 0.1.50 and its unreleased changes on 2026-12-24 (section 9.1) |
 | **Status** | In use. Phases 0 to 2 are done, Phase 3 is in progress. What is decided is in section 0.1, what is built in section 20 |
@@ -88,6 +88,7 @@ One pull request raises it once, by its largest change, and adds a line here:
 | 0.3.20 | 2026-12-30 | The one dock is on the main screen of the desktop, or on the one of the settings (`dockMonitor`) |
 | 0.3.21 | 2026-12-30 | The dots of open apps have the accent color of the desktop, where Windows has them gray |
 | 0.3.22 | 2026-12-30 | In KDE a click on the app in front minimizes all its windows on this desktop, and the next one brings them back (`clickShowsWindows`) |
+| 0.3.23 | 2026-12-30 | The windows of an app are shown beside its icon while the pointer rests on that (`windowPreviews`), for now by icon and title; this part of Phase 7 comes first |
 | 0.3.2 | 2026-12-25 | A click starts an app; apps start as systemd services, not scopes |
 | 0.3.1 | 2026-12-24 | In KDE a window is minimized into its icon in the dock |
 | 0.3.0 | 2026-12-24 | Phase 2 done and Phase 3 in progress; a GNOME extension accepted (D-19); D-20; the files as they are now (section 8); features of Muelle up to 0.1.50 and after; version numbers for the plan |
@@ -636,6 +637,7 @@ windock/
 │  ├─ test-display.sh                # which screen the one dock is on, in KWin
 │  ├─ test-hide.sh                   # when a dock that hides comes and goes
 │  ├─ test-menu.sh                   # the menu of an app, in Sway or KWin
+│  ├─ test-preview.sh                # the windows of an app beside its icon, in both
 │  ├─ test-drag.sh                   # moving, pinning and grouping by dragging
 │  ├─ test-minimize.sh               # where KWin minimizes the windows to
 │  ├─ test-effect.sh                 # and with which animation
@@ -944,6 +946,7 @@ These phases are independent enough to be reordered by user demand. Each one kee
 #### Phase 7 — Previews, multi-window view, minimized windows, Genie (L)
 
 - Capture backends: KDE screencast through PipeWire (privileged, the same desktop-file key), and `ext-image-copy-capture` on the wlr family. Capture **only while a preview is visible**, at the displayed size, with frame-rate limits.
+- Built ahead of its phase, still without pictures: the windows beside an icon (section 20).
 - Hover previews with titles; scroll; close buttons; peek (`muelle-core::preview` is shared).
 - Minimized windows as thumbnails (opt-in, as on Windows).
 - An optional custom Genie for minimizes started from the dock (capture → animate → minimize). The compositor-native animation stays the default.
@@ -1916,7 +1919,7 @@ Not tried: Hyprland and a real Plasma session with several desktops or displays.
 
 #### What a click does (2026-12-24)
 
-A click on an app with open windows does what it does on Windows. With `click_shows_windows` on, as it is by default, that is what Windows does where its picker of windows cannot open, because the picker needs previews, which come later. The decision is one function without a compositor (`apps/dock-linux/src/click.rs`).
+A click on an app with open windows does what it does on Windows. With `click_shows_windows` on, as it is by default, that is what Windows does where its picker of windows cannot open. The picker is there for a pointer that rests (see "The windows beside an icon"), but a click does not open it here: it goes on minimizing. The decision is one function without a compositor (`apps/dock-linux/src/click.rs`).
 
 | Windows of the app that count | Click |
 |---|---|
@@ -2035,6 +2038,20 @@ In a release build in virtual KWin a menu is on the screen 12 ms after the click
 Tried in a real Plasma session with two screens at scale 1, twice: 43 menus, each on the screen within 28 ms. What was wrong the first time was right the second time. The fan has been tried there since. The grid of a dock at the bottom, and Escape in the fan, have only been tried in virtual sessions so far.
 
 Not tried: two outputs in virtual KWin, a menu by touch, and compositors other than KWin, Hyprland and Sway.
+
+#### The windows beside an icon (2026-12-30)
+
+When the pointer rests on an app for 420 ms, its windows are shown beside the icon, each as a card with the app's icon, the title and a button that closes it. `windowPreviews` says for which apps, as on Windows: those with several windows (`multiple`, the default), all, or none. The pictures of the windows are the next step; until then a card is as high as the row with its title.
+
+- **What it is:** the popup of the menus, without a grab, keys and surfaces for clicks outside (`crates/muelle-wayland/src/preview.rs`). The dock goes on following the pointer, but has no label and does not hide meanwhile. The cards are in `apps/dock-linux/src/previews.rs`.
+- **It goes** when the pointer has been neither on the icon nor on the popup for 400 ms. Between the two nobody tells where the pointer is, so this time is also for crossing the gap.
+- **A click on a card** brings its window to the front. Its button, and the middle button of the mouse anywhere on it, close the window; the others stay, also when only one is left. A program that asks whether to save something keeps its card.
+- **A click on the icon** does what it does without the cards, and closes them. They do not come back before the pointer has been elsewhere.
+- **Which windows:** those that the dots stand for, but all of them, in the order in which the dock heard of them. Sway does not tell which window is a dialog, so there one has a card, as it has a dot.
+- **Many windows:** five beside each other, or below each other beside a dock on a side, and then further rows. Windows has pages instead. What has no room on the screen is left out.
+- **At rest** there is no timer and no frame, whether it is open or not. While it is open, a new title is drawn only once the one before is.
+
+`scripts/linux/test-preview.sh` passes in headless Sway 1.11 (18 cases) and in virtual KWin 6.6.7 (19 cases).
 
 #### Dragging items (2026-12-27)
 

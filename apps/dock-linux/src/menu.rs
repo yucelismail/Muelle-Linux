@@ -46,7 +46,7 @@ const FORM: Form = Form {
 /// that is larger: where windows may not be, KWin cuts a menu.
 pub const GAP: u32 = 8;
 /// Room for it: beside the menu, above and below.
-const SHADOW: (u32, u32, u32) = (18, 13, 23);
+pub const SHADOW: (u32, u32, u32) = (18, 13, 23);
 const ROW_CORNER: f32 = 5.0;
 
 /// Titles in a menu, and letters of one.
@@ -273,17 +273,7 @@ impl AppMenu {
             ..
         } = canvas.plate;
         let (left, above, width) = (left as f32, above as f32, width as f32);
-        let scene = Scene {
-            size: (canvas.width, canvas.height),
-            plate: canvas.plate,
-            items: &[],
-            icon: 0,
-            edge: DockEdge::Bottom,
-            scale,
-            order: Order::Rgba,
-            form: FORM,
-        };
-        painter.draw(canvas.pixels, &scene, &colors.panel);
+        panel(painter, canvas, colors);
         let rim = scale.round().max(1.0);
         // From the side where the text begins, for something this wide.
         let from_side = |away: f32, wide: f32| {
@@ -337,6 +327,21 @@ impl AppMenu {
         }
         canvas.finish();
     }
+}
+
+/// The plate of a menu with its shadow, and nothing on it.
+pub fn panel(painter: &mut Painter, canvas: &mut Canvas<'_>, colors: &MenuColors) {
+    let scene = Scene {
+        size: (canvas.width, canvas.height),
+        plate: canvas.plate,
+        items: &[],
+        icon: 0,
+        edge: DockEdge::Bottom,
+        scale: canvas.scale,
+        order: Order::Rgba,
+        form: FORM,
+    };
+    painter.draw(canvas.pixels, &scene, &colors.panel);
 }
 
 /// About how wide a name will be, in logical pixels; rather more than less.
@@ -393,14 +398,14 @@ impl Canvas<'_> {
         }
     }
 
-    fn plate(&mut self, area: (f32, f32, f32, f32), radius: f32, color: Color) {
+    pub fn plate(&mut self, area: (f32, f32, f32, f32), radius: f32, color: Color) {
         let (x, y, width, height) = area;
         self.mix(area, color, |at_x, at_y| {
             covered(distance((at_x - x, at_y - y), (width, height), radius))
         });
     }
 
-    fn icon(&mut self, icon: &Picture, place: Place) {
+    pub fn icon(&mut self, icon: &Picture, place: Place) {
         let Area { y, height, .. } = self.plate;
         // Not into the shadow of a menu that was cut.
         if place.y >= y as f32 && place.y + place.side <= (y + height) as f32 {
@@ -431,8 +436,22 @@ impl Canvas<'_> {
         });
     }
 
+    /// Two lines across each other, this far from their middle to each side.
+    pub fn cross(&mut self, (x, y): (f32, f32), reach: f32, color: Color) {
+        let scale = self.scale;
+        let far = reach * scale;
+        let around = far + scale;
+        let area = (x - around, y - around, 2.0 * around, 2.0 * around);
+        self.mix(area, color, |at_x, at_y| {
+            let point = (at_x, at_y);
+            let down = to_line(point, (x - far, y - far), (x + far, y + far));
+            let up = to_line(point, (x - far, y + far), (x + far, y - far));
+            covered(0.7f32.mul_add(-scale, down.min(up)))
+        });
+    }
+
     /// Nothing of it comes nearer than `room` to a side.
-    fn text(&mut self, (x, y): (f32, f32), text: &Text, color: Color, room: usize) {
+    pub fn text(&mut self, (x, y): (f32, f32), text: &Text, color: Color, room: usize) {
         if text.width == 0 {
             return;
         }
@@ -467,7 +486,7 @@ impl Canvas<'_> {
         }
     }
 
-    fn finish(&mut self) {
+    pub fn finish(&mut self) {
         if self.order == Order::Bgra {
             for pixel in self.pixels.as_chunks_mut::<4>().0 {
                 pixel.swap(0, 2);

@@ -55,6 +55,20 @@ mod linux {
             None
         }
 
+        fn previews(&self, _: &str, _: Option<&str>) -> bool {
+            false
+        }
+
+        fn preview(
+            &mut self,
+            _: &Windows,
+            _: &Click,
+            _: &MenuPlace,
+            _: bool,
+        ) -> Option<MenuLayout> {
+            None
+        }
+
         fn fit(&mut self, _: u32) -> Option<MenuLayout> {
             None
         }
@@ -63,7 +77,7 @@ mod linux {
             false
         }
 
-        fn keeps(&mut self, _: &str, _: Option<&str>) -> Kept {
+        fn keeps(&mut self, _: &Windows, _: &str, _: Option<&str>) -> Kept {
             Kept::Same
         }
 

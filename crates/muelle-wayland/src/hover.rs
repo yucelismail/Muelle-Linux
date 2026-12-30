@@ -156,6 +156,11 @@ impl Hover {
         self.by.map(|_| self.cursor)
     }
 
+    /// The same with that pointer.
+    pub fn by(&self) -> Option<(u32, f32)> {
+        self.by.map(|pointer| (pointer, self.cursor))
+    }
+
     pub const fn is_inside(&self) -> bool {
         self.by.is_some()
     }
