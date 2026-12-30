@@ -557,7 +557,7 @@ fn part(of: f32) -> u8 {
 }
 
 /// The name in no more than this width: a longer one fades out.
-fn shortened(text: &Text, most: usize, scale: f32) -> Cow<'_, Text> {
+pub fn shortened(text: &Text, most: usize, scale: f32) -> Cow<'_, Text> {
     if text.width <= most {
         return Cow::Borrowed(text);
     }

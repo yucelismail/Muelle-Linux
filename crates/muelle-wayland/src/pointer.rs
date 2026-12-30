@@ -81,6 +81,12 @@ impl Pointers {
         Ok(())
     }
 
+    pub fn seat_of(&self, number: u32) -> Option<WlSeat> {
+        let mut known = self.known.iter();
+        let pointer = known.find(|pointer| pointer.number == number)?;
+        Some(pointer.seat.clone())
+    }
+
     /// What its left button is down on.
     pub fn on_left(&self, number: u32) -> Option<&Pressed> {
         let mut known = self.known.iter();
@@ -156,7 +162,13 @@ impl Shell {
     }
 
     fn on_menu(&mut self, event: &PointerEvent, number: u32) {
-        const LEFT: Option<Button> = Some(Button::Left);
+        match event.kind {
+            PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
+                self.menu_has(number, true);
+            }
+            PointerEventKind::Leave { .. } => self.menu_has(number, false),
+            _ => {}
+        }
         match event.kind {
             // Its place is not yet the pointer's in Hyprland.
             PointerEventKind::Enter { .. } if self.capabilities.lets_go() => {}
@@ -171,18 +183,16 @@ impl Shell {
             }
             PointerEventKind::Leave { .. } => self.menu_left(),
             PointerEventKind::Press { button, .. } => {
-                if Button::from_code(button) == LEFT {
-                    self.menu_pressed();
+                if let Some(button) = Button::from_code(button) {
+                    self.menu_pressed(button);
                 }
             }
             PointerEventKind::Release { button, serial, .. } => {
                 // It may have gone down on a dock.
                 self.button_up(number, button);
-                let known = &self.pointers.known;
-                let pointer = known.iter().find(|pointer| pointer.number == number);
-                let seat = pointer.map(|pointer| pointer.seat.clone());
-                if let Some(seat) = seat.filter(|_| Button::from_code(button) == LEFT) {
-                    self.menu_released(seat, event.position, serial);
+                let seat = self.pointers.seat_of(number);
+                if let Some((seat, button)) = seat.zip(Button::from_code(button)) {
+                    self.menu_released(seat, button, event.position, serial);
                 }
             }
         }
@@ -303,6 +313,7 @@ impl PointerHandler for Shell {
                     self.button_down(&event.surface, number, button);
                     let button = Button::from_code(button);
                     let key = self.key_at(&event.surface, event.position);
+                    self.rest_is_over(&event.surface, key.as_ref());
                     let still = self.closes_menu().then_some(event.position);
                     let counts = self.menu_lets(&event.surface, key.as_ref(), button);
                     let Some(button) = button else {

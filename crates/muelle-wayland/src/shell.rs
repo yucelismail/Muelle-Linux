@@ -71,6 +71,7 @@ use crate::{
     pixels::PixelFormat,
     pointer::Pointers,
     press::{Button, Click, Key, Targets},
+    preview::Resting,
     retry::Retry,
     ring::Ring,
     scale::{Fractional, Scale},
@@ -439,6 +440,8 @@ pub(crate) struct Dock {
     /// The menu of one of its icons is open. It stands still for that long:
     /// `Menu::pointers` has what it is not told.
     pub menu: bool,
+    /// The windows of an app are shown beside it, see `preview.rs`.
+    pub preview: bool,
     /// Such a menu has gone and still folds up.
     pub folds: bool,
     /// How deep the screen is where the dock hides, without what panels take;
@@ -548,7 +551,8 @@ impl Dock {
 
     /// Whether it is not to go because of a pointer.
     fn is_kept(&self) -> bool {
-        self.hover.is_inside() || self.menu || self.folds || self.drag.is_some()
+        let has_popup = self.menu || self.preview || self.folds;
+        self.hover.is_inside() || has_popup || self.drag.is_some()
     }
 
     /// A pointer has left it.
@@ -685,7 +689,8 @@ impl Dock {
 
     /// The label for what is on the surface.
     fn label(&self, version: u64, labels: &mut dyn Labels) -> Option<Shown> {
-        if !self.hide.is_out() || self.menu || self.folds || self.drag.is_some() {
+        let has_popup = self.menu || self.preview || self.folds;
+        if !self.hide.is_out() || has_popup || self.drag.is_some() {
             return None;
         }
         let corner = if self.apart {
@@ -819,6 +824,7 @@ pub struct Shell {
     pub(crate) menu: Option<Menu>,
     /// One that has gone and folds up, on the surface of its dock.
     pub(crate) fold: Option<Fold>,
+    pub(crate) resting: Resting,
     /// The row that was clicked, for `settle`.
     pub(crate) chosen: Option<(usize, Click)>,
     /// The last one, if the compositor closed it.
@@ -885,6 +891,7 @@ impl Shell {
         let mut shell = Self {
             menu: None,
             fold: None,
+            resting: Resting::default(),
             chosen: None,
             dismissed: None,
             xdg: Popups::bind(&globals, &qh),
@@ -1052,7 +1059,8 @@ impl Shell {
         let Some(index) = self.index_of(surface) else {
             return;
         };
-        if let Some(menu) = self.menu.as_mut().filter(|menu| menu.is_on(surface)) {
+        let menu = self.menu.as_mut().filter(|menu| !menu.hover);
+        if let Some(menu) = menu.filter(|menu| menu.is_on(surface)) {
             menu.keep(pointer, Some((entered, at)));
             return;
         }
@@ -1155,7 +1163,8 @@ impl Shell {
     pub(crate) fn pointer_left(&mut self, pointer: u32) {
         self.frames.begin();
         self.drag_lost(pointer, "the pointer has left");
-        if let Some(menu) = &mut self.menu {
+        self.menu_has(pointer, false);
+        if let Some(menu) = self.menu.as_mut().filter(|menu| !menu.hover) {
             menu.keep(pointer, None);
         }
         for dock in self.docks.iter_mut().filter(|dock| !dock.menu) {
@@ -1305,8 +1314,9 @@ impl Shell {
         }
     }
 
-    /// Wakes up for the next dock that comes or goes or gets no size, and for a
-    /// menu that folds up without being asked for frames.
+    /// Wakes up for the next dock that comes or goes or gets no size, for a menu
+    /// that folds up without being asked for frames, and for a pointer that
+    /// rests on an icon.
     fn wake_for_docks(&mut self) {
         let docks = self.docks.iter().flat_map(|dock| {
             let size = match dock.phase {
@@ -1316,7 +1326,7 @@ impl Shell {
             [dock.hide.next(), size].into_iter().flatten()
         });
         let fold = self.fold.as_ref().and_then(Fold::ends);
-        let next = docks.chain(fold).min();
+        let next = docks.chain(fold).chain(self.rest_ends()).min();
         if next == self.wake.as_ref().map(|&(at, _)| at) {
             return;
         }
@@ -1580,6 +1590,7 @@ impl Shell {
             behind: None,
             hide: Hide::new(placement.hide),
             menu: false,
+            preview: false,
             folds: false,
             depth: None,
             asked: true,
@@ -1934,6 +1945,8 @@ impl Shell {
         self.choose();
         self.settle_drags();
         for click in std::mem::take(&mut self.clicks) {
+            // It may have come for another pointer since the press.
+            self.rest_is_over(&click.surface, Some(&click.key));
             if self.menu.is_some()
                 && !self.menu_lets(&click.surface, Some(&click.key), Some(click.button))
             {
@@ -1958,6 +1971,7 @@ impl Shell {
         }
         // Before the docks are drawn: the one it was on may have to follow.
         self.check_menu();
+        self.follow_rest();
         self.draw_menu();
         self.draw_fold();
         for index in 0..self.docks.len() {

@@ -32,6 +32,8 @@ What works today:
   button for one more window;
 - a menu on the right button, with the windows of the app, a new window, "Keep in
   Dock" and "Quit";
+- the windows of an app beside its icon while the pointer rests there, for now by
+  their titles: a click on one switches to it, and its button closes it;
 - dragging, to move an app, to pin an open one, and to make a group by dropping
   one app on another; a click unfolds the group;
 - apps that are installed or removed come and go without a new start;

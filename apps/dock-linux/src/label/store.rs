@@ -168,6 +168,13 @@ impl Store {
         set.texts.get(name)?.as_ref()
     }
 
+    /// Whether there is an answer for this name: its picture, or that there is
+    /// none.
+    pub fn knows(&self, name: &str, scale: u32) -> bool {
+        let mut sets = self.sets.iter().filter(|set| set.scale == scale);
+        name.is_empty() || sets.any(|set| set.texts.contains_key(name))
+    }
+
     /// One at a time, first for the scale that was needed last; whoever calls `take_news` then calls this again.
     pub fn start_next(&mut self) {
         if self.failed || self.running.is_some() {

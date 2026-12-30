@@ -24,6 +24,7 @@ mod order;
 mod pixels;
 mod pointer;
 mod press;
+mod preview;
 mod retry;
 mod ring;
 mod scale;

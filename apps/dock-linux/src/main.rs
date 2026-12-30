@@ -40,6 +40,8 @@ mod picture;
 #[cfg(target_os = "linux")]
 mod plate;
 #[cfg(target_os = "linux")]
+mod previews;
+#[cfg(target_os = "linux")]
 mod proc;
 #[cfg(target_os = "linux")]
 mod tile;

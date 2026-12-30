@@ -17,7 +17,7 @@ use calloop::{
     signals::Signals,
     timer::{TimeoutAction, Timer},
 };
-use muelle_config::{Appearance, Config, DockPosition, Look};
+use muelle_config::{Appearance, Config, DockPosition, Look, WindowPreviews};
 use muelle_core::{frame::DockEdge, layout::Metrics, roster::is_group_id};
 use muelle_wayland::{
     Aim, Button, Canvas, Chosen, Click, DragCanvas, DragOver, Drags, Draw, Dropped, Hiding, Item,
@@ -48,6 +48,7 @@ use crate::{
     palette::{self, Color, Palette},
     picture::{Picture, Place, Target},
     plate::{self, Form, Painter, Scene},
+    previews::{self, Card, Hit},
     tile,
     worker::{self, News, Worker},
 };
@@ -146,6 +147,7 @@ fn show(event_loop: &mut EventLoop<'static, Shell>, signals: Signals) -> Result<
         peeks: RefCell::default(),
         landing: landing(&config),
         together: config.click_shows_windows,
+        previews: config.window_previews,
         starter,
     });
     show_icons(event_loop, pinged, Rc::clone(&live))?;
@@ -165,6 +167,7 @@ fn show(event_loop: &mut EventLoop<'static, Shell>, signals: Signals) -> Result<
         strings,
         open: None,
         seen: 0,
+        scale: 0,
         painter: Painter::default(),
     };
     let drags = ItemDrags {
@@ -285,6 +288,7 @@ struct Live {
     landing: Duration,
     /// A click minimizes all windows of an app: `click_shows_windows`.
     together: bool,
+    previews: WindowPreviews,
     starter: Starter,
 }
 
@@ -567,6 +571,29 @@ impl Live {
         Some(menu::rows(state, open.take(menu::WINDOWS).collect()))
     }
 
+    /// Whether so many windows are shown beside their icon.
+    fn has_previews(&self, windows: usize) -> bool {
+        windows
+            >= match self.previews {
+                WindowPreviews::Always => 1,
+                WindowPreviews::Multiple => 2,
+                WindowPreviews::Never => return false,
+            }
+    }
+
+    /// The windows of an app to choose from.
+    fn cards(&self, windows: &Windows, app: &str, output: Option<&str>) -> Vec<Card> {
+        let apps = self.apps.borrow();
+        let own = apps.main_windows_of(app, output);
+        let cards = own.into_iter().filter_map(|number| {
+            let window = windows.get(windows.numbered(number)?)?;
+            let title = label::name::title(&window.title, previews::TITLE);
+            let title = title.map_or_else(|| apps.name_of(app, output), |title| title.into());
+            Some(Card { number, title })
+        });
+        cards.collect()
+    }
+
     /// Does what a row of an app's menu is for, with the windows as they are now.
     fn choose(self: &Rc<Self>, windows: &Windows, action: &MenuAction, click: &Click) -> Chosen {
         let app = &*click.key;
@@ -581,13 +608,13 @@ impl Live {
             MenuAction::Member { app, .. } => {
                 return Chosen {
                     start: self.click(windows, &click.on(Arc::clone(app))),
-                    rearranged: false,
+                    ..Chosen::default()
                 };
             }
             MenuAction::Open | MenuAction::NewWindow => {
                 return Chosen {
                     start: self.start(windows, click, Instant::now()),
-                    rearranged: false,
+                    ..Chosen::default()
                 };
             }
             MenuAction::Quit => {
@@ -606,6 +633,7 @@ impl Live {
         Chosen {
             start: None,
             rearranged: self.follow(windows),
+            stays: false,
         }
     }
 
@@ -797,6 +825,7 @@ impl Labels for Names {
 enum Opened {
     Rows(AppMenu),
     Group(group::View),
+    Previews(previews::View),
 }
 
 /// The menus of the apps in the docks.
@@ -808,7 +837,21 @@ struct AppMenus {
     open: Option<Opened>,
     /// `Live::changes` when it was last compared with the apps.
     seen: u64,
+    /// Of the previews that are open, in 120ths.
+    scale: u32,
     painter: Painter,
+}
+
+fn menu_canvas(canvas: MenuCanvas<'_>) -> menu::Canvas<'_> {
+    menu::Canvas {
+        pixels: canvas.pixels,
+        width: canvas.width as usize,
+        height: canvas.height as usize,
+        plate: area(canvas.plate),
+        highlighted: canvas.highlighted,
+        scale: canvas.scale as f32 / 120.0,
+        order: order(canvas.order),
+    }
 }
 
 impl Menus for AppMenus {
@@ -859,10 +902,42 @@ impl Menus for AppMenus {
         Some(layout)
     }
 
+    fn previews(&self, key: &str, output: Option<&str>) -> bool {
+        let apps = self.live.apps.borrow();
+        self.live
+            .has_previews(apps.main_windows_of(key, output).len())
+    }
+
+    fn preview(
+        &mut self,
+        windows: &Windows,
+        click: &Click,
+        place: &MenuPlace,
+        again: bool,
+    ) -> Option<MenuLayout> {
+        let (key, output) = (&*click.key, click.output.as_deref());
+        let cards = self.live.cards(windows, key, output);
+        // The last one of several stays until the pointer has left.
+        if cards.is_empty() || !(again || self.live.has_previews(cards.len())) {
+            return None;
+        }
+        let icon = self.live.apps.borrow().icon_of(key).map(Arc::from);
+        let view = previews::View::new(cards, icon, place, again);
+        let mut store = self.live.store.borrow_mut();
+        store.need(place.scale);
+        store.set_titles(place.scale, view.titles());
+        store.start_next();
+        let layout = view.layout();
+        self.scale = place.scale;
+        self.open = Some(Opened::Previews(view));
+        Some(layout)
+    }
+
     fn fit(&mut self, height: u32) -> Option<MenuLayout> {
         self.open.as_mut().map(|open| match open {
             Opened::Rows(menu) => menu.fit(height),
             Opened::Group(view) => view.fit(height),
+            Opened::Previews(view) => view.fit(height),
         })
     }
 
@@ -870,7 +945,18 @@ impl Menus for AppMenus {
         is_group_id(key)
     }
 
-    fn keeps(&mut self, key: &str, output: Option<&str>) -> Kept {
+    fn keeps(&mut self, windows: &Windows, key: &str, output: Option<&str>) -> Kept {
+        if let Some(Opened::Previews(view)) = &mut self.open {
+            let cards = self.live.cards(windows, key, output);
+            let mut store = self.live.store.borrow_mut();
+            let scale = self.scale;
+            let kept = view.follow(cards, |title| store.knows(title, scale));
+            if kept != Kept::Same {
+                store.set_titles(scale, view.titles());
+                store.start_next();
+            }
+            return kept;
+        }
         let changes = self.live.changes.get();
         if !is_group_id(key) || std::mem::replace(&mut self.seen, changes) == changes {
             return Kept::Same;
@@ -887,7 +973,7 @@ impl Menus for AppMenus {
                     Kept::Gone
                 }
             }
-            None => Kept::Same,
+            Some(Opened::Previews(_)) | None => Kept::Same,
         }
     }
 
@@ -904,6 +990,20 @@ impl Menus for AppMenus {
         let scale = canvas.scale;
         let menu = match open {
             Opened::Rows(menu) => menu,
+            Opened::Previews(view) => {
+                let mut canvas = menu_canvas(canvas);
+                let side = (previews::ICON * canvas.scale).round() as usize;
+                let icon = view.icon.clone();
+                let icon = icon.and_then(|icon| gallery.nearest(&icon, side));
+                let corner = menu::corner(canvas.scale);
+                let text = |name: &str| store.text(name, scale);
+                let moves = view.draw(&mut self.painter, &mut canvas, &colors, text, icon);
+                return MenuDrawn {
+                    columns: None,
+                    blurred: look.glass.has_backdrop().then_some(corner),
+                    moves,
+                };
+            }
             Opened::Group(view) => {
                 let colors = group::Colors {
                     glass: Palette::new(look),
@@ -935,15 +1035,7 @@ impl Menus for AppMenus {
                 };
             }
         };
-        let mut canvas = menu::Canvas {
-            pixels: canvas.pixels,
-            width: canvas.width as usize,
-            height: canvas.height as usize,
-            plate: area(canvas.plate),
-            highlighted: canvas.highlighted,
-            scale: scale as f32 / 120.0,
-            order: order(canvas.order),
-        };
+        let mut canvas = menu_canvas(canvas);
         let side = (menu::ICON * canvas.scale).round() as usize;
         menu.draw(
             &mut self.painter,
@@ -962,10 +1054,31 @@ impl Menus for AppMenus {
     }
 
     fn choose(&mut self, windows: &Windows, row: usize, click: &Click) -> Chosen {
+        if let Some(Opened::Previews(view)) = &self.open {
+            return match view.hit(row, click.button == Button::Middle) {
+                Some(Hit::Activate(number)) => {
+                    if let Some(id) = windows.numbered(number) {
+                        windows.activate(id, &click.seat);
+                    }
+                    Chosen::default()
+                }
+                Some(Hit::Close(number)) => {
+                    if let Some(id) = windows.numbered(number) {
+                        windows.close(id);
+                    }
+                    // It may ask whether to save something, and stay.
+                    Chosen {
+                        stays: true,
+                        ..Chosen::default()
+                    }
+                }
+                None => Chosen::default(),
+            };
+        }
         let action = match &self.open {
             Some(Opened::Rows(menu)) => menu.rows.get(row).map(|row| row.action.clone()),
             Some(Opened::Group(view)) => view.action(row),
-            None => None,
+            Some(Opened::Previews(_)) | None => None,
         };
         action.map_or_else(Chosen::default, |action| {
             self.live.choose(windows, &action, click)
@@ -1498,6 +1611,7 @@ mod tests {
             peeks: RefCell::default(),
             landing: Duration::ZERO,
             together: true,
+            previews: WindowPreviews::Multiple,
             starter: Starter::default(),
             worker: RefCell::new(Worker::new(
                 BaseDirs::new(|_| None, None),
