@@ -28,6 +28,7 @@ mod ring;
 mod scale;
 mod shadow;
 mod shell;
+mod trigger;
 mod windows;
 
 pub use activation::WithToken;

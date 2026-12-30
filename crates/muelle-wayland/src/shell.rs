@@ -73,6 +73,7 @@ use crate::{
     retry::Retry,
     ring::Ring,
     scale::{Fractional, Scale},
+    trigger::{self, Trigger},
     windows::{News, Spot, WindowId, Windows},
 };
 
@@ -91,6 +92,8 @@ const KWIN_NAMESPACE: &str = "dock";
 const PROBE_NAMESPACE: &str = "muelle-probe";
 /// And for the one that is only a place, see `anchor`.
 const ANCHOR_NAMESPACE: &str = "muelle-anchor";
+/// And for the one at the edge of the screen, see `trigger`.
+const TRIGGER_NAMESPACE: &str = "muelle-edge";
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -399,6 +402,11 @@ pub(crate) struct Dock {
     probe: Option<LayerSurface>,
     /// Where the compositor needs it to find the icons.
     anchor: Option<Anchor>,
+    /// While it is away behind a panel.
+    trigger: Option<Trigger>,
+    /// The pointer that was last on such a surface, and where. A new one comes
+    /// under a pointer that has not moved: that did not ask for the dock again.
+    behind: Option<(u32, (f64, f64))>,
     pub placement: Placement,
     /// For which `Shell::arrangement` that is.
     pub arrangement: u64,
@@ -549,6 +557,13 @@ impl Dock {
         }
         if self.hover.along() != before {
             self.motion.came();
+        }
+    }
+
+    fn drop_trigger(&mut self) {
+        if self.trigger.take().is_some() {
+            // Nobody may tell when the pointer leaves it.
+            self.hide.nothing_behind();
         }
     }
 
@@ -1083,6 +1098,8 @@ impl Shell {
     pub(crate) fn point(&mut self, index: usize, pointer: u32, entered: bool, (x, y): (f64, f64)) {
         let filled = self.is_filled(index);
         let dock = &mut self.docks[index];
+        // It has moved from there.
+        dock.behind = dock.behind.filter(|&(other, _)| other != pointer);
         if dock.hide.is_away() {
             // While a button is down, places anywhere are told.
             let strip = dock.input();
@@ -1509,6 +1526,8 @@ impl Shell {
             name,
             probe: None,
             anchor: None,
+            trigger: None,
+            behind: None,
             hide: Hide::new(placement.hide),
             menu: false,
             folds: false,
@@ -1596,6 +1615,114 @@ impl Shell {
             dock.size,
             zone,
         ));
+    }
+
+    /// Whether a dock is away behind a panel, and may come.
+    fn wants_trigger(&self, index: usize) -> bool {
+        let dock = &self.docks[index];
+        dock.drawn.is_some()
+            && dock.hide.is_away()
+            && dock.edge_depth() == PANEL_DEPTH
+            && !self.is_filled(index)
+    }
+
+    /// Takes the trigger away as soon as it is no longer wanted, also while the
+    /// dock waits for an answer.
+    fn check_trigger(&mut self, index: usize) {
+        let wanted = self.wants_trigger(index);
+        let dock = &mut self.docks[index];
+        let on = dock.measured.as_ref().map(|(output, _)| output);
+        let stays = |trigger: &Trigger| wanted && on.is_some_and(|on| trigger.is_at(on));
+        if dock.trigger.as_ref().is_some_and(|trigger| !stays(trigger)) {
+            dock.drop_trigger();
+        }
+    }
+
+    /// Has the edge of the screen take the pointer for a dock that is away
+    /// behind a panel, and only as long as it is.
+    fn set_trigger(&mut self, index: usize) {
+        // The answer to a probe tells whether there still is a panel.
+        if self.docks[index].probe.is_some() || !self.wants_trigger(index) {
+            return;
+        }
+        let dock = &mut self.docks[index];
+        let edge = dock.placement.edge;
+        let wanted = dock.measured.as_ref().map(|(output, size)| {
+            let whole = |length: i32| length.max(0).cast_unsigned();
+            let (whole, _) = oriented(edge, whole(size.0), whole(size.1));
+            let bar = dock.geometry.bar(dock.size);
+            let (bar, _) = oriented(edge, bar.width, bar.height);
+            let size = trigger::size(edge, bar, whole, dock.room.span);
+            (output.clone(), size)
+        });
+        let fits = |trigger: &Trigger| {
+            let wanted = wanted.as_ref();
+            wanted.is_some_and(|(output, size)| trigger.fits(output, *size))
+        };
+        if dock.trigger.as_ref().is_some_and(fits) {
+            return;
+        }
+        dock.drop_trigger();
+        let Some((output, size)) = wanted else {
+            return;
+        };
+        let layer = self.layer_shell.create_layer_surface(
+            &self.qh,
+            self.compositor.create_surface(&self.qh),
+            Layer::Top,
+            Some(if self.windows.takes_icons() {
+                KWIN_NAMESPACE
+            } else {
+                TRIGGER_NAMESPACE
+            }),
+            Some(&output),
+        );
+        layer.set_anchor(anchor(edge));
+        self.docks[index].trigger = Some(Trigger::new(layer, output, size));
+    }
+
+    /// The dock with a trigger for which this holds.
+    fn triggered(&mut self, is: impl Fn(&Trigger) -> bool) -> Option<&mut Dock> {
+        self.docks
+            .iter_mut()
+            .find(|dock| dock.trigger.as_ref().is_some_and(&is))
+    }
+
+    /// Whether this surface is at the edge of the screen, and no dock.
+    pub(crate) fn is_trigger(&self, surface: &WlSurface) -> bool {
+        let mut triggers = self.docks.iter().filter_map(|dock| dock.trigger.as_ref());
+        triggers.any(|trigger| trigger.is_on(surface))
+    }
+
+    /// A pointer is at the edge of the screen, behind the panel.
+    pub(crate) fn behind_panel(
+        &mut self,
+        surface: &WlSurface,
+        pointer: u32,
+        entered: bool,
+        at: (f64, f64),
+    ) {
+        if let Some(dock) = self.triggered(|trigger| trigger.is_on(surface)) {
+            let Some(trigger) = &dock.trigger else {
+                return;
+            };
+            let (at, new) = (trigger.off_middle(at), trigger.is_new());
+            let still = dock.behind.replace((pointer, at)) == Some((pointer, at));
+            if !(entered && still && new) {
+                dock.hide.behind_panel(pointer, Instant::now());
+            }
+        }
+    }
+
+    /// It has left that, or pressed a button there.
+    pub(crate) fn not_behind_panel(&mut self, surface: &WlSurface, pointer: u32, pressed: bool) {
+        if let Some(dock) = self.triggered(|trigger| trigger.is_on(surface)) {
+            if pressed {
+                dock.hide.pressed_behind(pointer);
+            } else {
+                dock.behind = None;
+            }
+        }
     }
 
     /// Whether this dock needs the surface beside it: from when a pointer comes
@@ -1787,6 +1914,7 @@ impl Shell {
             if self.stopping {
                 return;
             }
+            self.check_trigger(index);
             // Whether the bar may now be in another place.
             let mut placed = false;
             let on = self.with_size(self.docks[index].outputs.first());
@@ -1867,6 +1995,7 @@ impl Shell {
             if !std::mem::replace(&mut dock.asked, away) && away {
                 self.probe(index);
             }
+            self.set_trigger(index);
         }
         // A pointer may be on another place of a dock that has just changed.
         let now = Instant::now();
@@ -2608,6 +2737,11 @@ impl LayerShellHandler for Shell {
         } else if let Some(anchor) = self.anchored(layer) {
             anchor.closed();
             self.icons_due = true;
+        } else if let Some(dock) = self.triggered(|trigger| trigger.is(layer)) {
+            dock.hide.nothing_behind();
+            if let Some(trigger) = &mut dock.trigger {
+                trigger.closed();
+            }
         } else if let Some(dock) = self.docks.iter_mut().find(|dock| {
             let beside = dock.beside.as_ref();
             beside.is_some_and(|beside| beside.is(layer))
@@ -2643,6 +2777,13 @@ impl LayerShellHandler for Shell {
             self.icons_due |= news;
             if news {
                 self.close_catching_menu();
+            }
+        } else if let Some(trigger) = (self.docks.iter_mut())
+            .filter_map(|dock| dock.trigger.as_mut())
+            .find(|trigger| trigger.is(layer))
+        {
+            if let Err(error) = trigger.configured(&self.shm) {
+                self.fail(Error::Draw(error));
             }
         } else if let Some(beside) = self.beside(|beside| beside.is(layer)) {
             // `settle` then puts the label on it.

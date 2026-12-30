@@ -17,6 +17,9 @@ const DELAY: Duration = Duration::from_millis(300);
 /// How long a new dock stays away at most while nobody can say whether a window
 /// is where it is.
 const DOUBT: Duration = Duration::from_millis(500);
+/// How long it stays, before `DELAY`, for a pointer that has to cross a panel
+/// to reach it.
+const CROSSING: Duration = Duration::from_millis(1200);
 
 /// A pointer at the edge under which the dock is hidden.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -27,6 +30,9 @@ pub(crate) struct Rest {
     /// When it has rested long enough. `None` once that has been answered: it
     /// has to leave and come again.
     due: Option<Instant>,
+    /// It is not on the dock's surface, but behind the panel, see `trigger`.
+    /// `at` then says nothing.
+    behind: bool,
 }
 
 #[derive(Debug)]
@@ -49,6 +55,9 @@ pub(crate) struct Hide {
     leaves: Option<Instant>,
     /// Until then it stays, though nothing keeps it.
     peeks: Option<Instant>,
+    /// That is for a pointer on its way across a panel, and over once it is on
+    /// the dock.
+    crossing: bool,
     /// The buttons that went down on the dock, each with its pointer.
     pressing: Vec<(u32, u32)>,
 }
@@ -69,6 +78,7 @@ impl Hide {
             resting: Vec::new(),
             leaves: None,
             peeks: None,
+            crossing: false,
             pressing: Vec::new(),
         }
     }
@@ -149,18 +159,48 @@ impl Hide {
     /// A pointer is where the hidden dock takes it. Moving along the edge does
     /// not start anew.
     pub fn at_edge(&mut self, pointer: u32, at: (f64, f64), now: Instant) {
+        self.rests(pointer, at, false, now);
+    }
+
+    /// The same for one at the edge of the screen, with a panel between it and
+    /// the dock.
+    pub fn behind_panel(&mut self, pointer: u32, now: Instant) {
+        self.rests(pointer, (0.0, 0.0), true, now);
+    }
+
+    fn rests(&mut self, pointer: u32, at: (f64, f64), behind: bool, now: Instant) {
         if let Some(rest) = self.resting.iter_mut().find(|rest| rest.pointer == pointer) {
-            rest.at = at;
+            (rest.at, rest.behind) = (at, behind);
             return;
         }
         // One that holds a button has not come to rest.
         let due = (!self.is_pressed()).then(|| now + DWELL);
-        self.resting.push(Rest { pointer, at, due });
+        self.resting.push(Rest {
+            pointer,
+            at,
+            due,
+            behind,
+        });
     }
 
     /// A pointer is on the surface, but not at the edge.
     pub fn off_edge(&mut self, pointer: u32) {
         self.resting.retain(|rest| rest.pointer != pointer);
+    }
+
+    /// A button went down there. It is not counted as `pressed`: nobody may
+    /// tell of its release once that surface is gone.
+    pub fn pressed_behind(&mut self, pointer: u32) {
+        for rest in &mut self.resting {
+            if rest.pointer == pointer {
+                rest.due = None;
+            }
+        }
+    }
+
+    /// The edge behind the panel no longer takes pointers.
+    pub fn nothing_behind(&mut self) {
+        self.resting.retain(|rest| !rest.behind);
     }
 
     pub const fn is_pressed(&self) -> bool {
@@ -207,7 +247,7 @@ impl Hide {
     fn come(&mut self) -> Option<Rest> {
         let rest = self.resting.last().copied();
         self.show();
-        rest.filter(|_| !self.is_pressed())
+        rest.filter(|rest| !rest.behind && !self.is_pressed())
     }
 
     /// Comes for a while, to show something. One that is there stays as it is,
@@ -218,6 +258,7 @@ impl Hide {
             return None;
         }
         self.peeks = Some(now + lasts);
+        self.crossing = false;
         self.come()
     }
 
@@ -230,6 +271,9 @@ impl Hide {
     /// Starts or ends the time after which it goes, but does not let it go.
     /// `kept`: a pointer is on the dock.
     pub fn watch(&mut self, now: Instant, kept: bool) {
+        if kept && std::mem::take(&mut self.crossing) {
+            self.peeks = None;
+        }
         if self.is_wanted() || self.goes() || kept || self.is_pressed() {
             self.leaves = None;
         } else {
@@ -240,7 +284,7 @@ impl Hide {
 
     /// The one place that lets it come and go. `kept` as for `watch`.
     /// `filled`: a window fills the screen, over which the dock does not come.
-    /// Returns the pointer for which it comes out now.
+    /// Returns the pointer for which it comes out now, if that is on it.
     pub fn decide(&mut self, now: Instant, kept: bool, filled: bool) -> Option<Rest> {
         if self.is_wanted() && self.goes() {
             // It comes to a pointer that may not move again.
@@ -265,6 +309,11 @@ impl Hide {
         }
         let rest = rested.filter(|_| !filled && !self.is_pressed())?;
         self.show();
+        if rest.behind {
+            self.peeks = Some(now + CROSSING);
+            self.crossing = true;
+            return None;
+        }
         Some(rest)
     }
 
@@ -423,6 +472,47 @@ mod tests {
             Some((1, (120.0, 119.0)))
         );
         assert!(!hide.goes() && hide.is_moving());
+    }
+
+    #[test]
+    fn it_waits_for_one_that_has_to_cross_a_panel() {
+        let now = Instant::now();
+        let mut hide = Hide::new(ALWAYS);
+        hide.behind_panel(1, now);
+        assert_eq!(hide.next(), Some(after(now, 180)));
+        // Nothing is on the dock yet.
+        assert_eq!(hide.decide(after(now, 180), false, false), None);
+        assert!(!hide.goes());
+        settle(&mut hide);
+        hide.watch(after(now, 200), false);
+        hide.decide(after(now, 480), false, false);
+        assert!(hide.is_out());
+        // It got there: from then on all is as always.
+        hide.decide(after(now, 500), true, false);
+        hide.decide(after(now, 600), false, false);
+        assert_eq!(hide.next(), Some(after(now, 900)));
+        hide.decide(after(now, 900), false, false);
+        assert!(hide.goes());
+        // This one does not come.
+        settle(&mut hide);
+        hide.behind_panel(1, after(now, 6000));
+        hide.decide(after(now, 6180), false, false);
+        hide.watch(after(now, 6180), false);
+        assert_eq!(hide.next(), Some(after(now, 7680)));
+        hide.decide(after(now, 7680), false, false);
+        assert!(hide.goes());
+        // One that presses there asks for nothing, and leaves nothing behind.
+        settle(&mut hide);
+        hide.behind_panel(1, after(now, 7800));
+        hide.pressed_behind(1);
+        hide.decide(after(now, 7990), false, false);
+        assert!(hide.goes() && !hide.is_pressed());
+        hide.nothing_behind();
+        // Nor does the dock come over a window that fills the screen.
+        settle(&mut hide);
+        hide.behind_panel(1, after(now, 8000));
+        hide.decide(after(now, 9000), false, true);
+        assert!(hide.goes());
     }
 
     #[test]
