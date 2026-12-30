@@ -75,6 +75,7 @@ fn open(apps: &mut Apps, windows: &[&str]) -> bool {
 fn window(number: u64, app_id: &str, pid: Option<u32>) -> Open<'_> {
     Open {
         number,
+        parent: None,
         app_id,
         pid,
         here: true,
@@ -95,14 +96,13 @@ fn shown_on(apps: &Apps, output: Option<&str>) -> String {
         let (text, running) = match slot {
             Slot::Separator(_) => ("|", false),
             Slot::Box { running, .. } => ("g", *running),
-            Slot::App {
-                id, icon, running, ..
-            } => {
-                // A click finds what the dot is for.
-                assert_eq!(apps.windows_of(id, output).next().is_some(), *running);
+            Slot::App { id, icon, dots, .. } => {
+                // A click finds what the dots are for.
+                let running = *dots > 0;
+                assert_eq!(apps.windows_of(id, output).next().is_some(), running);
                 let icon = icon.as_deref().unwrap_or("?");
                 let letter = icon.strip_prefix("icon-");
-                (letter.unwrap_or("?"), *running)
+                (letter.unwrap_or("?"), running)
             }
         };
         shown.push_str(text);
@@ -150,7 +150,7 @@ fn open_apps_follow_the_pinned_ones_and_closed_ones_come_last() {
     let mut apps = apps("AB", "");
     assert!(open(&mut apps, &["C", "A", "C", "D"]));
     assert_eq!(shown(&apps), "A.B|C.D.");
-    assert!(!open(&mut apps, &["C", "A", "D"]), "one window less");
+    assert!(open(&mut apps, &["C", "A", "D"]), "one dot less");
     assert!(open(&mut apps, &["A", "D"]));
     assert_eq!(shown(&apps), "A.B|D.|C");
     assert!(open(&mut apps, &["D", "C"]));
@@ -627,10 +627,12 @@ fn a_window_that_no_dock_shows_changes_nothing_when_it_moves() {
         dock_apps: DockApps::Display,
         ..config("A", "")
     });
-    // On another desktop, and one of an app that is on every output anyway.
+    // On another desktop, and one of an app that has all its dots anyway.
     let at = |output| {
         [
             ("C", false, output),
+            ("D", true, &[][..]),
+            ("D", true, &[][..]),
             ("D", true, &[][..]),
             ("D", true, output),
         ]
@@ -1178,4 +1180,45 @@ fn an_app_that_has_left_its_group_meanwhile_stays() {
     take_out(&mut apps, "C", Aim::home(3));
     take_out(&mut apps, "nothing", Aim::home(0));
     assert_eq!(apps.lists(), before);
+}
+
+#[test]
+fn an_app_has_a_dot_for_each_window_but_no_more_than_three() {
+    let mut apps = apps("AB", "");
+    let app_id = |apps: &Apps, id: &str| {
+        let slot = apps.list(None).iter().find(|slot| slot.id() == Some(id));
+        match slot {
+            Some(Slot::App { dots, .. }) => *dots,
+            _ => panic!("{id} is not there"),
+        }
+    };
+    let ids: Vec<String> = apps
+        .list(None)
+        .iter()
+        .filter_map(|slot| slot.id().map(str::to_owned))
+        .collect();
+    // The app IDs of the first one.
+    let first = ids[0]
+        .strip_suffix(".desktop")
+        .unwrap_or(&ids[0])
+        .to_owned();
+    let dots = |apps: &mut Apps, parents: &[Option<u64>]| {
+        let windows = parents.iter().zip(1..).map(|(&parent, number)| Open {
+            parent,
+            ..window(number, &first, None)
+        });
+        let changed = apps.follow(windows);
+        (app_id(apps, &ids[0]), changed)
+    };
+    assert_eq!(dots(&mut apps, &[]), (0, false));
+    assert_eq!(dots(&mut apps, &[None]), (1, true));
+    // A dialog is part of its window.
+    assert_eq!(dots(&mut apps, &[None, Some(1)]), (1, false));
+    assert_eq!(dots(&mut apps, &[None, Some(1), None]), (2, true));
+    assert_eq!(dots(&mut apps, &[None; 3]), (3, true));
+    // No dock is drawn again for what it does not show.
+    assert_eq!(dots(&mut apps, &[None; 4]), (3, false));
+    // The window of a dialog may be nowhere, or the two each other's.
+    assert_eq!(dots(&mut apps, &[Some(9)]), (1, true));
+    assert_eq!(dots(&mut apps, &[Some(2), Some(1)]), (1, false));
 }

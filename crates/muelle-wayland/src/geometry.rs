@@ -455,7 +455,7 @@ mod tests {
     fn placement(edge: DockEdge, icons: usize) -> Placement {
         Placement {
             edge,
-            items: vec![Item::Icon { running: false }; icons],
+            items: vec![Item::Icon { dots: 0 }; icons],
             keys: Vec::new(),
             metrics: Metrics::DEFAULT,
             max_scale: 77.0 / 48.0,

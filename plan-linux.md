@@ -4,7 +4,7 @@
 |---|---|
 | **Document** | Plan for porting Muelle (the macOS-style dock and menu bar) to Linux |
 | **Owner** | Ismail |
-| **Plan version** | **0.3.18**, 2026-12-30 (section 0.2) |
+| **Plan version** | **0.3.19**, 2026-12-30 (section 0.2) |
 | **First written** | 2026-12-15 |
 | **Base version** | Written for Muelle 0.1.40 (Windows, commit `26c90aa`); features reviewed up to 0.1.50 and its unreleased changes on 2026-12-24 (section 9.1) |
 | **Status** | In use. Phases 0 to 2 are done, Phase 3 is in progress. What is decided is in section 0.1, what is built in section 20 |
@@ -84,6 +84,7 @@ One pull request raises it once, by its largest change, and adds a line here:
 | 0.3.16 | 2026-12-30 | What the documents said about menus, dragging, groups and displays is as it is built; the measurements before the end of Phase 3, and the review of its code (section 20) |
 | 0.3.17 | 2026-12-30 | Muelle 0.1.56 is taken in; the menus of the Linux dock are also in Italian |
 | 0.3.18 | 2026-12-30 | A hidden dock behind a panel also comes for a pointer at the very edge of the screen |
+| 0.3.19 | 2026-12-30 | An app has a dot for each of its windows, up to three; Windows has one for all |
 | 0.3.2 | 2026-12-25 | A click starts an app; apps start as systemd services, not scopes |
 | 0.3.1 | 2026-12-24 | In KDE a window is minimized into its icon in the dock |
 | 0.3.0 | 2026-12-24 | Phase 2 done and Phase 3 in progress; a GNOME extension accepted (D-19); D-20; the files as they are now (section 8); features of Muelle up to 0.1.50 and after; version numbers for the plan |
@@ -1849,6 +1850,7 @@ Not tried: Hyprland, a real Plasma session, and two outputs in KWin.
 Open apps have a place and a dot, and closed ones stay as the last used. The order and the separators are those of Windows (`current_entries`), with `show_indicators`, `show_recents` and `separate_pinned`. `apps/dock-linux/src/apps.rs` makes one list out of `Roster`, the installed apps and the windows; layout, drawing and labels all follow it.
 
 - **Which app:** `AppMatcher`, by app ID or the class of an X11 window. All installed apps are read on a thread that then ends, and again when they change (see below); until then the dock has only what is pinned and what the settings list as used last, and the first frame does not wait. A window of no app has the icon `application-x-executable` and its app ID for a name (D-16), and is not remembered once it closes. Neither is one whose entry says `NoDisplay`, or whose program is gone.
+- **Dots (2026-12-30):** one for each window of the app that counts in this dock, up to three, in a row at the screen's edge. On Windows there is one for all: there the previews show how many there are, and the Linux dock has none yet. A dialog is part of its window. A group keeps one dot, which says that something in it is open. A fourth window has no dock drawn again.
 - **A new list:** `Shell::rearrange` asks for the placement of each dock again. No dock is drawn between the new list and the layout for it. A pointer that rests on the dock keeps its place on the screen while the bar changes around its middle. Between the request for a new size and its first picture, places of the pointer do not count: they may be for either size. One that came meanwhile counts once the picture is there.
 - **Pictures** are kept by the name of the icon, and labels by their text, instead of by number: only what is new is drawn, once and in the size of the new list, and what is gone is dropped. A name that cannot be drawn no longer ends the others; only a missing font or fontconfig does (D-20).
 - **Memory:** a second after the last picture or the last change of the list the dock lets go of sizes and scales it no longer shows, and calls `malloc_trim` (§5.6). Without it glibc kept about twice as much after apps had come and gone.

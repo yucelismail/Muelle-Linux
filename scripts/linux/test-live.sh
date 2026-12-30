@@ -25,7 +25,7 @@ start_dock "$(pins red yellow)"
 shows "red. yellow | blue."
 grep -q '^.*installed apps: ' "$LOG" || fail "the apps were not read"
 
-begin "one more window of an open app changes nothing"
+begin "an app has a dot for each of its windows, up to three"
 quiet_for 0.6
 before=$(drawn)
 of_blue() { # how many windows
@@ -33,14 +33,27 @@ of_blue() { # how many windows
 }
 tell "open blue"
 eventually of_blue 2 || fail "there is no second window"
+shows "red. yellow | blue.."
+tell "open blue"
+eventually of_blue 3 || fail "there is no third window"
+shows "red. yellow | blue..."
+expect $((before + 2)) drawn
+tell "open blue"
+eventually of_blue 4 || fail "there is no fourth window"
 sleep 0.5
-shows "red. yellow | blue."
-# Of a program with two windows one may go.
+shows "red. yellow | blue..."
+expect $((before + 2)) drawn
+# Of a program with several windows one may go.
 tell "close blue"
-eventually of_blue 1 || fail "the second window stays"
+eventually of_blue 3 || fail "the fourth window stays"
 sleep 0.5
+shows "red. yellow | blue..."
+expect $((before + 2)) drawn
+tell "close blue" "close blue"
+eventually of_blue 1 || fail "the others stay"
 shows "red. yellow | blue."
-[[ $(drawn) == "$before" ]] || fail "$(($(drawn) - before)) drawings"
+quiet_for 0.6
+before=$(drawn)
 
 begin "a pinned app gets its dot, and only that is new"
 tell "open yellow"

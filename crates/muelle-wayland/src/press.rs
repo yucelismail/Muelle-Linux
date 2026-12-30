@@ -174,7 +174,7 @@ mod tests {
     /// Three icons of 48 px and a separator before the last. The bar is 66
     /// thick and 8 from the edge.
     fn targets(edge: DockEdge) -> Targets {
-        let icon = Item::Icon { running: false };
+        let icon = Item::Icon { dots: 0 };
         let key = |name: &str| Some(Key::from(name));
         let placement = Placement {
             edge,

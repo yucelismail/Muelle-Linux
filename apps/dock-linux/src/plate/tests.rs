@@ -81,7 +81,7 @@ impl Dock {
             };
             match slot.kind {
                 Separator => Some(Item::Separator(self::rect(area))),
-                Icon => (index != 2).then_some(Item::Running(self::rect(area))),
+                Icon => (index != 2).then_some(Item::Running(self::rect(area), 1)),
             }
         });
         Self {
@@ -139,7 +139,7 @@ impl Dock {
             if slot.kind == Separator {
                 items.push(Item::Separator(rect));
             } else {
-                items.push(Item::Running(rect));
+                items.push(Item::Running(rect, 1));
                 icons.push(Place {
                     x: rect.x,
                     y: rect.y,
@@ -448,7 +448,7 @@ fn a_plate_without_room_is_still_drawn() {
             let dock = Dock {
                 size,
                 plate,
-                items: vec![Item::Running(rect(plate)), Item::Separator(rect(plate))],
+                items: vec![Item::Running(rect(plate), 1), Item::Separator(rect(plate))],
                 icons: Vec::new(),
                 edge,
                 scale: 1.0,
@@ -481,13 +481,13 @@ fn dividers_and_dots_move_by_less_than_a_pixel() {
     };
     let (line, dot) = (
         sum(Item::Separator(at(150.0, 1.0))),
-        sum(Item::Running(at(150.0, 48.0))),
+        sum(Item::Running(at(150.0, 48.0), 1)),
     );
     assert!(line > 0.0 && dot > 0.0);
     for by in [0.2, 0.5, 0.7] {
         let moved = sum(Item::Separator(at(150.0 + by, 1.0)));
         assert!((moved / line - 1.0).abs() < 0.03, "{by}: {moved} {line}");
-        let moved = sum(Item::Running(at(150.0 + by, 48.0)));
+        let moved = sum(Item::Running(at(150.0 + by, 48.0), 1));
         assert!((moved / dot - 1.0).abs() < 0.1, "{by}: {moved} {dot}");
     }
 }
@@ -511,7 +511,7 @@ fn dots_are_whole_at_rest_and_do_not_jump() {
                 width: icon as f32 + by,
                 height: 38.0,
             };
-            plate.drawn_area(Item::Running(area)).x
+            plate.drawn_area(Item::Running(area, 1)).x
         };
         assert_eq!(place(0.0), (150 + icon / 2 - 2) as f32);
         assert!((place(0.01) - place(0.0)).abs() < 0.01, "{icon}");
@@ -658,5 +658,55 @@ fn time_of_a_wide_plate() {
                 dock.size, times[50]
             );
         }
+    }
+}
+
+#[test]
+fn the_dots_of_an_icon_are_in_a_row_around_its_middle() {
+    for (edge, dots) in [DockEdge::Bottom, DockEdge::Left, DockEdge::Right]
+        .into_iter()
+        .flat_map(|edge| (1..=3).map(move |dots| (edge, dots)))
+    {
+        let palette = palette((Material::LiquidGlass, true), Glass::Blurred);
+        let dock = Dock::bare(edge, 1.0, 300, 66);
+        let scene = dock.scene();
+        let masks = Masks::new(Masks::shape(Form::BAR, 300, 66, 1.0));
+        let plate = Plate::new(&masks, &scene, &palette);
+        let bar = scene.plate;
+        let icon = Rect {
+            x: bar.x as f32 + if edge.is_vertical() { 9.0 } else { 100.0 },
+            y: bar.y as f32 + if edge.is_vertical() { 100.0 } else { 9.0 },
+            width: 48.0,
+            height: 48.0,
+        };
+        let item = Item::Running(icon, dots);
+        let row = plate.drawn_area(item);
+        let (start, length, across, middle) = if edge.is_vertical() {
+            (row.y, row.height, row.x + 2.0, icon.y + 24.0)
+        } else {
+            (row.x, row.width, row.y + 2.0, icon.x + 24.0)
+        };
+        assert!(
+            (start + length / 2.0 - middle).abs() <= 0.5,
+            "{edge:?} {dots}"
+        );
+        // Along the row through the middles.
+        let lit = |at: usize| {
+            let (x, y) = if edge.is_vertical() {
+                (across as usize, at)
+            } else {
+                (at, across as usize)
+            };
+            let with = plate.color(x, y, Some((item, row)));
+            let without = plate.color(x, y, None);
+            with.iter()
+                .zip(without)
+                .any(|(with, without)| (with - without).abs() > 0.2)
+        };
+        let line: Vec<bool> = (start as usize - 5..(start + length) as usize + 5)
+            .map(lit)
+            .collect();
+        let starts = line.windows(2).filter(|pair| !pair[0] && pair[1]).count();
+        assert_eq!(starts, usize::from(dots), "{edge:?}");
     }
 }

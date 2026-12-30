@@ -25,6 +25,11 @@ KWIN_BUS=1 KWIN_SCALE=${2:-1}
 # shellcheck source=scripts/linux/live.sh
 source "$(dirname "${BASH_SOURCE[0]}")/live.sh"
 
+# How many dots an app has is not what this is about.
+with_all_dots=$(declare -f dock)
+eval "${with_all_dots/dock/dotted}"
+dock() { dotted | tr -s .; }
+
 # Places on the output, in logical pixels: red and yellow are the only icons,
 # or blue comes after them and a line. These two are then 36 further to the
 # left, for which X is set.
