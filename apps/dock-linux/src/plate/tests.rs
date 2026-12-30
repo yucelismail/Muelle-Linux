@@ -13,7 +13,7 @@ use muelle_core::{
 
 use super::*;
 use crate::{
-    palette::PAIRS,
+    palette::{PAIRS, rgba},
     picture::{Picture, Place, Target},
 };
 
@@ -736,5 +736,79 @@ fn in_a_crowded_dock_dots_stay_with_their_icon() {
             expected,
             "{side}"
         );
+    }
+}
+
+#[test]
+fn a_ring_stays_on_the_plate_and_leaves_dots_apart() {
+    let mut palette = palette((Material::Standard, true), Glass::Solid);
+    let dock = Dock::bare(DockEdge::Bottom, 1.0, 300, 66);
+    let scene = dock.scene();
+    let masks = Masks::new(Masks::shape(Form::BAR, 300, 66, 1.0));
+    let bar = scene.plate;
+    let icon = Rect {
+        x: bar.x as f32 + 100.0,
+        y: bar.y as f32 + 9.0,
+        width: 48.0,
+        height: 48.0,
+    };
+    let items = [Item::Running(icon, 2)];
+    let scene = Scene {
+        items: &items,
+        ..scene
+    };
+    let mut draw = |ring| {
+        palette.ring = ring;
+        let mut pixels = vec![0; scene.size.0 * scene.size.1 * 4];
+        Plate::new(&masks, &scene, &palette).draw(&mut pixels);
+        pixels
+    };
+    let (without, with) = (draw(rgba(0, 0, 0, 0)), draw(rgba(0, 0, 0, 130)));
+    let row = Plate::new(&masks, &scene, &palette).drawn_area(items[0]);
+    let changed: Vec<(usize, usize)> = (0..scene.size.0 * scene.size.1)
+        .filter(|at| without[at * 4..][..4] != with[at * 4..][..4])
+        .map(|at| (at % scene.size.0, at / scene.size.0))
+        .collect();
+    let (left, top) = (row.x as usize, row.y as usize);
+    assert!(changed.contains(&(left - 1, top + 2)));
+    assert!(changed.iter().all(|&(x, y)| {
+        (left - 1..=left + row.width as usize).contains(&x) && (top - 1..=top + 4).contains(&y)
+    }));
+    // The dots are 4 wide and 3 apart.
+    assert!(!changed.iter().any(|&(x, _)| x == left + 5));
+}
+
+#[test]
+fn a_ring_at_the_end_of_a_crowded_bar_is_cut() {
+    for edge in EDGES {
+        let mut palette = palette((Material::Standard, true), Glass::Solid);
+        palette.ring = rgba(0, 0, 0, 130);
+        let dock = Dock::bare(edge, 1.5, 300, 20);
+        let scene = dock.scene();
+        let masks = Masks::new(Masks::shape(Form::BAR, 300, 20, 1.5));
+        let bar = scene.plate;
+        // The dots begin and end where the bar does.
+        let (first, last) = if edge.is_vertical() {
+            ((0, 0), (0, bar.height - 18))
+        } else {
+            ((0, 0), (bar.width - 18, 0))
+        };
+        let items = [first, last].map(|(x, y)| {
+            let icon = Rect {
+                x: (bar.x + x) as f32,
+                y: (bar.y + y) as f32,
+                width: 17.0,
+                height: 17.0,
+            };
+            Item::Running(icon, 2)
+        });
+        let scene = Scene {
+            items: &items,
+            ..scene
+        };
+        let plate = Plate::new(&masks, &scene, &palette);
+        assert!(items.iter().all(|&item| plate.drawn_area(item).width > 0.0));
+        let mut pixels = vec![0; scene.size.0 * scene.size.1 * 4];
+        plate.draw(&mut pixels);
     }
 }

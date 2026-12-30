@@ -424,6 +424,7 @@ struct Plate<'a> {
     shadow: Light,
     separator: Light,
     dot: Light,
+    ring: Light,
     drop: usize,
 }
 
@@ -484,6 +485,7 @@ impl<'a> Plate<'a> {
             shadow: light(palette.shadow),
             separator: light(palette.separator),
             dot: light(palette.indicator),
+            ring: light(palette.ring),
             drop: (scene.form.drop * scene.scale).round() as usize,
         }
     }
@@ -508,8 +510,16 @@ impl<'a> Plate<'a> {
         }
         for &item in self.scene.items {
             let area = self.drawn_area(item);
-            for y in pixels_of(area.y, area.height, rows) {
-                for x in pixels_of(area.x, area.width, columns) {
+            // The ring is around that. In a crowded dock it is cut where the
+            // plate ends.
+            let more = match item {
+                Item::Running(..) if self.ring[3] > 0.0 && area.width > 0.0 => self.ring_width(),
+                _ => 0.0,
+            };
+            let down = pixels_of(area.y - more, area.height + 2.0 * more, rows);
+            let across = pixels_of(area.x - more, area.width + 2.0 * more, columns);
+            for y in down.start.max(plate.y)..down.end.min(plate.y + plate.height) {
+                for x in across.start.max(plate.x)..across.end.min(plate.x + plate.width) {
                     let color = self.color(x, y, Some((item, area)));
                     pixels[(y * columns + x) * 4..][..4]
                         .copy_from_slice(&bytes(color, self.scene.order));
@@ -677,6 +687,8 @@ impl<'a> Plate<'a> {
                 };
                 let (x, y) = (from(x, row.x, row.width), from(y, row.y, row.height));
                 let distance = x.hypot(y) - radius;
+                let ring = covered(distance - self.ring_width());
+                color = over(dimmed(self.ring, ring), color);
                 color = over(dimmed(self.dot, covered(distance)), color);
             }
             None => {}
@@ -695,6 +707,11 @@ impl<'a> Plate<'a> {
         let (from, to) = (RIM_PLACES[index - 1], RIM_PLACES[index]);
         let (first, second) = (self.rim[index - 1], self.rim[index]);
         [first + (second - first) * (at - from) / (to - from); 4]
+    }
+
+    /// Around a dot: less than there is between it and the end of the plate.
+    fn ring_width(&self) -> f32 {
+        self.scene.scale.round().max(1.0)
     }
 
     /// Between two dots of an icon.

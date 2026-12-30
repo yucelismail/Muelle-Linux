@@ -45,7 +45,7 @@ use crate::{
     launch::{Launches, Starter},
     log, memory,
     menu::{self, AppMenu, MenuAction, Row, Strings},
-    palette::{self, Palette},
+    palette::{self, Color, Palette},
     picture::{Picture, Place, Target},
     plate::{self, Form, Painter, Scene},
     tile,
@@ -999,7 +999,7 @@ struct Desktop {
     high_contrast: Cell<bool>,
     /// Whether the compositor could blur at the last drawing.
     blur: Cell<bool>,
-    /// Only menus have it.
+    /// Menus have it, and the dots of open apps.
     accent: Cell<Option<[u8; 3]>>,
 }
 
@@ -1013,16 +1013,21 @@ impl Desktop {
         )
     }
 
+    fn dot(&self, appearance: Appearance) -> (Color, Color) {
+        let light = self.look(appearance).light;
+        palette::dot(light, self.high_contrast.get(), self.accent.get())
+    }
+
     /// Takes the desktop's theme. Returns whether the dock now looks
     /// different.
     #[cfg(feature = "dbus")]
     fn take(&self, theme: &muelle_desktop::Theme, appearance: Appearance) -> bool {
-        let before = self.look(appearance);
+        let before = (self.look(appearance), self.dot(appearance));
         self.light.set(theme.light);
         self.high_contrast.set(theme.high_contrast);
         let part = |part: f64| (part * 255.0).round() as u8;
         self.accent.set(theme.accent.map(|color| color.map(part)));
-        before != self.look(appearance)
+        before != (self.look(appearance), self.dot(appearance))
     }
 }
 
@@ -1114,7 +1119,13 @@ fn drawing(appearance: Appearance, desktop: Rc<Desktop>, live: Rc<Live>) -> Draw
             order: order(canvas.order),
             form: Form::BAR,
         };
-        painter.draw(canvas.pixels, &scene, &Palette::new(look));
+        let (indicator, ring) = desktop.dot(appearance);
+        let palette = Palette {
+            indicator,
+            ring,
+            ..Palette::new(look)
+        };
+        painter.draw(canvas.pixels, &scene, &palette);
         let mut target = Target {
             pixels: canvas.pixels,
             width: scene.size.0,
@@ -1445,9 +1456,11 @@ mod tests {
         let mut accent = theme(true, false);
         accent.accent = Some([1.0, 0.0, 0.0]);
         accent.icon_theme = "breeze".to_owned();
+        // The dots have it.
+        assert!(desktop.take(&accent, auto));
         assert!(!desktop.take(&accent, auto));
-        // Without blur it is opaque in any case.
-        assert!(!desktop.take(&theme(true, true), auto));
+        // Without blur the glass is opaque in any case, but the dots change.
+        assert!(desktop.take(&theme(true, true), auto));
         desktop.blur.set(true);
         assert!(!desktop.look(auto).glass.has_backdrop());
         assert!(desktop.take(&theme(true, false), auto));
