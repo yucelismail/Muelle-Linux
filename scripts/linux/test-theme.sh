@@ -111,15 +111,16 @@ expect "$FREE" free_area "$FIRST"
 sleep 0.3
 expect $((before + 2)) redrawn
 
-begin "what the dock does not draw yet: read, no drawing"
+begin "another accent color, that of the dots: one drawing; other icons: read, none"
 before=$(themes) drawn=$(redrawn)
 portal set org.freedesktop.appearance accent-color ddd 1 0 0 >/dev/null
 expect $((before + 1)) themes
+expect $((drawn + 1)) redrawn
 portal set org.kde.kdeglobals.Icons Theme s breeze >/dev/null
 expect $((before + 2)) themes
 grep -q "light, accent 1.00 0.00 0.00, contrast normal, icons breeze" "$LOG" || fail "not in the log"
 sleep 0.3
-expect "$drawn" redrawn
+expect $((drawn + 1)) redrawn
 
 begin "at rest for $IDLE s with a portal: no CPU time and no wake-ups"
 expect async-io,muelle-dbus,muelle-linux,muelle-log threads
