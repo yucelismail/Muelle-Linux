@@ -68,6 +68,17 @@ impl Trigger {
             .is_some_and(|layer| layer.wl_surface() == surface)
     }
 
+    /// Where that is along the edge, from the middle: another one may have
+    /// another length.
+    pub fn off_middle(&self, (x, y): (f64, f64)) -> (f64, f64) {
+        let middle = |length: u32| f64::from(length) / 2.0;
+        (x - middle(self.size.0), y - middle(self.size.1))
+    }
+
+    pub fn is_at(&self, output: &WlOutput) -> bool {
+        self.output == *output
+    }
+
     pub fn fits(&self, output: &WlOutput, size: (u32, u32)) -> bool {
         self.output == *output && self.size == size
     }
@@ -79,6 +90,7 @@ impl Trigger {
 
     pub fn closed(&mut self) {
         self.layer = None;
+        self.buffer = None;
     }
 
     /// The compositor lets it show something. Only what is shown takes the

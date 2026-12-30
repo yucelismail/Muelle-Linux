@@ -208,11 +208,14 @@ impl Shell {
                 self.behind_panel(&event.surface, number, false, event.position);
             }
             PointerEventKind::Leave { .. } => {
-                self.not_behind_panel(&event.surface, number, None);
+                self.not_behind_panel(&event.surface, number, false);
                 self.pointer_left(number);
             }
-            PointerEventKind::Press { button, .. } => {
-                self.not_behind_panel(&event.surface, number, Some(button));
+            PointerEventKind::Press { .. } => {
+                self.not_behind_panel(&event.surface, number, true);
+                if self.closes_menu() {
+                    self.fold_menu("a click outside");
+                }
             }
             PointerEventKind::Release { button, .. } => self.button_up(number, button),
             PointerEventKind::Axis { .. } => {}

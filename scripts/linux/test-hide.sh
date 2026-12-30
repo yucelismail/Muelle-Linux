@@ -12,7 +12,7 @@
 #                                              # and where it believes the icons
 #                                              # to be
 #
-# The parts are bottom, left, right, smart, peek and panel (KWin), and
+# The parts are bottom, left, right, smart, opposite, peek and panel (KWin), and
 # cases and lasts (Sway);
 # without one all are run. They may run at the same time.
 #
@@ -22,7 +22,7 @@
 set -euo pipefail
 
 TIMES=${TIMES:-15} PART=${2:-all}
-[[ $PART =~ ^(all|bottom|left|right|smart|peek|panel|cases|lasts)$ ]] || {
+[[ $PART =~ ^(all|bottom|left|right|smart|opposite|peek|panel|cases|lasts)$ ]] || {
   echo "unknown part $PART" >&2
   exit 2
 }
@@ -73,10 +73,10 @@ print(round(out) if sys.argv[2] else last)
 PY
 }
 # Another dock stands for a panel.
-panel() {
+panel() { # its edge
   mkdir -p "$WORK/panel/muelle"
   rm -f "$WORK/panel/muelle/muelle.log"
-  printf '%s\n' '{"pinned": ["0.desktop", "1.desktop", "2.desktop", "3.desktop", "4.desktop", "5.desktop"]}' \
+  printf '%s\n' '{"pinned": ["0.desktop", "1.desktop", "2.desktop", "3.desktop", "4.desktop", "5.desktop"], "dockPosition": "'"${1:-bottom}"'"}' \
     >"$WORK/panel/muelle/config.json"
   isolated_bg "${OWN_HOME[@]}" MUELLE_PLAIN=1 XDG_CONFIG_HOME="$WORK/panel" XDG_STATE_HOME="$WORK/panel" \
     WAYLAND_DISPLAY="$DISPLAY_SOCKET" "$BIN" 2>/dev/null
@@ -103,6 +103,27 @@ stays_out() {
 stays_away() {
   sleep 0.6
   away_now || fail "it came: $(input)"
+}
+
+# With a panel only on the other side the dock is at the edge of the screen, but
+# cannot know: the pointer has to reach it all the same.
+opposite() {
+  begin "opposite: a panel on the other side changes nothing for the pointer"
+  panel right
+  start "$(hiding left)"
+  away_side() { [[ $(input) =~ ^[0-9]+\ [0-9]+\ 6\  ]]; }
+  eventually away_side || fail "it takes the pointer at $(input)"
+  sleep 0.5
+  pointer move 0 $((H / 2))
+  out_side() { ! away_side; }
+  eventually out_side || fail "it does not come"
+  begin "opposite: it stays under a pointer that does not move"
+  sleep 2.5
+  out_side || fail "it went from under the pointer"
+  pointer move 640 200
+  eventually away_side || fail "it does not go"
+  ends
+  no_panel
 }
 
 if [[ $KIND == kwin ]]; then
@@ -227,6 +248,7 @@ if [[ $KIND == kwin ]]; then
     tell "close blue"
     pointer move 640 200
   fi
+  if wanted opposite; then opposite; fi
   if wanted peek; then
     asks() { script "find('$1').demandsAttention = ${2:-true};"; }
     # It takes the pointer for about so many ms, by the times in its log: a
@@ -322,13 +344,14 @@ if [[ $KIND == kwin ]]; then
   pointer move 640 $((H - 1))
   eventually comes || fail "it does not come from behind the panel"
   begin "it waits for the pointer to cross the panel, and stays under it"
+  sleep 0.7
+  comes || fail "it did not wait"
   pointer move 640 $((H - 82 - 30))
   sleep 2
   comes || fail "it went from under the pointer"
   pointer move 640 200
   eventually gone || fail "it does not go"
   begin "it goes again if the pointer stays behind the panel"
-  sleep 0.5
   pointer move 640 $((H - 1))
   eventually comes || fail "it does not come a second time"
   sleep 2.5
@@ -429,6 +452,8 @@ if wanted smart; then
   stays_hidden 0.6
   ends
 fi
+
+if wanted opposite; then opposite; fi
 
 if wanted cases; then
   begin "it is caught on its way"

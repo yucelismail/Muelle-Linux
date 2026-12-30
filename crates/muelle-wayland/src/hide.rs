@@ -188,6 +188,16 @@ impl Hide {
         self.resting.retain(|rest| rest.pointer != pointer);
     }
 
+    /// A button went down there. It is not counted as `pressed`: nobody may
+    /// tell of its release once that surface is gone.
+    pub fn pressed_behind(&mut self, pointer: u32) {
+        for rest in &mut self.resting {
+            if rest.pointer == pointer {
+                rest.due = None;
+            }
+        }
+    }
+
     /// The edge behind the panel no longer takes pointers.
     pub fn nothing_behind(&mut self) {
         self.resting.retain(|rest| !rest.behind);
@@ -491,7 +501,14 @@ mod tests {
         assert_eq!(hide.next(), Some(after(now, 7680)));
         hide.decide(after(now, 7680), false, false);
         assert!(hide.goes());
-        // Nor does the dock over a window that fills the screen.
+        // One that presses there asks for nothing, and leaves nothing behind.
+        settle(&mut hide);
+        hide.behind_panel(1, after(now, 7800));
+        hide.pressed_behind(1);
+        hide.decide(after(now, 7990), false, false);
+        assert!(hide.goes() && !hide.is_pressed());
+        hide.nothing_behind();
+        // Nor does the dock come over a window that fills the screen.
         settle(&mut hide);
         hide.behind_panel(1, after(now, 8000));
         hide.decide(after(now, 9000), false, true);

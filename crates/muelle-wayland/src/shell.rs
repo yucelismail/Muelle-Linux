@@ -560,6 +560,13 @@ impl Dock {
         }
     }
 
+    fn drop_trigger(&mut self) {
+        if self.trigger.take().is_some() {
+            // Nobody may tell when the pointer leaves it.
+            self.hide.nothing_behind();
+        }
+    }
+
     /// Whether it is drawn at its size, and no other was requested.
     pub fn is_whole(&self) -> bool {
         let fits = |drawn: &Drawn| drawn.size == self.size;
@@ -1091,6 +1098,8 @@ impl Shell {
     pub(crate) fn point(&mut self, index: usize, pointer: u32, entered: bool, (x, y): (f64, f64)) {
         let filled = self.is_filled(index);
         let dock = &mut self.docks[index];
+        // It has moved from there.
+        dock.behind = dock.behind.filter(|&(other, _)| other != pointer);
         if dock.hide.is_away() {
             // While a button is down, places anywhere are told.
             let strip = dock.input();
@@ -1608,23 +1617,43 @@ impl Shell {
         ));
     }
 
+    /// Whether a dock is away behind a panel, and may come.
+    fn wants_trigger(&self, index: usize) -> bool {
+        let dock = &self.docks[index];
+        dock.drawn.is_some()
+            && dock.hide.is_away()
+            && dock.edge_depth() == PANEL_DEPTH
+            && !self.is_filled(index)
+    }
+
+    /// Takes the trigger away as soon as it is no longer wanted, also while the
+    /// dock waits for an answer.
+    fn check_trigger(&mut self, index: usize) {
+        let wanted = self.wants_trigger(index);
+        let dock = &mut self.docks[index];
+        let on = dock.measured.as_ref().map(|(output, _)| output);
+        let stays = |trigger: &Trigger| wanted && on.is_some_and(|on| trigger.is_at(on));
+        if dock.trigger.as_ref().is_some_and(|trigger| !stays(trigger)) {
+            dock.drop_trigger();
+        }
+    }
+
     /// Has the edge of the screen take the pointer for a dock that is away
     /// behind a panel, and only as long as it is.
     fn set_trigger(&mut self, index: usize) {
-        let filled = self.is_filled(index);
+        // The answer to a probe tells whether there still is a panel.
+        if self.docks[index].probe.is_some() || !self.wants_trigger(index) {
+            return;
+        }
         let dock = &mut self.docks[index];
         let edge = dock.placement.edge;
-        let wanted = dock.measured.as_ref().and_then(|(output, size)| {
-            let is_there = dock.drawn.is_some() && dock.hide.is_away() && !filled;
-            if !is_there || dock.edge_depth() != PANEL_DEPTH {
-                return None;
-            }
+        let wanted = dock.measured.as_ref().map(|(output, size)| {
             let whole = |length: i32| length.max(0).cast_unsigned();
             let (whole, _) = oriented(edge, whole(size.0), whole(size.1));
             let bar = dock.geometry.bar(dock.size);
             let (bar, _) = oriented(edge, bar.width, bar.height);
             let size = trigger::size(edge, bar, whole, dock.room.span);
-            Some((output.clone(), size))
+            (output.clone(), size)
         });
         let fits = |trigger: &Trigger| {
             let wanted = wanted.as_ref();
@@ -1633,10 +1662,7 @@ impl Shell {
         if dock.trigger.as_ref().is_some_and(fits) {
             return;
         }
-        if dock.trigger.take().is_some() {
-            // Nobody may tell when the pointer leaves it.
-            dock.hide.nothing_behind();
-        }
+        dock.drop_trigger();
         let Some((output, size)) = wanted else {
             return;
         };
@@ -1677,8 +1703,11 @@ impl Shell {
         at: (f64, f64),
     ) {
         if let Some(dock) = self.triggered(|trigger| trigger.is_on(surface)) {
+            let Some(trigger) = &dock.trigger else {
+                return;
+            };
+            let (at, new) = (trigger.off_middle(at), trigger.is_new());
             let still = dock.behind.replace((pointer, at)) == Some((pointer, at));
-            let new = dock.trigger.as_ref().is_some_and(Trigger::is_new);
             if !(entered && still && new) {
                 dock.hide.behind_panel(pointer, Instant::now());
             }
@@ -1686,15 +1715,10 @@ impl Shell {
     }
 
     /// It has left that, or pressed a button there.
-    pub(crate) fn not_behind_panel(
-        &mut self,
-        surface: &WlSurface,
-        pointer: u32,
-        button: Option<u32>,
-    ) {
+    pub(crate) fn not_behind_panel(&mut self, surface: &WlSurface, pointer: u32, pressed: bool) {
         if let Some(dock) = self.triggered(|trigger| trigger.is_on(surface)) {
-            if let Some(button) = button {
-                dock.hide.pressed(pointer, button);
+            if pressed {
+                dock.hide.pressed_behind(pointer);
             } else {
                 dock.behind = None;
             }
@@ -1890,6 +1914,7 @@ impl Shell {
             if self.stopping {
                 return;
             }
+            self.check_trigger(index);
             // Whether the bar may now be in another place.
             let mut placed = false;
             let on = self.with_size(self.docks[index].outputs.first());
@@ -1964,13 +1989,13 @@ impl Shell {
             }
             self.place_beside(index);
             self.drop_anchor(index);
-            self.set_trigger(index);
             let dock = &mut self.docks[index];
             // A panel may have come or gone, which nobody tells.
             let away = dock.hide.is_away();
             if !std::mem::replace(&mut dock.asked, away) && away {
                 self.probe(index);
             }
+            self.set_trigger(index);
         }
         // A pointer may be on another place of a dock that has just changed.
         let now = Instant::now();
