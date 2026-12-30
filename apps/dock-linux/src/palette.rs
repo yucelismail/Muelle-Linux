@@ -78,6 +78,8 @@ pub struct Palette {
     pub separator: Color,
     pub shadow: Color,
     pub indicator: Color,
+    /// Around each dot; none in the colors of Windows.
+    pub ring: Color,
 }
 
 /// The plate of an app's name, and its letters (`label_brush` in
@@ -127,15 +129,15 @@ pub fn menu(look: Look, accent: Option<[u8; 3]>) -> MenuColors {
     } else {
         (white(32), white(242))
     };
-    let [red, green, blue] = accent.unwrap_or([10, 132, 255]);
-    // White as on Windows, unless that could not be read.
-    let brightness = 299 * u32::from(red) + 587 * u32::from(green) + 114 * u32::from(blue);
+    let accent = accent.unwrap_or(ACCENT);
+    let [red, green, blue] = accent;
     MenuColors {
         panel,
         line,
         ink,
         highlight: rgba(red, green, blue, 255),
-        on_highlight: if brightness > 180_000 {
+        // White as on Windows, unless that could not be read.
+        on_highlight: if brightness(accent) > 180 {
             rgba(0, 0, 0, 224)
         } else {
             white(255)
@@ -169,6 +171,41 @@ pub fn tile(look: Look) -> TileColors {
         slot: pick(rgba(0, 0, 0, 20), white(22)),
         ink: pick(rgba(0, 0, 0, 200), white(230)),
     }
+}
+
+/// Of a desktop that tells none.
+const ACCENT: [u8; 3] = [10, 132, 255];
+
+/// From 0 to 255, as the eye sees it.
+fn brightness([red, green, blue]: [u8; 3]) -> u32 {
+    (299 * u32::from(red) + 587 * u32::from(green) + 114 * u32::from(blue)) / 1000
+}
+
+/// The dots of open apps, and the thin ring around each: in the accent of the
+/// desktop, where Windows has them gray. The glass may be so clear that what
+/// is behind it counts more than the theme. So the dot is neither dark nor
+/// pale, which shows on dark, and the ring is dark, which shows on light.
+/// With high contrast they are in black and white.
+pub fn dot(light: bool, high_contrast: bool, accent: Option<[u8; 3]>) -> (Color, Color) {
+    if high_contrast {
+        let (dark, bright) = (rgba(0, 0, 0, 255), white(255));
+        return if light {
+            (dark, bright)
+        } else {
+            (bright, dark)
+        };
+    }
+    let accent = accent.unwrap_or(ACCENT);
+    let from = brightness(accent);
+    let limit = from.clamp(115, 190);
+    let ink: u8 = if from > limit { 0 } else { 255 };
+    // How much of the ink it takes to get there.
+    let share = from.abs_diff(limit) as f32 / from.abs_diff(u32::from(ink)).max(1) as f32;
+    let [red, green, blue] = accent.map(|part| {
+        let part = f32::from(part);
+        (part + (f32::from(ink) - part) * share).round() as u8
+    });
+    (rgba(red, green, blue, 255), rgba(0, 0, 0, 130))
 }
 
 /// The dot of an app that asks for attention, and the line around it.
@@ -250,6 +287,7 @@ impl Palette {
             separator: dark_or_light(white(64), rgba(0, 0, 0, 56)),
             shadow: dark_or_light(rgba(0, 0, 0, 96), rgba(0, 0, 0, 56)),
             indicator: dark_or_light(white(215), rgba(0, 0, 0, 170)),
+            ring: rgba(0, 0, 0, 0),
         }
     }
 }
@@ -376,6 +414,26 @@ mod tests {
                 assert_eq!(rest, expected, "{pair:?}");
             }
         }
+    }
+
+    #[test]
+    fn the_dots_have_the_accent_and_stand_out() {
+        // As it is, unless it is dark or pale.
+        let breeze = [61, 174, 233];
+        for light in [true, false] {
+            let (dot, _) = dot(light, false, Some(breeze));
+            assert_eq!(dot, rgba(61, 174, 233, 255));
+        }
+        for accent in [None, Some([0; 3]), Some([255; 3]), Some([200, 0, 0])] {
+            let (Color([red, green, blue, alpha]), ring) = dot(true, false, accent);
+            assert_eq!(alpha, 255);
+            let seen = brightness([red, green, blue]);
+            assert!((114..=191).contains(&seen), "{accent:?}: {seen}");
+            assert_eq!(ring, rgba(0, 0, 0, 130));
+        }
+        let (dark, bright) = (rgba(0, 0, 0, 255), white(255));
+        assert_eq!(dot(true, true, Some(breeze)), (dark, bright));
+        assert_eq!(dot(false, true, Some(breeze)), (bright, dark));
     }
 
     #[test]
