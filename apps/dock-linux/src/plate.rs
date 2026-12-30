@@ -672,7 +672,7 @@ impl<'a> Plate<'a> {
                 let from = |at: usize, start: f32, length: f32| {
                     let from = at as f32 - start + 0.5 - radius;
                     let step = radius.mul_add(2.0, self.dot_gap());
-                    let last = ((length - 2.0 * radius) / step).round();
+                    let last = ((length - 2.0 * radius) / step).round().max(0.0);
                     (from / step).round().clamp(0.0, last).mul_add(-step, from)
                 };
                 let (x, y) = (from(x, row.x, row.width), from(y, row.y, row.height));
@@ -709,11 +709,15 @@ impl<'a> Plate<'a> {
             Item::Separator(area) => area,
             Item::Running(icon, dots) => {
                 // `indicator_size` and `indicator_edge_margin` of `scene.rs`.
-                let size = (4.0 * self.scene.scale).round();
+                let size = (4.0 * self.scene.scale).round().max(1.0);
                 let margin = (2.0 * self.scene.scale).round();
                 // On whole pixels at rest, as everything else, and in motion
                 // as far from the middle as there, or it would jump.
-                let dots = f32::from(dots.max(1));
+                // Never wider than the icon, or in a crowded dock they would
+                // be on those of the next one.
+                let room = icon.width.max(icon.height) + self.dot_gap();
+                let room = (room / (size + self.dot_gap())).floor();
+                let dots = f32::from(dots).min(room).max(1.0);
                 let row = dots.mul_add(size, (dots - 1.0) * self.dot_gap());
                 let aside = (self.scene.icon % 2) as f32 / 2.0 + (row / 2.0).floor();
                 let centered = |start: f32, length: f32| start + length / 2.0 - aside;

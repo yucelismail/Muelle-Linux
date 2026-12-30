@@ -710,3 +710,31 @@ fn the_dots_of_an_icon_are_in_a_row_around_its_middle() {
         assert_eq!(starts, usize::from(dots), "{edge:?}");
     }
 }
+
+#[test]
+fn in_a_crowded_dock_dots_stay_with_their_icon() {
+    let palette = palette((Material::LiquidGlass, true), Glass::Blurred);
+    let dock = Dock::bare(DockEdge::Bottom, 1.0, 300, 20);
+    let scene = dock.scene();
+    let masks = Masks::new(Masks::shape(Form::BAR, 300, 20, 1.0));
+    let plate = Plate::new(&masks, &scene, &palette);
+    for (side, expected) in [
+        (18.0, 18.0),
+        (17.0, 11.0),
+        (11.0, 11.0),
+        (10.0, 4.0),
+        (3.0, 4.0),
+    ] {
+        let icon = Rect {
+            x: scene.plate.x as f32 + 100.0,
+            y: scene.plate.y as f32 + 2.0,
+            width: side,
+            height: side,
+        };
+        assert_eq!(
+            plate.drawn_area(Item::Running(icon, 3)).width,
+            expected,
+            "{side}"
+        );
+    }
+}

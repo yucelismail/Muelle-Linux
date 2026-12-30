@@ -34,6 +34,7 @@ of_blue() { # how many windows
 tell "open blue"
 eventually of_blue 2 || fail "there is no second window"
 shows "red. yellow | blue.."
+expect $((before + 1)) drawn
 tell "open blue"
 eventually of_blue 3 || fail "there is no third window"
 shows "red. yellow | blue..."
@@ -53,6 +54,7 @@ tell "close blue" "close blue"
 eventually of_blue 1 || fail "the others stay"
 shows "red. yellow | blue."
 quiet_for 0.6
+[[ $(drawn) -gt $((before + 2)) ]] || fail "the dots stay"
 before=$(drawn)
 
 begin "a pinned app gets its dot, and only that is new"

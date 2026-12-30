@@ -1221,4 +1221,32 @@ fn an_app_has_a_dot_for_each_window_but_no_more_than_three() {
     // The window of a dialog may be nowhere, or the two each other's.
     assert_eq!(dots(&mut apps, &[Some(9)]), (1, true));
     assert_eq!(dots(&mut apps, &[Some(2), Some(1)]), (1, false));
+    assert_eq!(dots(&mut apps, &[None, Some(3), Some(2)]), (2, true));
+    // A dialog of a dialog.
+    assert_eq!(dots(&mut apps, &[None, Some(1), Some(2)]), (1, true));
+}
+
+#[test]
+fn more_windows_than_a_dock_shows_are_no_news() {
+    let two = |here| [("A", true), ("A", here)];
+    let follow = |apps: &mut Apps, windows: &[(&str, bool)]| {
+        let windows = windows
+            .iter()
+            .zip(1..)
+            .map(|(&(app_id, here), number)| Open {
+                here,
+                ..window(number, app_id, None)
+            });
+        apps.follow(windows)
+    };
+    let mut apps = with(config("A", ""));
+    assert!(follow(&mut apps, &two(true)[..1]));
+    assert!(!follow(&mut apps, &two(false)), "on another desktop");
+    assert!(follow(&mut apps, &two(true)));
+    let mut apps = with(Config {
+        show_indicators: false,
+        ..config("A", "")
+    });
+    assert!(follow(&mut apps, &two(true)[..1]));
+    assert!(!follow(&mut apps, &two(true)), "without dots");
 }

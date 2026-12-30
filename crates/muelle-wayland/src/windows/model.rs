@@ -223,10 +223,18 @@ impl Model {
         });
     }
 
-    /// No news: only whoever asks for it then needs it.
+    /// News also for the dialogs of a window that is not told of: they are
+    /// those of its parent.
     pub fn set_parent(&mut self, id: WindowId, parent: Option<WindowId>) {
-        if let Some(entry) = self.entries.get_mut(&id) {
+        let old = self.entries.get(&id).and_then(|entry| entry.parent);
+        self.change(id, |entry| {
             entry.parent = parent;
+            old != parent
+        });
+        if old != parent && self.entries.get(&id).is_some_and(|entry| !entry.told) {
+            for entry in self.entries.values_mut() {
+                entry.changed |= entry.parent == Some(id);
+            }
         }
     }
 
@@ -778,5 +786,22 @@ mod tests {
         assert_eq!(model.shown().count(), 0);
         model.clear();
         assert!(!model.bare);
+    }
+
+    #[test]
+    fn a_parent_that_is_told_late_is_news() {
+        let mut model = listed();
+        let ids = [(); 3].map(|()| open(&mut model, "a"));
+        model.set_state(ids[1], State::default(), true);
+        model.take_news(nowhere);
+        let changed = |model: &mut Model| model.take_news(nowhere).map(|news| news.changed);
+        model.set_parent(ids[2], Some(ids[1]));
+        assert_eq!(changed(&mut model), Some(vec![ids[2]]));
+        // The one between is in no dock, but has a parent now.
+        model.set_parent(ids[1], Some(ids[0]));
+        assert_eq!(changed(&mut model), Some(vec![ids[2]]));
+        assert_eq!(model.parent(ids[2]), Some(ids[0]));
+        model.set_parent(ids[1], Some(ids[0]));
+        assert_eq!(changed(&mut model), None);
     }
 }
