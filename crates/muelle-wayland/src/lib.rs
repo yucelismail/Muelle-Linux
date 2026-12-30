@@ -20,6 +20,7 @@ mod hover;
 mod icons;
 mod label;
 mod menu;
+mod order;
 mod pixels;
 mod pointer;
 mod press;

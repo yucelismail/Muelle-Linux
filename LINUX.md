@@ -20,8 +20,9 @@ where it is. There is no package and no release date.
 
 What works today:
 
-- a dock on the left, bottom or right edge, on one display or on all of them,
-  sharp at fractional scales;
+- a dock on the left, bottom or right edge, sharp at fractional scales, on all
+  displays or on one: that of the settings (`dockMonitor`, a name such as
+  `DP-1`), or in KDE the main one;
 - the four glass materials, with blur where the compositor offers it;
 - light and dark, high contrast and the icon theme, followed live;
 - the icons of your pinned and open apps, from your icon theme, with a dot for
@@ -137,8 +138,9 @@ cargo test -p muelle-linux -p muelle-wayland -p muelle-desktop -p muelle-xdg
 
 The CI checks the shared crates too, and runs the `scripts/linux/test-*.sh`,
 which look at the dock on a screen of their own. It has no KWin: if you change
-what they test, run `test-minimize.sh` and `test-effect.sh` yourself, and those
-that take `kwin` as their argument, such as `test-menu.sh kwin`.
+what they test, run `test-minimize.sh`, `test-effect.sh` and `test-display.sh`
+yourself, and those that take `kwin` as their argument, such as
+`test-menu.sh kwin`.
 
 [CONTRIBUTING.md](CONTRIBUTING.md) has the rest. A first contribution does not
 have to be perfect; we will finish it together.

@@ -132,9 +132,10 @@ print(" ".join(sorted(o["name"] for o in json.load(sys.stdin) if o["active"])))'
 # The bar on an output, read from its pixels: WIDTHxHEIGHT+X+Y, or none. The
 # whole box must have the bar's color, and everything outside it one other:
 # a third one is a blurred edge. With PANEL set there may be more of them.
-# COLOR is the bar's color, by default the dark one.
+# COLOR is the bar's color, by default the dark one. An output that draws no
+# frame would keep grim forever.
 bar() { # output
-  isolated env WAYLAND_DISPLAY="$DISPLAY_SOCKET" grim -t ppm -o "$1" "$WORK/screen.ppm" 2>/dev/null || {
+  isolated env WAYLAND_DISPLAY="$DISPLAY_SOCKET" timeout 10 grim -t ppm -o "$1" "$WORK/screen.ppm" 2>/dev/null || {
     echo "no picture"
     return
   }

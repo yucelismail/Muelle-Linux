@@ -4,7 +4,7 @@
 |---|---|
 | **Document** | Plan for porting Muelle (the macOS-style dock and menu bar) to Linux |
 | **Owner** | Ismail |
-| **Plan version** | **0.3.19**, 2026-12-30 (section 0.2) |
+| **Plan version** | **0.3.20**, 2026-12-30 (section 0.2) |
 | **First written** | 2026-12-15 |
 | **Base version** | Written for Muelle 0.1.40 (Windows, commit `26c90aa`); features reviewed up to 0.1.50 and its unreleased changes on 2026-12-24 (section 9.1) |
 | **Status** | In use. Phases 0 to 2 are done, Phase 3 is in progress. What is decided is in section 0.1, what is built in section 20 |
@@ -85,6 +85,7 @@ One pull request raises it once, by its largest change, and adds a line here:
 | 0.3.17 | 2026-12-30 | Muelle 0.1.56 is taken in; the menus of the Linux dock are also in Italian |
 | 0.3.18 | 2026-12-30 | A hidden dock behind a panel also comes for a pointer at the very edge of the screen |
 | 0.3.19 | 2026-12-30 | An app has a dot for each of its windows, up to three; Windows has one for all |
+| 0.3.20 | 2026-12-30 | The one dock is on the main screen of the desktop, or on the one of the settings (`dockMonitor`) |
 | 0.3.2 | 2026-12-25 | A click starts an app; apps start as systemd services, not scopes |
 | 0.3.1 | 2026-12-24 | In KDE a window is minimized into its icon in the dock |
 | 0.3.0 | 2026-12-24 | Phase 2 done and Phase 3 in progress; a GNOME extension accepted (D-19); D-20; the files as they are now (section 8); features of Muelle up to 0.1.50 and after; version numbers for the plan |
@@ -253,6 +254,7 @@ Protocols used, by phase:
 | `xdg-activation-v1` | Focus for apps the dock launches or activates (avoids the "window opens behind" problem, cf. `plan.md` §12.1) | 3 |
 | `org_kde_plasma_window_management` | KDE window list, states, activation, minimize, close, pid, geometry, minimize geometry, icons | 3 |
 | `wlr-foreign-toplevel-management-unstable-v1` | wlr window list and control; `set_rectangle` for the minimize animation | 3 |
+| `kde_output_order_v1` | Which output is the main one, for the one dock. Other compositors have none: there only `dockMonitor` counts, and without it they choose | 3 |
 | `ext-foreign-toplevel-list-v1` (+ COSMIC toplevel management) | COSMIC and other compositors that offer the standard list | 3 / 10 |
 | `wl_data_device` / `wp-primary-selection` | Dropping files onto apps; dragging out of stacks | 5 |
 | `ext-image-copy-capture-v1` + `ext-foreign-toplevel-image-capture-source-v1`; KDE `zkde_screencast_unstable_v1` + PipeWire | Window previews | 7 |
@@ -629,6 +631,7 @@ windock/
 │  ├─ test-filters.sh · test-click.sh # which windows a dock leaves out, and what a click does
 │  ├─ test-launch.sh                 # what a click starts
 │  ├─ test-bounce.sh                 # how often icons bounce, and until when
+│  ├─ test-display.sh                # which screen the one dock is on, in KWin
 │  ├─ test-hide.sh                   # when a dock that hides comes and goes
 │  ├─ test-menu.sh                   # the menu of an app, in Sway or KWin
 │  ├─ test-drag.sh                   # moving, pinning and grouping by dragging
@@ -662,7 +665,7 @@ Tier column: **K** = KDE, **W** = wlroots family, **C** = COSMIC, **G** = GNOME 
 | Auto-hide | The hidden dock keeps its surface, empty, and takes the pointer only in a strip at the edge. Pointer-enter wakes it, with **no polling** (the Windows version samples the cursor every 80 ms). Built (section 20, e). | 3 | ✓ | ✓ | ✓ | 10 |
 | Intelligent hide (a window reaches under the dock) | KDE window geometry. wlr tells no places: there any app in front hides the dock. Built (section 20, e). Hyprland: optional geometry from its IPC socket. | 3 | ✓ | ~ | ~ | 10 |
 | Fullscreen apps hide the dock | Usually free: the compositor stacks fullscreen windows above the `top` layer. Verify per compositor. | 4 | ✓ | ✓ | ✓ | 10 |
-| Multi-monitor, per-display apps, mirrors | One surface per `wl_output`; hotplug through registry events (both work since Phase 2); the apps of each display with `dockApps` (since Phase 3); mirrors are left | 2 / 3 / 4 | ✓ | ✓ | ✓ | 10 |
+| Multi-monitor, per-display apps, mirrors | One surface per `wl_output`; hotplug through registry events (both work since Phase 2); the apps of each display with `dockApps` (since Phase 3); the one dock on the main output, or on that of `dockMonitor` by its name such as `DP-1` (since Phase 3; on Windows a dock that hides follows the pointer to another display, on Linux it does not); mirrors are left | 2 / 3 / 4 | ✓ | ✓ | ✓ | 10 |
 | Single instance, `--quit`, `--restore`, config reload | D-Bus well-known name and methods | 4 | ✓ | ✓ | ✓ | ✓ |
 | Start at login | systemd user unit (`graphical-session.target`); XDG autostart fallback | 4 | ✓ | ✓ | ✓ | ✓ |
 | Crash/hang recovery (guard) | systemd `Restart=on-failure` + `ExecStopPost`; fallback guard | 4 | ✓ | ✓ | ✓ | ✓ |

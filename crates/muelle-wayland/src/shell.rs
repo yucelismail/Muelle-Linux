@@ -67,6 +67,7 @@ use crate::{
     icons::{Teller, Told as IconsTold},
     label::{self, Change, Label, Labels, Shown, Tools},
     menu::{Dismissed, Menu, Menus, Popups, Spot as MenuSpot},
+    order::OutputOrder,
     pixels::PixelFormat,
     pointer::Pointers,
     press::{Button, Click, Key, Targets},
@@ -151,9 +152,12 @@ impl Peek {
 pub type Peeks = Box<dyn FnMut() -> Vec<Peek>>;
 
 pub struct Options {
-    /// A dock on every output. Otherwise there is one, and the compositor
-    /// chooses its output.
+    /// A dock on every output. Otherwise there is one: on `output`, else on
+    /// the main one, and where that is not known the compositor chooses.
     pub every_output: bool,
+    /// The name of the output for the one dock. While that is not there it is
+    /// as if none were named.
+    pub output: Option<String>,
     /// Asked again after each `Shell::rearrange`, for the items; the edge
     /// stays as it was. Whatever `draw` and `labels` know of the items must
     /// always be what this returns: between the two no dock is drawn.
@@ -827,6 +831,7 @@ pub struct Shell {
     pub(crate) handle: LoopHandle<'static, Self>,
     registry_state: RegistryState,
     output_state: OutputState,
+    pub(crate) order: OutputOrder,
     pub(crate) compositor: CompositorState,
     pub(crate) layer_shell: LayerShell,
     pub(crate) shm: Shm,
@@ -898,6 +903,7 @@ impl Shell {
             connection: connection.clone(),
             registry_state,
             output_state: OutputState::new(&globals, &qh),
+            order: OutputOrder::bind(&globals, &qh),
             // After the outputs, which it names for each window.
             windows: Windows::bind(&globals, &connection, &qh),
             activation: Activation::bind(&globals, &qh),
@@ -1441,21 +1447,31 @@ impl Shell {
         if self.stopping || !self.started {
             return;
         }
-        let outputs: Vec<WlOutput> = self
-            .output_state
-            .outputs()
-            .filter(|output| Some(output) != gone)
-            .collect();
+        // Without its information an output is still to be announced through
+        // `new_output`.
+        let is_there =
+            |output: &WlOutput| Some(output) != gone && self.output_state.info(output).is_some();
+        let outputs = self.output_state.outputs().filter(is_there);
+        let outputs: Vec<WlOutput> = outputs.collect();
         if self.options.every_output {
             for output in outputs {
-                // Without its information an output is still to be announced
-                // through `new_output`.
-                let known = self.output_state.info(&output).is_some();
                 let has_dock = |dock: &Dock| dock.output.as_ref() == Some(&output);
-                if known && !self.docks.iter().any(has_dock) {
+                if !self.docks.iter().any(has_dock) {
                     self.add(Some(output.clone()), Some(&output));
                 }
             }
+        } else if let Some(output) = self.chosen(&outputs) {
+            if let Some(dock) = self.docks.first() {
+                // Also where the compositor has put it itself.
+                let on = dock.output.as_ref().or_else(|| dock.outputs.first());
+                if on == Some(output) {
+                    return;
+                }
+                // A layer surface stays on the output it was made for.
+                self.take_down(0);
+                self.log("the dock goes to another output");
+            }
+            self.add(Some(output.clone()), Some(output));
         } else if self.docks.is_empty() && !outputs.is_empty() {
             // With several the compositor tells its choice only once there is
             // something on the surface.
@@ -1465,6 +1481,40 @@ impl Shell {
             };
             self.add(None, on);
         }
+    }
+
+    /// The output that the one dock is for, if it is not the compositor's
+    /// choice.
+    fn chosen<'a>(&self, outputs: &'a [WlOutput]) -> Option<&'a WlOutput> {
+        let names = outputs.iter().map(|output| self.output_name(Some(output)));
+        let names: Vec<_> = names.collect();
+        let index = self.order.choose(self.options.output.as_deref(), &names)?;
+        outputs.get(index)
+    }
+
+    /// Another output may be the main one now.
+    pub(crate) fn order_changed(&mut self) {
+        // A dock that the compositor has closed is put back in its time.
+        if !self.options.every_output && self.retry_timer.is_none() {
+            self.add_missing(None);
+        }
+    }
+
+    /// Takes a dock away, with what is open on it.
+    fn take_down(&mut self, index: usize) -> Dock {
+        // Popups have to go before what they are on.
+        let surface = self.docks[index].layer.wl_surface().clone();
+        // Also while an app is dragged out of it.
+        if self.menu.as_ref().is_some_and(|menu| menu.is_on(&surface)) {
+            self.close_menu("its dock is gone");
+        }
+        if self.fold.as_ref().is_some_and(|fold| fold.dock == surface) {
+            self.end_fold();
+        }
+        self.close_catching_menu();
+        // Another one may have to tell for it.
+        self.icons_due = true;
+        self.docks.swap_remove(index)
     }
 
     /// `output` is the one it is for, `on` the one that it will be on, if known.
@@ -2716,19 +2766,7 @@ impl LayerShellHandler for Shell {
         // Not put back at once: an output that goes away closes its surface
         // first, and `output_destroyed` then settles it.
         if let Some(index) = self.docks.iter().position(|dock| &dock.layer == layer) {
-            // Popups have to go before what they are on.
-            let surface = layer.wl_surface();
-            // Also while an app is dragged out of it.
-            if self.menu.as_ref().is_some_and(|menu| menu.is_on(surface)) {
-                self.close_menu("its dock is gone");
-            }
-            if self.fold.as_ref().is_some_and(|fold| &fold.dock == surface) {
-                self.end_fold();
-            }
-            self.close_catching_menu();
-            let dock = self.docks.swap_remove(index);
-            // Another one may have to tell for it.
-            self.icons_due = true;
+            let dock = self.take_down(index);
             self.log("the compositor closed the dock");
             self.put_back_later(&dock);
         } else if let Some(dock) = self.probing(layer) {

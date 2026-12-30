@@ -181,6 +181,7 @@ mod linux {
             .map_err(|error| error.error)?;
         let options = Options {
             every_output: false,
+            output: None,
             placement: Box::new(|_| Placement {
                 edge: DockEdge::Bottom,
                 items: vec![Item::Icon { dots: 0 }],
